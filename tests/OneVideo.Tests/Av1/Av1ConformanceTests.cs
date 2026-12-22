@@ -46,22 +46,28 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         int passed = 0;
         List<string> failures = [];
         System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
-        foreach (string file in files)
+        bool damaged = parts[0].EndsWith("_error", StringComparison.Ordinal);
+        Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, file =>
         {
+            // The error streams have no checksum: they must only end, in frames or a VideoException.
             string? failure = Check(file);
+            failure = damaged && failure == "no checksum" ? null : failure;
             string line = $"{(failure is null ? "OK  " : "FAIL")} {Path.GetFileName(file)} {failure}";
 
             // The console shows progress even if the run is cut short.
             Console.Error.WriteLine($"{line} [{watch.Elapsed.TotalSeconds:F0}s]");
-            if (failure is null)
+            lock (failures)
             {
-                passed++;
+                if (failure is null)
+                {
+                    passed++;
+                }
+                else
+                {
+                    failures.Add(line);
+                }
             }
-            else
-            {
-                failures.Add(line);
-            }
-        }
+        });
 
         output.WriteLine($"{passed} of {files.Length} streams match.");
         Assert.True(failures.Count == 0, $"{passed} of {files.Length} match.\n{string.Join('\n', failures)}");
@@ -74,12 +80,8 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         string checksumPath = argon
             ? Path.Combine(Path.GetDirectoryName(path)!, "..", "md5_ref", Path.GetFileNameWithoutExtension(path) + ".md5")
             : path + ".md5";
-        if (!File.Exists(checksumPath))
-        {
-            return "no checksum";
-        }
-
-        string[] expected = ConformanceHarness.ParseChecksums(File.ReadAllText(checksumPath));
+        bool checksummed = File.Exists(checksumPath);
+        string[] expected = checksummed ? ConformanceHarness.ParseChecksums(File.ReadAllText(checksumPath)) : [];
         int frames = 0;
         string? mismatch = null;
         try
@@ -127,9 +129,15 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
 
             foreach (TestPacket packet in Packets(path))
             {
-                while (!decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)))
+                try
                 {
-                    Receive();
+                    while (!decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)))
+                    {
+                        Receive();
+                    }
+                }
+                catch (VideoException) when (!checksummed)
+                {
                 }
 
                 Receive();
@@ -137,6 +145,11 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
 
             decoder.Drain();
             Receive();
+            if (!checksummed)
+            {
+                return "no checksum";
+            }
+
             if (argon)
             {
                 string actual = Convert.ToHexStringLower(whole.GetHashAndReset());
@@ -147,6 +160,11 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         }
         catch (VideoException exception)
         {
+            if (!checksummed)
+            {
+                return "no checksum";
+            }
+
             return $"after {frames} frames{(mismatch is null ? "" : $" ({mismatch})")}: {exception.GetType().Name}: {exception.Message}";
         }
     }
