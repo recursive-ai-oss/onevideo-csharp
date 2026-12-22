@@ -130,7 +130,9 @@ def fetch_zip(root, entry):
     entry.size = os.path.getsize(archive)
     shutil.rmtree(target, ignore_errors=True)
     with zipfile.ZipFile(archive) as z:
-        z.extractall(target)  # zipfile strips absolute paths and ".."
+        # Some H.264 archives hold encoder traces of up to 2 GB each, which nothing here reads.
+        names = [n for n in z.namelist() if not re.search(r"\.trc$|trace[^/]*$", n, re.IGNORECASE)]
+        z.extractall(target, names)  # zipfile strips absolute paths and ".."
     with open(marker, "w") as stream:
         stream.write(entry.sha + "\n")
     os.remove(archive)
