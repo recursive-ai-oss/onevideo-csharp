@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace RecursiveAI.OneVideo.H264;
@@ -32,6 +33,9 @@ internal static unsafe class Deblocker
         }
 
         int luma = NonZeroMask(state, address);
+
+        // With no coefficients and one motion throughout, an inter macroblock has bS 0 on every internal edge.
+        bool smooth = luma == 0 && (q.Flags & MbFlags.Intra) == 0 && MovesAsOne(picture, address);
         Span<byte> strength = stackalloc byte[4];
         byte* y = picture.Y + (mby * 16 * picture.StrideY) + (mbx * 16);
         int chromaOffset = (mby * 8 * picture.StrideC) + (mbx * 8);
@@ -45,7 +49,7 @@ internal static unsafe class Deblocker
                 && !(slice.DisableDeblocking == 2 && state.Info[neighbor].Slice != q.Slice);
             for (int edge = 0; edge < 4; edge++)
             {
-                if (edge == 0 ? !filterFirst : (edge & 1) != 0 && (q.Flags & MbFlags.Transform8x8) != 0)
+                if (edge == 0 ? !filterFirst : smooth || ((edge & 1) != 0 && (q.Flags & MbFlags.Transform8x8) != 0))
                 {
                     continue;
                 }
@@ -109,6 +113,30 @@ internal static unsafe class Deblocker
         }
 
         return mask;
+    }
+
+    /// <summary>Whether all sixteen blocks of a macroblock share their reference pictures and vectors.</summary>
+    private static bool MovesAsOne(DecodedPicture picture, int address)
+    {
+        for (int list = 0; list < 2; list++)
+        {
+            ReadOnlySpan<int> ids = picture.RefId[list].AsSpan(address * 4, 4);
+            if (ids[1] != ids[0] || ids[2] != ids[0] || ids[3] != ids[0])
+            {
+                return false;
+            }
+
+            ref uint vectors = ref Unsafe.As<Mv, uint>(ref MemoryMarshal.GetReference(picture.Motion[list].AsSpan(address * 16, 16)));
+            Vector128<uint> first = Vector128.Create(vectors);
+            Vector128<uint> differences = (Vector128.LoadUnsafe(ref vectors) ^ first) | (Vector128.LoadUnsafe(ref vectors, 4) ^ first)
+                | (Vector128.LoadUnsafe(ref vectors, 8) ^ first) | (Vector128.LoadUnsafe(ref vectors, 12) ^ first);
+            if (differences != Vector128<uint>.Zero)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The motion conditions for bS equal to 1.</summary>
