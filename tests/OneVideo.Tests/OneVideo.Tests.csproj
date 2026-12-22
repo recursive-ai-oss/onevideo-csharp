@@ -13,6 +13,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <None Include="Playback/Data/*" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Playback/MediaSource/Data/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

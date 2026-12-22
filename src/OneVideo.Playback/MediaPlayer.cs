@@ -16,7 +16,7 @@ namespace RecursiveAI.OneVideo.Playback;
 /// The position follows the audio device when there is sound, and <see cref="MediaPlayerOptions.Clock"/> otherwise.
 /// </para>
 /// </remarks>
-public sealed class MediaPlayer : IDisposable
+public sealed partial class MediaPlayer : IDisposable
 {
     private const double MinRate = 0.0625;
     private const double MaxRate = 16;
@@ -183,7 +183,7 @@ public sealed class MediaPlayer : IDisposable
     public IReadOnlyList<MediaTimeRange> Buffered => _ranges;
 
     /// <summary>The stretches that can be sought to.</summary>
-    public IReadOnlyList<MediaTimeRange> Seekable => _ranges;
+    public IReadOnlyList<MediaTimeRange> Seekable => _mse is null ? _ranges : _seekable;
 
     /// <summary>Frame counts for the open source.</summary>
     public VideoPlaybackQuality Quality => _video?.Quality ?? default;
@@ -214,7 +214,7 @@ public sealed class MediaPlayer : IDisposable
     public void Close()
     {
         ThrowIfDisposed();
-        bool had = _video is not null || _audio is not null || Error is not null;
+        bool had = _video is not null || _audio is not null || _mse is not null || Error is not null;
         Release();
         Reset();
         if (had)
@@ -269,6 +269,8 @@ public sealed class MediaPlayer : IDisposable
         ThrowIfDisposed();
         if (ReadyState == MediaReadyState.HaveNothing || Error is not null)
         {
+            // HTML's default playback start position: a media source often loads after the page has chosen where to start.
+            _startAt = _mse is not null && Error is null ? time : null;
             return;
         }
 
@@ -308,6 +310,12 @@ public sealed class MediaPlayer : IDisposable
         }
 
         Tick();
+        UpdateSource();
+        if (_disposed)
+        {
+            return;
+        }
+
         Pump();
         if (Evaluate())
         {
@@ -434,7 +442,8 @@ public sealed class MediaPlayer : IDisposable
             {
                 VideoCodecConfiguration configuration = video.Configuration;
                 IVideoDecoder decoder = _options.Decoders.Create(configuration, _options.DecoderOptions);
-                _video = new VideoPipeline(video, decoder, _options.VideoQueueLength);
+                _video = new VideoPipeline(
+                    video, decoder, _options.VideoQueueLength, changed => _options.Decoders.Create(changed, _options.DecoderOptions));
                 video = null;
                 SetSize(configuration.Width, configuration.Height, configuration.PixelAspectRatio);
             }
@@ -446,6 +455,11 @@ public sealed class MediaPlayer : IDisposable
                 _audio.PadUntil = _video is null ? TimeSpan.Zero : TimeSpan.FromTicks(-1);
                 _audio.Seek(TimeSpan.Zero, _rate == 0 ? 1 : _rate);
                 _output = new AudioOutput(_audio, _options.AudioBackend, _options.Clock);
+                if (!Paused)
+                {
+                    // Play() came before there was sound to start: a media source loads later.
+                    _output.Start();
+                }
             }
         }
         finally
@@ -455,7 +469,7 @@ public sealed class MediaPlayer : IDisposable
         }
 
         Duration = duration;
-        _ranges = duration is { } d ? [new MediaTimeRange(TimeSpan.Zero, d)] : [];
+        _ranges = _mse is null && duration is { } d ? [new MediaTimeRange(TimeSpan.Zero, d)] : [];
         ReadyState = MediaReadyState.HaveMetadata;
         SyncOutput();
         Raise(MediaPlayerEvent.DurationChange);
@@ -465,8 +479,12 @@ public sealed class MediaPlayer : IDisposable
         }
 
         Raise(MediaPlayerEvent.LoadedMetadata);
-        Raise(MediaPlayerEvent.Progress);
-        Raise(MediaPlayerEvent.Suspend);
+        if (_mse is null)
+        {
+            Raise(MediaPlayerEvent.Progress);
+            Raise(MediaPlayerEvent.Suspend);
+        }
+
         if (!_options.DecodeOnCallerThread)
         {
             if (_video is not null)
@@ -515,6 +533,7 @@ public sealed class MediaPlayer : IDisposable
             return;
         }
 
+        TimeSpan before = _position;
         if (_output is { Started: true } && !lost)
         {
             if (_output.Position() is { } heard && heard > _position)
@@ -527,6 +546,7 @@ public sealed class MediaPlayer : IDisposable
             _position += elapsed * _rate;
         }
 
+        _position = WithinBuffered(before, _position);
         if (MediaEnd() is { } end && _position > end)
         {
             _position = end;
@@ -645,6 +665,11 @@ public sealed class MediaPlayer : IDisposable
 
         bool waiting = (_video?.Waiting ?? false) || (audio?.Waiting ?? false);
         bool current = _primed || (_video is { } v ? v.HasFrame : audioReady);
+        if (_mse is { } source)
+        {
+            MonitorSource(source, ref current, ref waiting);
+        }
+
         bool seekDone = Seeking && _primed;
         SetReadyState(Seeking && !_primed ? MediaReadyState.HaveMetadata
             : !current ? MediaReadyState.HaveMetadata
@@ -681,7 +706,7 @@ public sealed class MediaPlayer : IDisposable
             _position = end;
             _video?.Advance(end);
             _endReached = true;
-            if (Duration is not { } stated || (stated - end).Duration() > Slack)
+            if (_mse is null && (Duration is not { } stated || (stated - end).Duration() > Slack))
             {
                 Duration = end;
                 _ranges = [new MediaTimeRange(TimeSpan.Zero, end)];
@@ -788,6 +813,7 @@ public sealed class MediaPlayer : IDisposable
         _video?.Dispose();
         _audio?.Dispose();
         _source?.Dispose();
+        DetachSource();
         (_output, _videoWorker, _audioWorker, _video, _audio, _source) = (null, null, null, null, null, null);
     }
 

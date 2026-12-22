@@ -3,8 +3,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="RecursiveAI.OneMedia" Version="1.0.2" />
-    <PackageVersion Include="RecursiveAI.OneMedia.Audio" Version="1.0.2" />
+    <PackageVersion Include="RecursiveAI.OneMedia" Version="1.1.0-local.1" />
+    <PackageVersion Include="RecursiveAI.OneMedia.Audio" Version="1.1.0-local.1" />
     <PackageVersion Include="RecursiveAI.OneAudio" Version="1.9.0" />
     <PackageVersion Include="RecursiveAI.OneAudio.Devices" Version="1.9.0" />
     <!-- Tests only. -->

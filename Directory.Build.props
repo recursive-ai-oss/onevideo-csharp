@@ -7,6 +7,10 @@
     <ArtifactsPath Condition="'$(ONEVIDEO_SCRATCH)' == ''">$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
   </PropertyGroup>
 
+  <PropertyGroup Label="Local packages" Condition="Exists('$(MSBuildThisFileDirectory).feed')">
+    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(MSBuildThisFileDirectory).feed</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
   <PropertyGroup Label="Language and analysis">
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
