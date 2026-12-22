@@ -61,6 +61,8 @@ internal readonly ref struct PlaneView<T>
 
     public int Height { get; }
 
+    public int Stride => _stride;
+
     public Span<T> Row(int y)
     {
         PostFilterFrames.CheckRange(y, 0, Height - 1, nameof(y));

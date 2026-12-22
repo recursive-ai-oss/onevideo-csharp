@@ -467,11 +467,11 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
         {
             if (s.BitDepth > 8)
             {
-                LoopFilter.Apply<ushort>(h, s, Blocks, frame);
+                LoopFilter.Apply<ushort>(h, s, Blocks, frame, Kernels.Av1InterKernels.VectorBits);
             }
             else
             {
-                LoopFilter.Apply<byte>(h, s, Blocks, frame);
+                LoopFilter.Apply<byte>(h, s, Blocks, frame, Kernels.Av1InterKernels.VectorBits);
             }
         }
 

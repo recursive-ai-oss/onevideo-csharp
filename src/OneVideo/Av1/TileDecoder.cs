@@ -139,6 +139,9 @@ internal sealed partial class TileDecoder
         Av1Cdf.DefaultNonCoefficient[..Av1Cdf.YMode].CopyTo(_cdfs);
         _symbols.Init(data, offset, size, h.DisableCdfUpdate);
 
+        // A tile abandoned on invalid data can have left levels behind.
+        Array.Clear(_quant);
+
         for (int i = 0; i < 3; i++)
         {
             Array.Clear(_aboveLevel[i]);
