@@ -85,7 +85,8 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         try
         {
             using IVideoDecoder decoder = new Av1DecoderFactory().Create(
-                new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default with { MaxWidth = 65536, MaxHeight = 65536 });
+                new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default with { MaxWidth = 65536, MaxHeight = 65536, MaxPixels = 1L << 27, MaxFrameMemory = 1L << 32 });
+            ((Av1FrameDecoder)decoder).OutputAllLayers = argon;
             using IncrementalHash whole = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
             using MemoryStream bytes = new();
             void Receive()

@@ -54,6 +54,9 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
         ReadConfiguration(configuration.Data.Span);
     }
 
+    /// <summary>Output every shown frame, not only the last of each temporal unit; the Argon streams are checked so.</summary>
+    public bool OutputAllLayers { get; set; }
+
     public VideoFrame Current => _current!;
 
     public RefPicture Reference(int refFrame) => Slots[Header.RefFrameIdx[refFrame - LastFrame]]!;
@@ -155,15 +158,10 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
 
         SequenceHeader parsed = SequenceHeader.Parse(payload);
         _options.CheckPictureSize(parsed.MaxFrameWidth, parsed.MaxFrameHeight);
-        SequenceHeader? previous = Sequence;
+        // References of a different format or unusable size are refused frame by frame, so none are dropped here.
         Sequence = parsed;
         _sequenceBytes = payload.ToArray();
         _operatingPointIdc = parsed.OperatingPointIdc[0];
-        if (previous is not null)
-        {
-            // A new coded video sequence.
-            ResetReferences();
-        }
     }
 
     public bool TrySend(in VideoPacket packet)
@@ -591,7 +589,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
         VideoFrame output = Present(frame);
         output.Timestamp = timestamp;
         output.Duration = duration;
-        if (_operatingPointIdc != 0)
+        if (_operatingPointIdc != 0 && !OutputAllLayers)
         {
             _pending?.Dispose();
             _pending = output;
