@@ -617,7 +617,7 @@ public sealed partial class SourceBuffer
         }
 
         _source.ActiveSourceBuffers.Items.Insert(at, this);
-        _source.Queue(() => _source.ActiveSourceBuffers.Raise(SourceBufferListEvent.AddSourceBuffer));
+        _source.QueueActivation();
     }
 
     private void Raise(SourceBufferEvent bufferEvent) => _source.Queue(() => Event?.Invoke(bufferEvent));

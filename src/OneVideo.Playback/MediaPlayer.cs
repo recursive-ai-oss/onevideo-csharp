@@ -612,6 +612,11 @@ public sealed partial class MediaPlayer : IDisposable
         if (duration is not null)
         {
             Raise(MediaPlayerEvent.DurationChange);
+        if (_mse is not null)
+        {
+            _events.Enqueue(new Pending(null, Activations: true));
+        }
+
         }
 
         if (_video is not null)
@@ -1041,6 +1046,11 @@ public sealed partial class MediaPlayer : IDisposable
                 RunDetachedTasks();
             }
 
+            if (next.Activations)
+            {
+                _mse?.RaiseActivations();
+            }
+
             if (next.Event == MediaPlayerEvent.Suspend)
             {
                 NetworkState = MediaNetworkState.Idle;
@@ -1123,5 +1133,5 @@ public sealed partial class MediaPlayer : IDisposable
 
     // One queued task: an event, what it settles, or the last tasks of a detached media source.
     private readonly record struct Pending(
-        MediaPlayerEvent? Event, TaskCompletionSource? Promise = null, PlayOutcome Outcome = default, bool SourceTasks = false);
+        MediaPlayerEvent? Event, TaskCompletionSource? Promise = null, PlayOutcome Outcome = default, bool SourceTasks = false, bool Activations = false);
 }
