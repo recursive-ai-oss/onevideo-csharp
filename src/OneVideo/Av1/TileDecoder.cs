@@ -4,8 +4,9 @@ using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>
-/// Decodes one tile at a time: decode_tile() and everything below it (section 5.11). It owns the tile's CDFs, contexts and
-/// scratch memory, so tiles decoded by different instances share only what each writes into its own part of the frame.
+/// decode_tile() and everything below it (section 5.11), in two passes by superblock row. Parsing keeps one instance for a
+/// tile, which holds its CDFs and contexts, and records the blocks; reconstruction replays them with any instance. Instances
+/// share only what each writes into its own part of the frame.
 /// </summary>
 internal sealed partial class TileDecoder
 {
@@ -15,7 +16,7 @@ internal sealed partial class TileDecoder
     private SequenceHeader _seq = null!;
     private FrameHeader _header = null!;
     private FrameBlocks _frame = null!;
-    private Av1FrameDecoder _decoder = null!;
+    private Av1FrameJob _job = null!;
     private int _ssx;
     private int _ssy;
     private int _numPlanes;
@@ -87,100 +88,6 @@ internal sealed partial class TileDecoder
     private Span<ushort> Cdf(int offset, int symbols) => _cdfs.AsSpan(offset, symbols + 1);
 
     private int Read(int offset, int symbols) => _symbols.ReadSymbol(Cdf(offset, symbols));
-
-    public void StartFrame(Av1FrameDecoder decoder)
-    {
-        _decoder = decoder;
-        _seq = decoder.Sequence;
-        _header = decoder.Header;
-        _frame = decoder.Blocks;
-        _ssx = _seq.SubsamplingX;
-        _ssy = _seq.SubsamplingY;
-        _numPlanes = _seq.NumPlanes;
-        _bitDepth = _seq.BitDepth;
-        _miRows = _header.MiRows;
-        _miCols = _header.MiCols;
-        _sbMask = _seq.Use128x128Superblock ? 31 : 15;
-        int cols = _miCols + 32;
-        int rows = _miRows + 32;
-        if (_aboveSegPred.Length < cols)
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                _aboveLevel[i] = new byte[cols];
-                _aboveDc[i] = new byte[cols];
-            }
-
-            _aboveSegPred = new byte[cols];
-        }
-
-        if (_leftSegPred.Length < rows)
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                _leftLevel[i] = new byte[rows];
-                _leftDc[i] = new byte[rows];
-            }
-
-            _leftSegPred = new byte[rows];
-        }
-    }
-
-    /// <summary>init_symbol( tileSize ), decode_tile( ) and exit_symbol( ).</summary>
-    public void Decode(int tileRow, int tileCol, byte[] data, int offset, int size)
-    {
-        FrameHeader h = _header;
-        _miRowStart = h.MiRowStarts[tileRow];
-        _miRowEnd = h.MiRowStarts[tileRow + 1];
-        _miColStart = h.MiColStarts[tileCol];
-        _miColEnd = h.MiColStarts[tileCol + 1];
-        _currentQIndex = h.BaseQIdx;
-        _decoder.FrameCdfs.CopyTo(_cdfs, 0);
-        Av1Cdf.DefaultNonCoefficient[..Av1Cdf.YMode].CopyTo(_cdfs);
-        _symbols.Init(data, offset, size, h.DisableCdfUpdate);
-
-        // A tile abandoned on invalid data can have left levels behind.
-        Array.Clear(_quant);
-
-        for (int i = 0; i < 3; i++)
-        {
-            Array.Clear(_aboveLevel[i]);
-            Array.Clear(_aboveDc[i]);
-        }
-
-        Array.Clear(_aboveSegPred);
-        Array.Clear(_deltaLf);
-        for (int plane = 0; plane < _numPlanes; plane++)
-        {
-            for (int pass = 0; pass < 2; pass++)
-            {
-                _refSgrXqd[(plane * 2) + pass] = (sbyte)(pass == 0 ? -32 : 31);
-                _refLrWiener[(plane * 6) + (pass * 3)] = 3;
-                _refLrWiener[(plane * 6) + (pass * 3) + 1] = -7;
-                _refLrWiener[(plane * 6) + (pass * 3) + 2] = 15;
-            }
-        }
-
-        int sbSize = _seq.Use128x128Superblock ? Block128x128 : Block64x64;
-        int sbSize4 = T.Num4x4Wide[sbSize];
-        for (int r = _miRowStart; r < _miRowEnd; r += sbSize4)
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                Array.Clear(_leftLevel[i]);
-                Array.Clear(_leftDc[i]);
-            }
-
-            Array.Clear(_leftSegPred);
-            for (int c = _miColStart; c < _miColEnd; c += sbSize4)
-            {
-                _readDeltas = h.DeltaQPresent;
-                ClearBlockDecodedFlags(r, c, sbSize4);
-                ReadLr(r, c, sbSize);
-                DecodePartition(r, c, sbSize);
-            }
-        }
-    }
 
     private bool IsInside(int r, int c) => c >= _miColStart && c < _miColEnd && r >= _miRowStart && r < _miRowEnd;
 
@@ -350,7 +257,7 @@ internal sealed partial class TileDecoder
         return _symbols.ReadSymbol(cdf) != 0;
     }
 
-    private void DecodeBlock(int r, int c, int subSize)
+    private void SetBlock(int r, int c, int subSize)
     {
         _miRow = r;
         _miCol = c;
@@ -393,7 +300,13 @@ internal sealed partial class TileDecoder
             _availUChroma = false;
             _availLChroma = false;
         }
+    }
 
+    private void DecodeBlock(int r, int c, int subSize)
+    {
+        SetBlock(r, c, subSize);
+        int bw4 = _bw4;
+        int bh4 = _bh4;
         _b = default;
         _b.MiSize = (byte)subSize;
         _useFilterIntra = false;
@@ -428,7 +341,7 @@ internal sealed partial class TileDecoder
             frame.SegmentIds.AsSpan(row, bw4).Fill((byte)_segmentId);
         }
 
-        ComputePrediction();
+        RecordBlock();
         Residual();
     }
 

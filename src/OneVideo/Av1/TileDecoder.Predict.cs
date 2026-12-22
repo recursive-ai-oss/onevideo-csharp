@@ -146,7 +146,7 @@ internal sealed partial class TileDecoder
             maxY = ((_miRows * 4) >> _ssy) - 1;
         }
 
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int stride);
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int stride);
 
         // Index -2 and up is used.
         Span<int> above = _above.AsSpan(16);
@@ -325,7 +325,7 @@ internal sealed partial class TileDecoder
         int h = T.TxHeight[txSz];
         ReadOnlySpan<ushort> palette = plane == 0 ? _b.PaletteY : plane == 1 ? _b.PaletteU : _paletteV;
         byte[] map = plane == 0 ? _colorMapY : _colorMapUv;
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int stride);
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int stride);
         for (int i = 0; i < h; i++)
         {
             for (int j = 0; j < w; j++)
@@ -355,7 +355,7 @@ internal sealed partial class TileDecoder
         int subX = _ssx;
         int subY = _ssy;
         int alpha = plane == 1 ? _cflAlphaU : _cflAlphaV;
-        Span<TPixel> luma = Samples<TPixel>(_decoder.Current, 0, out int lumaStride);
+        Span<TPixel> luma = Samples<TPixel>(_job.Current!, 0, out int lumaStride);
         int[] l = _cflLuma;
         int average = 0;
         for (int i = 0; i < h; i++)
@@ -381,7 +381,7 @@ internal sealed partial class TileDecoder
 
         int shift = T.TxWidthLog2[txSz] + T.TxHeightLog2[txSz];
         average = (average + (1 << (shift - 1))) >> shift;
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int stride);
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int stride);
         int max = (1 << _bitDepth) - 1;
         for (int i = 0; i < h; i++)
         {
@@ -410,7 +410,7 @@ internal sealed partial class TileDecoder
     private void AddResidual<TPixel>(int plane, int x, int y, int w, int h, bool flipLr, bool flipUd)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int stride);
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int stride);
         int max = (1 << _bitDepth) - 1;
         for (int i = 0; i < h; i++)
         {
@@ -438,13 +438,7 @@ internal sealed partial class TileDecoder
         int predStride = Av1InterKernels.PredictionStride(w);
         int bits = _vectorBits;
         int max = (1 << _bitDepth) - 1;
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int frameStride);
-        if (plane == 0 && _motionMode == LocalWarp)
-        {
-            _localValid = WarpMotion.Estimate(_candList, _numSamples, _miRow, _miCol, _bw4, _bh4, _b.Mv0, _localWarpParams)
-                && WarpMotion.SetupShear(_localWarpParams, out _, out _, out _, out _);
-        }
-
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int frameStride);
         for (int refList = 0; refList < (isCompound ? 2 : 1); refList++)
         {
             int refFrame = refList == 0 ? cand.Ref0 : cand.Ref1;
@@ -472,7 +466,7 @@ internal sealed partial class TileDecoder
             int limitHeight;
             if (!_b.UseIntrabc)
             {
-                RefPicture picture = _decoder.Reference(refFrame);
+                RefPicture picture = _job.Reference(refFrame);
                 reference = picture.Frame!;
                 refWidth = picture.UpscaledWidth;
                 refHeight = picture.FrameHeight;
@@ -481,7 +475,7 @@ internal sealed partial class TileDecoder
             }
             else
             {
-                reference = _decoder.Current;
+                reference = _job.Current!;
                 refWidth = header.FrameWidth;
                 refHeight = header.FrameHeight;
                 limitWidth = header.MiCols * 4;
@@ -623,8 +617,8 @@ internal sealed partial class TileDecoder
     // Section 7.11.3.15.
     private void DistanceWeights(int ref0, int ref1, out int forward, out int backward)
     {
-        int dist0 = Math.Clamp(Math.Abs(_decoder.RelativeDistanceTo(ref0)), 0, 31);
-        int dist1 = Math.Clamp(Math.Abs(_decoder.RelativeDistanceTo(ref1)), 0, 31);
+        int dist0 = Math.Clamp(Math.Abs(_job.RelativeDistanceTo(ref0)), 0, 31);
+        int dist1 = Math.Clamp(Math.Abs(_job.RelativeDistanceTo(ref1)), 0, 31);
         int d0 = dist1;
         int d1 = dist0;
         int order = d0 <= d1 ? 1 : 0;
@@ -711,7 +705,7 @@ internal sealed partial class TileDecoder
     {
         int subX = plane > 0 ? _ssx : 0;
         int subY = plane > 0 ? _ssy : 0;
-        RefPicture picture = _decoder.Reference(cand.Ref0);
+        RefPicture picture = _job.Reference(cand.Ref0);
         Span<TPixel> source = Samples<TPixel>(picture.Frame!, plane, out int stride);
         int lastX = ((picture.UpscaledWidth + subX) >> subX) - 1;
         int lastY = ((picture.FrameHeight + subY) >> subY) - 1;
@@ -737,7 +731,7 @@ internal sealed partial class TileDecoder
             }
         }
 
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int frameStride);
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int frameStride);
         Av1InterKernels.BlendOver(
             ref _obmcPred[0], maskStride, 0, ref _blockMask[0], maskStride,
             ref MemoryMarshal.GetReference(frame.Slice((predY * frameStride) + predX, ((predH - 1) * frameStride) + predW)),

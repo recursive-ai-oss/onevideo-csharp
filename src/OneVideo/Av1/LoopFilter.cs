@@ -9,8 +9,13 @@ namespace RecursiveAI.OneVideo.Av1;
 /// <summary>The loop filter process of section 7.14.</summary>
 internal static class LoopFilter
 {
+    /// <summary>
+    /// Filters the edges in a band of mode info rows, both multiples of 16 or the frame's end. Bands of a frame must be
+    /// filtered from the top down: the horizontal edge at a band's top changes rows of the band above.
+    /// </summary>
     /// <param name="bits">0 for the specification's steps one sample at a time.</param>
-    public static void Apply<TPixel>(FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, VideoFrame frame, int bits)
+    public static void ApplyRows<TPixel>(
+        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, VideoFrame frame, int bits, int firstRow, int endRow)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         for (int plane = 0; plane < sequence.NumPlanes; plane++)
@@ -28,7 +33,7 @@ internal static class LoopFilter
             {
                 if (bits == 0)
                 {
-                    for (int row = 0; row < header.MiRows; row += rowStep)
+                    for (int row = firstRow; row < endRow; row += rowStep)
                     {
                         for (int col = 0; col < header.MiCols; col += colStep)
                         {
@@ -39,7 +44,7 @@ internal static class LoopFilter
                 else if (pass == 0)
                 {
                     // Vertical edges: two pieces one below the other, columns left to right.
-                    for (int row = 0; row < header.MiRows; row += 2 * rowStep)
+                    for (int row = firstRow; row < endRow; row += 2 * rowStep)
                     {
                         LevelCache cache = new();
                         for (int col = 0; col < header.MiCols; col += colStep)
@@ -55,7 +60,7 @@ internal static class LoopFilter
                 else
                 {
                     // Horizontal edges: two pieces side by side.
-                    for (int row = 0; row < header.MiRows; row += rowStep)
+                    for (int row = firstRow; row < endRow; row += rowStep)
                     {
                         LevelCache cache = new();
                         for (int col = 0; col < header.MiCols; col += 2 * colStep)

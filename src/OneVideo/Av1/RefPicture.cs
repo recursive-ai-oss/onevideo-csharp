@@ -6,7 +6,18 @@ namespace RecursiveAI.OneVideo.Av1;
 /// </summary>
 internal sealed class RefPicture
 {
+    /// <summary>Stands for the error of a frame that could not be decoded because a reference of it could not.</summary>
+    public static readonly Exception ReferenceFailed = new VideoDataException("An AV1 reference frame could not be decoded.");
+
+    // Slots, frames being decoded and pictures waiting to be output that use this one.
     public int Holders;
+
+    // The frame's progress, guarded by the decoder's lock: its job until it is done, whether what later frames' parsing needs
+    // is there, the luma rows from the top that will not change again, and why it failed.
+    public Av1FrameJob? Job;
+    public bool Parsed;
+    public int FinalRows;
+    public Exception? Error;
     public VideoFrame? Frame;
     public bool IsCorrupt;
     public int FrameType;

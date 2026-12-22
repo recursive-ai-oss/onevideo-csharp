@@ -308,13 +308,13 @@ internal sealed partial class TileDecoder
             _zeroMvContext = 1;
         }
 
-        if (!_decoder.MotionField(_b.Ref0, y8, x8, out Mv mv0))
+        if (!_job.MotionField(_b.Ref0, y8, x8, out Mv mv0))
         {
             return;
         }
 
         Mv mv1 = default;
-        if (_compound && !_decoder.MotionField(_b.Ref1, y8, x8, out mv1))
+        if (_compound && !_job.MotionField(_b.Ref1, y8, x8, out mv1))
         {
             return;
         }

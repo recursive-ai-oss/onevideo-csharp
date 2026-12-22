@@ -1,7 +1,7 @@
 namespace RecursiveAI.OneVideo.Av1;
 
 // Motion field estimation (section 7.9) and motion field motion vector storage (section 7.19).
-internal sealed partial class Av1FrameDecoder
+internal sealed partial class Av1FrameJob
 {
     // Per 8x8 block: the projected motion vector and the number of frames it spans, zero where there is none.
     private Mv[] _fieldMvs = [];
@@ -52,7 +52,7 @@ internal sealed partial class Av1FrameDecoder
         }
 
         Array.Clear(_fieldOffsets, 0, count);
-        RefPicture last = Slots[h.RefFrameIdx[0]]!;
+        RefPicture last = References[0]!;
         if (last.SavedOrderHints[Av1Constants.AltRefFrame] != h.OrderHints[Av1Constants.GoldenFrame])
         {
             ProjectField(Av1Constants.LastFrame, -1);
@@ -83,7 +83,7 @@ internal sealed partial class Av1FrameDecoder
     private bool ProjectField(int source, int dstSign)
     {
         FrameHeader h = Header;
-        RefPicture picture = Slots[h.RefFrameIdx[source - Av1Constants.LastFrame]]!;
+        RefPicture picture = Reference(source);
         if (picture.MiRows != h.MiRows || picture.MiCols != h.MiCols
             || picture.FrameType == Av1Constants.IntraOnlyFrame || picture.FrameType == Av1Constants.KeyFrame)
         {
@@ -154,13 +154,6 @@ internal sealed partial class Av1FrameDecoder
         FrameHeader h = Header;
         const int Limit = (1 << 12) - 1;
 
-        // Which references' vectors are kept: the ones before this frame.
-        Span<bool> kept = stackalloc bool[8];
-        for (int r = Av1Constants.LastFrame; r < 8; r++)
-        {
-            kept[r] = RelativeDistance(RefOrderHint[h.RefFrameIdx[r - Av1Constants.LastFrame]], h.OrderHint) < 0;
-        }
-
         for (int row = 1; row < h.MiRows; row += 2)
         {
             for (int col = 1; col < h.MiCols; col += 2)
@@ -169,13 +162,13 @@ internal sealed partial class Av1FrameDecoder
                 sbyte reference = Av1Constants.None;
                 Mv motion = default;
                 ref BlockInfo block = ref Blocks.At(row, col);
-                if (block.Ref1 > Av1Constants.IntraFrame && kept[block.Ref1]
+                if (block.Ref1 > Av1Constants.IntraFrame && ((KeptReferences >> block.Ref1) & 1) != 0
                     && Math.Abs((int)block.Mv1.Row) <= Limit && Math.Abs((int)block.Mv1.Col) <= Limit)
                 {
                     reference = block.Ref1;
                     motion = block.Mv1;
                 }
-                else if (block.Ref0 > Av1Constants.IntraFrame && kept[block.Ref0]
+                else if (block.Ref0 > Av1Constants.IntraFrame && ((KeptReferences >> block.Ref0) & 1) != 0
                     && Math.Abs((int)block.Mv0.Row) <= Limit && Math.Abs((int)block.Mv0.Col) <= Limit)
                 {
                     reference = block.Ref0;
