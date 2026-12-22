@@ -39,8 +39,23 @@ internal sealed unsafe class DecodedPicture
     public int FrameNum;
     public int FrameNumWrap;
     public int LongTermFrameIdx;
-    public bool ShortTerm;
-    public bool LongTerm;
+
+    /// <summary>The fields marked as short-term and long-term references: 1 the top, 2 the bottom, 3 the frame.</summary>
+    public int ShortFields;
+    public int LongFields;
+
+    /// <summary>The fields a slice has been started for.</summary>
+    public int Fields;
+
+    /// <summary>The order counts of the two fields. <see cref="Poc"/> is that of the frame or of the only field.</summary>
+    public int TopPoc;
+    public int BottomPoc;
+
+    /// <summary>Whether the sequence allows fields (frame_mbs_only_flag is 0).</summary>
+    public bool Interlaced;
+
+    /// <summary>Whether the frame was coded as two field pictures.</summary>
+    public bool CodedFields;
     public bool NeededForOutput;
     public bool Corrupt;
 
@@ -50,7 +65,20 @@ internal sealed unsafe class DecodedPicture
     public readonly int[][] RefId = [[], []];
     public bool[] Intra = [];
 
-    public bool IsReference => ShortTerm || LongTerm;
+    /// <summary>Whether each macroblock of an MBAFF frame is a field macroblock. Motion, and this, are stored by the
+    /// macroblock's place in a grid as wide as the frame, where a macroblock pair or the two fields' macroblocks at one place
+    /// take two rows: the top first.</summary>
+    public bool[] FieldMb = [];
+
+    public bool IsReference => (ShortFields | LongFields) != 0;
+
+    /// <summary>Both fields are short-term references, as decoding a frame needs.</summary>
+    public bool ShortTerm => ShortFields == 3;
+
+    public bool LongTerm => LongFields == 3;
+
+    /// <summary>PicOrderCnt of a frame or complementary field pair from the order counts of the fields it has.</summary>
+    public int FieldsPoc(int fields) => fields == 1 ? TopPoc : fields == 2 ? BottomPoc : Math.Min(TopPoc, BottomPoc);
 
     /// <summary>
     /// The luma lines, from the top, whose samples, borders and motion are final, for the pictures predicting from this one;
@@ -77,6 +105,7 @@ internal sealed unsafe class DecodedPicture
         }
 
         Intra = new bool[macroblocks];
+        FieldMb = new bool[macroblocks];
     }
 
     /// <summary>Takes a frame to hold. Its pixels are pinned, so the plane pointers stay valid as long as it is held.</summary>
@@ -89,12 +118,17 @@ internal sealed unsafe class DecodedPicture
         Width = frame.Format.Width;
         Height = frame.Format.Height;
         VideoPlaneLayout luma = frame.GetLayout(VideoPlane.Y);
-        VideoPlaneLayout chroma = frame.GetLayout(VideoPlane.U);
         StrideY = luma.Stride;
-        StrideC = chroma.Stride;
         Y = Pointer(frame.GetPlane(VideoPlane.Y)) + luma.Origin;
-        U = Pointer(frame.GetPlane(VideoPlane.U)) + chroma.Origin;
-        V = Pointer(frame.GetPlane(VideoPlane.V)) + chroma.Origin;
+        StrideC = 0;
+        U = V = null;
+        if (frame.Format.Subsampling != ChromaSubsampling.Monochrome)
+        {
+            VideoPlaneLayout chroma = frame.GetLayout(VideoPlane.U);
+            StrideC = chroma.Stride;
+            U = Pointer(frame.GetPlane(VideoPlane.U)) + chroma.Origin;
+            V = Pointer(frame.GetPlane(VideoPlane.V)) + chroma.Origin;
+        }
     }
 
     private static byte* Pointer(Span<byte> plane) => (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(plane));
@@ -104,7 +138,8 @@ internal sealed unsafe class DecodedPicture
         Frame?.Dispose();
         Frame = null;
         Y = U = V = null;
-        ShortTerm = LongTerm = NeededForOutput = Corrupt = false;
+        NeededForOutput = Corrupt = CodedFields = false;
+        ShortFields = LongFields = Fields = 0;
     }
 
     /// <summary>Marks every block intra, as the motion of a picture that was not decoded.</summary>
@@ -118,6 +153,21 @@ internal sealed unsafe class DecodedPicture
         }
 
         Array.Fill(Intra, true);
+        Array.Clear(FieldMb);
+    }
+
+    /// <summary>Marks one macroblock intra.</summary>
+    public void ClearMotion(int address)
+    {
+        for (int list = 0; list < 2; list++)
+        {
+            Motion[list].AsSpan(address * 16, 16).Clear();
+            RefIndex[list].AsSpan(address * 4, 4).Fill(-1);
+            RefId[list].AsSpan(address * 4, 4).Fill(-1);
+        }
+
+        Intra[address] = true;
+        FieldMb[address] = false;
     }
 
     /// <summary>
@@ -129,9 +179,34 @@ internal sealed unsafe class DecodedPicture
         if (end > _padded)
         {
             Pad(Y, StrideY, Width, Height, Border, _padded, end);
-            Pad(U, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
-            Pad(V, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+            if (U != null)
+            {
+                Pad(U, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+                Pad(V, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+            }
+
             _padded = end;
+        }
+    }
+
+    /// <summary>The left and right borders of one field's lines, so that the other field can predict from it.</summary>
+    public void PadFieldSides(int parity)
+    {
+        PadSides(Y + (parity * StrideY), 2 * StrideY, Width, Height / 2, Border);
+        if (U != null)
+        {
+            PadSides(U + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
+            PadSides(V + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
+        }
+    }
+
+    private static void PadSides(byte* plane, int stride, int width, int height, int border)
+    {
+        for (int y = 0; y < height; y++)
+        {
+            byte* row = plane + (y * stride);
+            new Span<byte>(row - border, border).Fill(row[0]);
+            new Span<byte>(row + width, border).Fill(row[width - 1]);
         }
     }
 

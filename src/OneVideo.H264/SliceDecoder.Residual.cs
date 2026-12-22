@@ -15,17 +15,22 @@ internal sealed unsafe partial class SliceDecoder
 
     private static ReadOnlySpan<byte> ChromaDcScan => [0, 1, 2, 3];
 
-    // The zig-zag positions of the four interleaved 4x4 scans of an 8x8 block in CAVLC.
-    private static readonly byte[] InterleavedScan = CreateInterleavedScan();
+    // The positions of the four interleaved 4x4 scans of an 8x8 block in CAVLC, in frame and in field macroblocks.
+    private static readonly byte[] InterleavedScan = CreateInterleavedScan(Tables.ZigZag8x8);
+    private static readonly byte[] InterleavedFieldScan = CreateInterleavedScan(Tables.FieldScan8x8);
 
-    private static byte[] CreateInterleavedScan()
+    private ReadOnlySpan<byte> Scan4x4 => _field ? Tables.FieldScan4x4 : Tables.ZigZag4x4;
+
+    private ReadOnlySpan<byte> Scan8x8 => _field ? Tables.FieldScan8x8 : Tables.ZigZag8x8;
+
+    private static byte[] CreateInterleavedScan(ReadOnlySpan<byte> whole)
     {
         byte[] scan = new byte[64];
         for (int part = 0; part < 4; part++)
         {
             for (int i = 0; i < 16; i++)
             {
-                scan[(part * 16) + i] = Tables.ZigZag8x8[(4 * i) + part];
+                scan[(part * 16) + i] = whole[(4 * i) + part];
             }
         }
 
@@ -41,14 +46,14 @@ internal sealed unsafe partial class SliceDecoder
             _lumaDc.AsSpan().Clear();
             if (_isCabac)
             {
-                if (ReadCabacBlock(BlockCategory.LumaDc, DcCodedContext(1), 16, Tables.ZigZag4x4, _lumaDc) != 0)
+                if (ReadCabacBlock(BlockCategory.LumaDc, DcCodedContext(1), 16, Scan4x4, _lumaDc) != 0)
                 {
                     info.DcCoded |= 1;
                 }
             }
             else
             {
-                Cavlc.ReadBlock(ref _bits, PredictedCount(counts, 0), 16, Tables.ZigZag4x4, _lumaDc);
+                Cavlc.ReadBlock(ref _bits, PredictedCount(counts, 0), 16, Scan4x4, _lumaDc);
             }
         }
 
@@ -65,7 +70,7 @@ internal sealed unsafe partial class SliceDecoder
                 Span<int> block = _coefficients.AsSpan(quadrant * 64, 64);
                 if (_isCabac)
                 {
-                    byte count = (byte)ReadCabacBlock(BlockCategory.Luma8x8, -1, 64, Tables.ZigZag8x8, block);
+                    byte count = (byte)ReadCabacBlock(BlockCategory.Luma8x8, -1, 64, Scan8x8, block);
                     counts[corner] = counts[corner + 1] = counts[corner + 4] = counts[corner + 5] = count;
                 }
                 else
@@ -73,7 +78,7 @@ internal sealed unsafe partial class SliceDecoder
                     for (int part = 0; part < 4; part++)
                     {
                         int raster = corner + ((part >> 1) * 4) + (part & 1);
-                        counts[raster] = (byte)Cavlc.ReadBlock(ref _bits, PredictedCount(counts, raster), 16, InterleavedScan.AsSpan(part * 16, 16), block);
+                        counts[raster] = (byte)Cavlc.ReadBlock(ref _bits, PredictedCount(counts, raster), 16, (_field ? InterleavedFieldScan : InterleavedScan).AsSpan(part * 16, 16), block);
                     }
                 }
 
@@ -85,14 +90,15 @@ internal sealed unsafe partial class SliceDecoder
                 int raster = corner + ((part >> 1) * 4) + (part & 1);
                 Span<int> block = _coefficients.AsSpan(raster * 16, 16);
                 int first = intra16 ? 1 : 0;
-                ReadOnlySpan<byte> scan = Tables.ZigZag4x4[first..];
+                ReadOnlySpan<byte> scan = Scan4x4[first..];
                 counts[raster] = (byte)(_isCabac
                     ? ReadCabacBlock(intra16 ? BlockCategory.LumaAc : BlockCategory.Luma4x4, CodedContext(raster), 16 - first, scan, block)
                     : Cavlc.ReadBlock(ref _bits, PredictedCount(counts, raster), 16 - first, scan, block));
             }
         }
 
-        int chroma = info.Cbp >> 4;
+        // A damaged 4:0:0 stream can still name chroma in an Intra_16x16 type; nothing is there to read.
+        int chroma = _monochrome ? 0 : info.Cbp >> 4;
         if (chroma == 0)
         {
             return;
@@ -123,7 +129,7 @@ internal sealed unsafe partial class SliceDecoder
         for (int i = 0; i < 8; i++)
         {
             Span<int> block = _coefficients.AsSpan(LumaCoefficients + (i * 16), 16);
-            ReadOnlySpan<byte> scan = Tables.ZigZag4x4[1..];
+            ReadOnlySpan<byte> scan = Scan4x4[1..];
             counts[16 + i] = (byte)(_isCabac
                 ? ReadCabacBlock(BlockCategory.ChromaAc, CodedContext(16 + i), 15, scan, block)
                 : Cavlc.ReadBlock(ref _bits, PredictedCount(counts, 16 + i), 15, scan, block));
@@ -143,13 +149,20 @@ internal sealed unsafe partial class SliceDecoder
             return counts[block - (above ? width : 1)];
         }
 
-        int neighbor = above ? _mbB : _mbA;
+        int neighbor = _mbB;
+        int wrapped = index + (width * (width - 1));
+        if (!above)
+        {
+            int row = index / width;
+            neighbor = block < 16 ? _leftMb[row] : _leftChromaMb[row];
+            wrapped = ((block < 16 ? _leftRow[row] : _leftChromaRow[row]) * width) + width - 1;
+        }
+
         if (neighbor < 0)
         {
             return -1;
         }
 
-        int wrapped = above ? index + (width * (width - 1)) : index + width - 1;
         return _state.NonZero[(neighbor * PictureState.BlocksPerMb) + start + wrapped];
     }
 
@@ -198,8 +211,10 @@ internal sealed unsafe partial class SliceDecoder
         // Table 9-40.
         ReadOnlySpan<byte> significantOffsets = [0, 15, 29, 44, 47];
         ReadOnlySpan<byte> levelOffsets = [0, 10, 20, 30, 39];
-        int significant = is8x8 ? 402 : 105 + significantOffsets[kind];
-        int last = is8x8 ? 417 : 166 + significantOffsets[kind];
+        bool field = _field;
+        int significant = is8x8 ? (field ? 436 : 402) : (field ? 277 : 105) + significantOffsets[kind];
+        int last = is8x8 ? (field ? 451 : 417) : (field ? 338 : 166) + significantOffsets[kind];
+        ReadOnlySpan<byte> significant8x8 = field ? Tables.FieldSignificant8x8 : Tables.Significant8x8;
         int levels = is8x8 ? 426 : 227 + levelOffsets[kind];
 
         Span<byte> positions = stackalloc byte[64];
@@ -207,7 +222,7 @@ internal sealed unsafe partial class SliceDecoder
         int i = 0;
         for (; i < maxCoefficients - 1; i++)
         {
-            if (cabac.Decision(ref value, ref range, ref bits, significant + (is8x8 ? Tables.Significant8x8[i] : i)) == 0)
+            if (cabac.Decision(ref value, ref range, ref bits, significant + (is8x8 ? significant8x8[i] : i)) == 0)
             {
                 continue;
             }

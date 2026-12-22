@@ -27,6 +27,9 @@ internal sealed unsafe partial class SliceDecoder
     private Sps _sps = null!;
     private Pps _pps = null!;
     private bool _isCabac;
+
+    // 4:0:0: there are no chroma planes and no chroma syntax.
+    private bool _monochrome;
     private int _sliceIndex;
     private int _qp;
     private int _lastQpDelta;
@@ -52,14 +55,17 @@ internal sealed unsafe partial class SliceDecoder
     private int _chromaQpOffsetCr;
 
     /// <summary>Prepares for a picture.</summary>
-    public void StartPicture(PictureState state, DecodedPicture picture, Sps sps, Pps pps)
+    public void StartPicture(PictureState state, DecodedPicture picture, Sps sps, Pps pps, ScalingMatrices scaling, int chromaQpOffsetCr)
     {
         _state = state;
         _picture = picture;
         _sps = sps;
         _pps = pps;
         _isCabac = pps.Cabac;
-        ScalingMatrices scaling = pps.ResolveScaling(sps, out _chromaQpOffsetCr);
+        _monochrome = sps.ChromaFormatIdc == 0;
+        _fieldPicture = state.Parity >= 0;
+        _mbaff = state.Mbaff;
+        _chromaQpOffsetCr = chromaQpOffsetCr;
         _chromaQpOffsetCb = pps.ChromaQpOffsetCb;
         SetScaling(scaling);
     }
@@ -120,6 +126,9 @@ internal sealed unsafe partial class SliceDecoder
     }
 
     private int _next;
+
+    // The macroblock last begun. Looking ahead in an MBAFF pair moves the current address without beginning one.
+    private int _started;
     private bool _pending;
     private int _skips;
     private bool _afterSkips;
@@ -142,11 +151,14 @@ internal sealed unsafe partial class SliceDecoder
         _state.Slices.Add(new SliceParameters(header.DisableDeblocking, header.AlphaOffset, header.BetaOffset));
         PrepareSliceMotion();
 
-        _next = header.FirstMb;
+        int count = _state.WidthInMbs * _state.Rows;
+        _next = header.FirstMb < count ? header.FirstMb * (_mbaff ? 2 : 1) : count;
         _pending = false;
         _skips = -1;
         _afterSkips = false;
-        if (_next >= _state.WidthInMbs * _state.HeightInMbs)
+        _lookahead = false;
+        _topSkipped = false;
+        if (_next >= count)
         {
             throw new VideoDataException("first_mb_in_slice is outside the picture.");
         }
@@ -170,10 +182,28 @@ internal sealed unsafe partial class SliceDecoder
     /// <summary>Decodes macroblocks until a row or the slice ends, or a reference is not ready.</summary>
     public SliceStatus Continue() => _isCabac ? ContinueCabac() : ContinueCavlc();
 
+    // The grid address of the macroblock with address CurrMbAddr in the slice's frame or field.
+    private int Grid(int next)
+    {
+        int width = _state.WidthInMbs;
+        if (_mbaff)
+        {
+            int pair = next >> 1;
+            return ((((pair / width) * 2) + (next & 1)) * width) + (pair % width);
+        }
+
+        return _fieldPicture ? ((((next / width) * 2) + _state.Parity) * width) + (next % width) : next;
+    }
+
+    // In MBAFF frames: what the bottom macroblock's skip flag said, when it was read ahead of the top one's decoding.
+    private bool _lookahead;
+    private bool _lookaheadSkip;
+    private bool _topSkipped;
+
     private SliceStatus ContinueCabac()
     {
         int width = _state.WidthInMbs;
-        int count = width * _state.HeightInMbs;
+        int count = width * _state.Rows;
         while (true)
         {
             if (!_pending)
@@ -183,14 +213,21 @@ internal sealed unsafe partial class SliceDecoder
                     return SliceStatus.Blocked;
                 }
 
-                StartMacroblock(_next);
-                if (_header.Type != SliceType.I && ReadSkipFlag())
+                if (_mbaff)
                 {
-                    DecodeSkip();
+                    DecodeCabacPairMember();
                 }
                 else
                 {
-                    DecodeMacroblock();
+                    StartMacroblock(Grid(_next), _fieldPicture);
+                    if (_header.Type != SliceType.I && ReadSkipFlag())
+                    {
+                        DecodeSkip();
+                    }
+                    else
+                    {
+                        DecodeMacroblock();
+                    }
                 }
 
                 _pending = true;
@@ -201,7 +238,8 @@ internal sealed unsafe partial class SliceDecoder
                 return SliceStatus.Blocked;
             }
 
-            if (_cabac.Terminate() != 0)
+            // The top macroblock of an MBAFF pair is never the last of a slice.
+            if ((!_mbaff || (_next & 1) != 0) && _cabac.Terminate() != 0)
             {
                 return SliceStatus.Finished;
             }
@@ -211,17 +249,62 @@ internal sealed unsafe partial class SliceDecoder
                 throw new VideoDataException("The slice runs past the picture.");
             }
 
-            if (_next % width == 0)
+            if (_next % (_mbaff ? 2 * width : width) == 0)
             {
                 return SliceStatus.RowDone;
             }
         }
     }
 
+    private void DecodeCabacPairMember()
+    {
+        int address = Grid(_next);
+        bool top = (_next & 1) == 0;
+        if (top)
+        {
+            _pairField = InferField(address);
+            _lookahead = false;
+        }
+
+        StartMacroblock(address, _pairField);
+        bool skip = _header.Type != SliceType.I && (_lookahead ? _lookaheadSkip : ReadSkipFlag());
+        if (skip && top)
+        {
+            // A skipped top macroblock takes its field flag from the bottom one, so that has to be looked at first.
+            int below = address + _state.WidthInMbs;
+            _state.Info[address].Flags |= MbFlags.Skip;
+            SetupNeighbors(below, _pairField);
+            _lookaheadSkip = ReadSkipFlag();
+            _lookahead = true;
+            if (!_lookaheadSkip)
+            {
+                _pairField = ReadFieldFlag(address);
+            }
+
+            _state.Info[address].Slice = -1;
+            StartMacroblock(address, _pairField);
+        }
+        else if (!skip && top)
+        {
+            _pairField = ReadFieldFlag(address);
+            _state.Info[address].Slice = -1;
+            StartMacroblock(address, _pairField);
+        }
+
+        if (skip)
+        {
+            DecodeSkip();
+        }
+        else
+        {
+            DecodeMacroblock();
+        }
+    }
+
     private SliceStatus ContinueCavlc()
     {
         int width = _state.WidthInMbs;
-        int count = width * _state.HeightInMbs;
+        int count = width * _state.Rows;
         while (true)
         {
             if (!_pending)
@@ -254,8 +337,30 @@ internal sealed unsafe partial class SliceDecoder
                     return SliceStatus.Blocked;
                 }
 
-                StartMacroblock(_next);
                 _coded = _skips <= 0;
+                int address = Grid(_next);
+                if (_mbaff)
+                {
+                    bool top = (_next & 1) == 0;
+                    if (top)
+                    {
+                        _pairField = InferField(address);
+                        _topSkipped = !_coded;
+                    }
+
+                    if (_coded && (top || _topSkipped))
+                    {
+                        _pairField = _bits.Bit();
+                    }
+                    else if (!_coded && top && _skips == 1 && _bits.BitPosition < _end)
+                    {
+                        // The run ends here and the bottom macroblock is coded: its flag is the next bit.
+                        RbspReader ahead = _bits;
+                        _pairField = ahead.Bit();
+                    }
+                }
+
+                StartMacroblock(address, _mbaff ? _pairField : _fieldPicture);
                 if (_coded)
                 {
                     DecodeMacroblock();
@@ -284,7 +389,7 @@ internal sealed unsafe partial class SliceDecoder
                 }
             }
 
-            if (_next % width == 0)
+            if (_next % (_mbaff ? 2 * width : width) == 0)
             {
                 return SliceStatus.RowDone;
             }
@@ -318,12 +423,12 @@ internal sealed unsafe partial class SliceDecoder
     }
 
     /// <summary>
-    /// Deblocks a row as soon as the row below it is complete, while its samples are still in the cache. Rows behind a gap
-    /// wait for the end of the picture.
+    /// Deblocks a row as soon as the row below it is complete, while its samples are still in the cache. Rows behind a gap,
+    /// and interlaced pictures, wait for the end of the picture.
     /// </summary>
     private void FinishMacroblock()
     {
-        if (_address != _state.Decoded)
+        if (_picture.Interlaced || _address != _state.Decoded)
         {
             return;
         }
@@ -335,25 +440,25 @@ internal sealed unsafe partial class SliceDecoder
         }
     }
 
-    private void StartMacroblock(int address)
+    private void StartMacroblock(int address, bool field)
     {
-        int width = _state.WidthInMbs;
-        _address = address;
-        _mbX = address % width;
-        _mbY = address / width;
-        if (_state.Info[address].Slice >= 0)
+        ref MacroblockInfo info = ref _state.Info[address];
+        if (info.Slice >= 0)
         {
             throw new VideoDataException("A macroblock is coded twice.");
         }
 
-        _mbA = _mbX > 0 ? Available(address - 1) : -1;
-        _mbB = _mbY > 0 ? Available(address - width) : -1;
-        _mbC = _mbY > 0 && _mbX < width - 1 ? Available(address - width + 1) : -1;
-        _mbD = _mbY > 0 && _mbX > 0 ? Available(address - width - 1) : -1;
-
-        ref MacroblockInfo info = ref _state.Info[address];
+        _started = address;
         info = default;
         info.Slice = _sliceIndex;
+        info.Flags = field ? MbFlags.Field : MbFlags.None;
+        SetupNeighbors(address, field);
+        if (_mbaff)
+        {
+            SelectReferences();
+        }
+
+        _picture.FieldMb[address] = field && _mbaff;
         _state.NonZero.AsSpan(address * PictureState.BlocksPerMb, PictureState.BlocksPerMb).Clear();
     }
 

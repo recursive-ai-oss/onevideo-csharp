@@ -2,6 +2,19 @@ using System.Runtime.InteropServices;
 
 namespace RecursiveAI.OneVideo;
 
+/// <summary>How the two fields of an interlaced frame follow each other in time. The frame holds them line about.</summary>
+public enum VideoFieldOrder
+{
+    /// <summary>Not interlaced.</summary>
+    Progressive,
+
+    /// <summary>The top field, the even lines, comes first.</summary>
+    TopFieldFirst,
+
+    /// <summary>The bottom field, the odd lines, comes first.</summary>
+    BottomFieldFirst,
+}
+
 /// <summary>
 /// A reference-counted picture whose pixels come from a <see cref="VideoFramePool"/>.
 /// </summary>
@@ -43,6 +56,9 @@ public sealed class VideoFrame : IDisposable
 
     /// <summary>Set on a frame that was concealed or predicted from damaged or missing data.</summary>
     public bool IsCorrupt { get; set; }
+
+    /// <summary>Whether the frame is interlaced, and which field then comes first. Decoders do not deinterlace.</summary>
+    public VideoFieldOrder FieldOrder { get; set; }
 
     internal FrameBuffer Buffer => _buffer ?? throw new ObjectDisposedException(nameof(VideoFrame));
 
@@ -166,6 +182,7 @@ public sealed class VideoFrame : IDisposable
         Timestamp = default;
         Duration = default;
         IsCorrupt = false;
+        FieldOrder = VideoFieldOrder.Progressive;
         VideoFramePool.ComputeLayout(format, _planes, _offsets);
     }
 
@@ -177,6 +194,7 @@ public sealed class VideoFrame : IDisposable
         Timestamp = other.Timestamp;
         Duration = other.Duration;
         IsCorrupt = other.IsCorrupt;
+        FieldOrder = other.FieldOrder;
     }
 
     internal Span<byte> PlaneBytes(VideoPlane plane)

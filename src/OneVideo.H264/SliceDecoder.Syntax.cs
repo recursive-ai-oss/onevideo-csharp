@@ -8,6 +8,19 @@ internal sealed unsafe partial class SliceDecoder
     private readonly byte[] _referenceContext = new byte[2 * CacheSize];
     private readonly byte[] _differenceContext = new byte[2 * CacheSize * 2];
 
+    /// <summary>mb_field_decoding_flag, whose context counts the field pairs to the left and above.</summary>
+    private bool ReadFieldFlag(int address)
+    {
+        if (!_isCabac)
+        {
+            return _bits.Bit();
+        }
+
+        FindPairs(address);
+        int increment = (_pairA >= 0 && IsField(_pairA) ? 1 : 0) + (_pairB >= 0 && IsField(_pairB) ? 1 : 0);
+        return _cabac.Decision(70 + increment) != 0;
+    }
+
     private bool ReadSkipFlag()
     {
         int increment = (_mbA >= 0 && (_state.Info[_mbA].Flags & MbFlags.Skip) == 0 ? 1 : 0)
@@ -188,6 +201,11 @@ internal sealed unsafe partial class SliceDecoder
 
     private int ReadChromaPredMode()
     {
+        if (_monochrome)
+        {
+            return 0;
+        }
+
         if (!_isCabac)
         {
             return _bits.Ue(3, "intra_chroma_pred_mode");
@@ -212,12 +230,29 @@ internal sealed unsafe partial class SliceDecoder
     {
         if (!_isCabac)
         {
-            int code = _bits.Ue(47, "coded_block_pattern");
+            int code = _bits.Ue(_monochrome ? 15 : 47, "coded_block_pattern");
+            if (_monochrome)
+            {
+                return intra ? Tables.LumaOnlyPatternIntra[code] : Tables.LumaOnlyPatternInter[code];
+            }
+
             return intra ? Tables.CodedBlockPatternIntra[code] : Tables.CodedBlockPatternInter[code];
         }
 
         // A bit's context counts the neighbouring 8x8 blocks that are available and have no coefficients.
-        int left = _mbA >= 0 ? _state.Info[_mbA].Cbp : -1;
+        int left = -1;
+        if (_mbA >= 0)
+        {
+            // Each 8x8 row may have its own neighbour to the left; its bit is put where this row's would be.
+            left = _state.Info[_mbA].Cbp & 0x30;
+            for (int row = 0; row < 2; row++)
+            {
+                int mb = _leftMb[2 * row];
+                int bits = mb >= 0 ? _state.Info[mb].Cbp >> (1 + (_leftRow[2 * row] & 2)) : 1;
+                left |= (bits & 1) << (1 + (2 * row));
+            }
+        }
+
         int above = _mbB >= 0 ? _state.Info[_mbB].Cbp : -1;
         int cbp = 0;
         for (int i = 0; i < 4; i++)
@@ -225,6 +260,11 @@ internal sealed unsafe partial class SliceDecoder
             int a = (i & 1) != 0 ? cbp >> (i - 1) : left >= 0 ? left >> (i + 1) : 1;
             int b = (i & 2) != 0 ? cbp >> (i - 2) : above >= 0 ? above >> (i + 2) : 1;
             cbp |= _cabac.Decision(73 + ((a & 1) ^ 1) + (2 * ((b & 1) ^ 1))) << i;
+        }
+
+        if (_monochrome)
+        {
+            return cbp;
         }
 
         int chromaA = left >= 0 ? left >> 4 : 0;
@@ -281,22 +321,31 @@ internal sealed unsafe partial class SliceDecoder
             {
                 if (_mbB >= 0)
                 {
-                    int quadrant = 2 + (i >> 1);
-                    int at = (list * CacheSize) + CacheIndex(i, -1);
-                    bool direct = (_state.Info[_mbB].Direct8x8 & (1 << quadrant)) != 0;
-                    _referenceContext[at] = (byte)(!direct && references[(_mbB * 4) + quadrant] > 0 ? 1 : 0);
-                    differences.AsSpan((_mbB * 32) + ((12 + i) * 2), 2).CopyTo(_differenceContext.AsSpan(at * 2));
+                    LoadSyntaxNeighbor(references, differences, list, CacheIndex(i, -1), _mbB, 2 + (i >> 1), 12 + i);
                 }
 
-                if (_mbA >= 0)
+                if (_leftMb[i] >= 0)
                 {
-                    int quadrant = 1 + (i & 2);
-                    int at = (list * CacheSize) + CacheIndex(-1, i);
-                    bool direct = (_state.Info[_mbA].Direct8x8 & (1 << quadrant)) != 0;
-                    _referenceContext[at] = (byte)(!direct && references[(_mbA * 4) + quadrant] > 0 ? 1 : 0);
-                    differences.AsSpan((_mbA * 32) + (((i * 4) + 3) * 2), 2).CopyTo(_differenceContext.AsSpan(at * 2));
+                    int row = _leftRow[i];
+                    LoadSyntaxNeighbor(references, differences, list, CacheIndex(-1, i), _leftMb[i], 1 + (row & 2), (row * 4) + 3);
                 }
             }
+        }
+    }
+
+    private void LoadSyntaxNeighbor(sbyte[] references, byte[] differences, int list, int at, int macroblock, int quadrant, int block)
+    {
+        // A frame macroblock counts a field neighbour's indices and vertical differences in frame units, and the other way round.
+        at += list * CacheSize;
+        bool field = _mbaff && IsField(macroblock);
+        bool direct = (_state.Info[macroblock].Direct8x8 & (1 << quadrant)) != 0;
+        int least = field && !_field ? 1 : 0;
+        _referenceContext[at] = (byte)(!direct && references[(macroblock * 4) + quadrant] > least ? 1 : 0);
+        differences.AsSpan((macroblock * 32) + (block * 2), 2).CopyTo(_differenceContext.AsSpan(at * 2));
+        if (_mbaff && field != _field)
+        {
+            ref byte vertical = ref _differenceContext[(at * 2) + 1];
+            vertical = (byte)(_field ? vertical / 2 : vertical * 2);
         }
     }
 
@@ -370,7 +419,7 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         byte clippedX = (byte)Math.Min(Math.Abs(value[0]), 64);
-        byte clippedY = (byte)Math.Min(Math.Abs(value[1]), 64);
+        byte clippedY = (byte)Math.Min(Math.Abs(value[1]), 70); // Still over 32 when halved for a frame neighbour.
         for (int row = y; row < y + height; row++)
         {
             for (int column = x; column < x + width; column++)

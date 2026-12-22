@@ -34,6 +34,8 @@ internal sealed class SliceHeader
     public int PpsId;
     public int FrameNum;
     public int IdrPicId;
+    public bool FieldPic;
+    public bool BottomField;
     public int PocLsb;
     public int DeltaPocBottom;
     public int DeltaPoc0;
@@ -72,6 +74,8 @@ internal sealed class SliceHeader
         PpsId = other.PpsId;
         FrameNum = other.FrameNum;
         IdrPicId = other.IdrPicId;
+        FieldPic = other.FieldPic;
+        BottomField = other.BottomField;
         PocLsb = other.PocLsb;
         DeltaPocBottom = other.DeltaPocBottom;
         DeltaPoc0 = other.DeltaPoc0;
@@ -120,10 +124,8 @@ internal sealed class SliceHeader
     public void ParseRest(ref RbspReader r, Sps sps, Pps pps)
     {
         FrameNum = (int)r.Bits(sps.Log2MaxFrameNum);
-        if (!sps.FrameMbsOnly && r.Bit())
-        {
-            throw new UnsupportedVideoException("H.264 interlaced coding (field pictures)");
-        }
+        FieldPic = !sps.FrameMbsOnly && r.Bit();
+        BottomField = FieldPic && r.Bit();
 
         IdrPicId = IsIdr ? r.Ue(65535, "idr_pic_id") : 0;
         PocLsb = 0;
@@ -133,7 +135,7 @@ internal sealed class SliceHeader
         if (sps.PocType == 0)
         {
             PocLsb = (int)r.Bits(sps.Log2MaxPocLsb);
-            if (pps.BottomFieldPicOrderPresent)
+            if (pps.BottomFieldPicOrderPresent && !FieldPic)
             {
                 DeltaPocBottom = r.Se();
             }
@@ -141,7 +143,7 @@ internal sealed class SliceHeader
         else if (sps.PocType == 1 && !sps.DeltaPicOrderAlwaysZero)
         {
             DeltaPoc0 = r.Se();
-            if (pps.BottomFieldPicOrderPresent)
+            if (pps.BottomFieldPicOrderPresent && !FieldPic)
             {
                 DeltaPoc1 = r.Se();
             }
@@ -164,10 +166,11 @@ internal sealed class SliceHeader
                 }
             }
 
-            // Frames have at most 16 entries in a list.
-            if (NumRefIdxL0 > 16 || NumRefIdxL1 > 16)
+            // Frames have at most 16 entries in a list, fields 32.
+            int most = FieldPic ? 32 : 16;
+            if (NumRefIdxL0 > most || NumRefIdxL1 > most)
             {
-                throw new VideoDataException("Too many active reference indices for a frame.");
+                throw new VideoDataException("Too many active reference indices.");
             }
         }
 
@@ -199,7 +202,7 @@ internal sealed class SliceHeader
 
         if ((pps.WeightedPred && Type == SliceType.P) || (pps.WeightedBipredIdc == 1 && Type == SliceType.B))
         {
-            ParseWeights(ref r);
+            ParseWeights(ref r, sps.ChromaFormatIdc != 0);
         }
 
         NoOutputOfPriorPics = false;
@@ -232,10 +235,10 @@ internal sealed class SliceHeader
         }
     }
 
-    private void ParseWeights(ref RbspReader r)
+    private void ParseWeights(ref RbspReader r, bool chroma)
     {
         LumaLog2Denom = r.Ue(7, "luma_log2_weight_denom");
-        ChromaLog2Denom = r.Ue(7, "chroma_log2_weight_denom");
+        ChromaLog2Denom = chroma ? r.Ue(7, "chroma_log2_weight_denom") : 0;
         for (int list = 0; list < (Type == SliceType.B ? 2 : 1); list++)
         {
             int count = list == 0 ? NumRefIdxL0 : NumRefIdxL1;
@@ -251,7 +254,7 @@ internal sealed class SliceHeader
                     Offsets[at] = (short)r.Se(-128, 127, "luma_offset");
                 }
 
-                if (r.Bit())
+                if (chroma && r.Bit())
                 {
                     for (int c = 1; c <= 2; c++)
                     {
@@ -299,7 +302,7 @@ internal sealed class SliceHeader
 
             if (op == 2)
             {
-                operation.LongTermPicNum = r.Ue(32, "long_term_pic_num");
+                operation.LongTermPicNum = r.Ue(33, "long_term_pic_num");
             }
 
             if (op is 3 or 6)
