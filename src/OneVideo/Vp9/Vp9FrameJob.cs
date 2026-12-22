@@ -44,8 +44,7 @@ internal sealed class Vp9Segment
 {
     public const int Coded = 1 << 28;
 
-    // An SB row of a tile column has at most 64 blocks for each superblock of its width.
-    public int[] Blocks = new int[64];
+    public int[] Blocks = [];
     public int BlockCount;
     public int[][] Chunks = new int[4][];
     public int ChunkCount;
@@ -66,15 +65,16 @@ internal sealed class Vp9Segment
         TokenCount = 0;
     }
 
-    public void AddBlock(int block)
+    /// <summary>Makes room for the most blocks a superblock row can have, 64 to each superblock of its width.</summary>
+    public void Reserve(int superblocks)
     {
-        if (BlockCount == Blocks.Length)
+        if (Blocks.Length < 64 * superblocks)
         {
-            Array.Resize(ref Blocks, Blocks.Length * 2);
+            Blocks = new int[64 * superblocks];
         }
-
-        Blocks[BlockCount++] = block;
     }
+
+    public void AddBlock(int block) => Blocks[BlockCount++] = block;
 
     /// <summary>The chunk to write one transform block into, from <see cref="TokenCount"/>.</summary>
     public int[] ReserveTokens(Vp9TokenPool pool)
@@ -185,6 +185,13 @@ internal sealed class Vp9FrameJob
             }
 
             ReferenceRows = new int[segments * 3];
+        }
+
+        // A tile column is at most one superblock wider than an even share.
+        int widest = Math.Min(SuperblockColumns, (SuperblockColumns >> Header.TileColumnsLog2) + 1);
+        for (int i = 0; i < segments; i++)
+        {
+            Segments[i].Reserve(widest);
         }
 
         if (ParsedRows.Length < TileColumns)

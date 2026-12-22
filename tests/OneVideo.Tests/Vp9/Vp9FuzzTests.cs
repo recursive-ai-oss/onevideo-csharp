@@ -130,9 +130,21 @@ public sealed class Vp9FuzzTests
         {
         }
 
-        while (decoder.TryReceive(out VideoFrame? frame))
+        // With several threads a frame's errors arrive with it.
+        while (true)
         {
-            frame.Dispose();
+            try
+            {
+                if (!decoder.TryReceive(out VideoFrame? frame))
+                {
+                    break;
+                }
+
+                frame.Dispose();
+            }
+            catch (VideoException)
+            {
+            }
         }
     }
 }

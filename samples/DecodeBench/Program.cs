@@ -93,7 +93,6 @@ void Measure(string path, List<TestPacket> packets, int threads)
             new VideoDecoderOptions { ThreadCount = threads });
         frames = 0;
         TimeSpan cpuBefore = Process.GetCurrentProcess().TotalProcessorTime;
-        long allocatedBefore = 0;
         Stopwatch watch = Stopwatch.StartNew();
 
         void Take()
@@ -102,10 +101,7 @@ void Measure(string path, List<TestPacket> packets, int threads)
             {
                 size = frame.Visible;
                 frame.Dispose();
-                if (++frames == 100)
-                {
-                    allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-                }
+                frames++;
             }
         }
 
@@ -127,9 +123,35 @@ void Measure(string path, List<TestPacket> packets, int threads)
         {
             best = fps;
             cpu = (Process.GetCurrentProcess().TotalProcessorTime - cpuBefore).TotalSeconds / watch.Elapsed.TotalSeconds;
-            allocated = frames > 100 ? (GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore) / (frames - 100) : 0;
+            allocated = Replay(decoder, packets, Take) / Math.Max(1, packets.Count);
         }
     }
 
-    Console.WriteLine($"{Path.GetFileName(path)} {size.Width}x{size.Height} threads={threads} frames={frames} fps={best:F1} cores={cpu:F1} alloc/frame={allocated}");
+    Console.WriteLine($"{Path.GetFileName(path)} {size.Width}x{size.Height} threads={threads} frames={frames} fps={best:F1} cores={cpu:F1} alloc/frame(replay)={allocated}");
+}
+
+// What a second pass through the stream allocates, when every buffer has reached its size.
+long Replay(IVideoDecoder decoder, List<TestPacket> packets, Action take)
+{
+    long allocated = 0;
+    for (int pass = 0; pass < 5; pass++)
+    {
+        decoder.Flush();
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        foreach (TestPacket packet in packets)
+        {
+            while (!decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)))
+            {
+                take();
+            }
+
+            take();
+        }
+
+        decoder.Drain();
+        take();
+        allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+    }
+
+    return allocated;
 }

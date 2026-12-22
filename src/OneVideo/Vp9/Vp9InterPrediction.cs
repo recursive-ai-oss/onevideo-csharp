@@ -44,11 +44,16 @@ internal sealed class Vp9InterPrediction
         bool average)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        int left = (startX >> 4) - 3;
-        int top = (startY >> 4) - 3;
-        int columns = (((startX & 15) + (stepX * (width - 1))) >> 4) + 8;
-        int rows = ((((height - 1) * stepY) + 15) >> 4) + 8;
+        bool vectors = typeof(TPixel) == typeof(byte) && stepX == 16 && stepY == 16 && Vector128.IsHardwareAccelerated && !Scalar;
 
+        // The samples read start this far before the block and run this far past it. The vector code leaves out the pass at a
+        // whole sample position, so that a block at the picture's edge need not be padded for taps it does not use.
+        int beforeX = vectors && (startX & 15) == 0 ? 0 : 3;
+        int beforeY = vectors && (startY & 15) == 0 ? 0 : 3;
+        int left = (startX >> 4) - beforeX;
+        int top = (startY >> 4) - beforeY;
+        int columns = (((startX & 15) + (stepX * (width - 1))) >> 4) + (beforeX == 0 ? 1 : 8);
+        int rows = ((((height - 1) * stepY) + 15) >> 4) + (beforeY == 0 ? 1 : 8);
         ReadOnlySpan<TPixel> window;
         int stride;
         if (left >= 0 && top >= 0 && left + columns - 1 <= lastX && top + rows - 1 <= lastY)
@@ -78,7 +83,7 @@ internal sealed class Vp9InterPrediction
             stride = columns;
         }
 
-        if (typeof(TPixel) == typeof(byte) && stepX == 16 && stepY == 16 && Vector128.IsHardwareAccelerated && !Scalar)
+        if (vectors)
         {
             // Slicing checks that every sample the kernels touch exists.
             ReadOnlySpan<byte> from = MemoryMarshal.AsBytes(window[..(((rows - 1) * stride) + columns)]);
@@ -158,10 +163,10 @@ internal sealed class Vp9InterPrediction
         ref byte source = ref MemoryMarshal.GetReference(window);
         ref byte target = ref MemoryMarshal.GetReference(destination);
 
-        // The window starts three samples above and to the left of the block, and is at least the taps wider and higher.
+        // The window starts at the first sample a pass needs: three before the block in each direction that is filtered.
         if (fractionX == 0 && fractionY == 0)
         {
-            ref byte at = ref Unsafe.Add(ref source, (3 * stride) + 3);
+            ref byte at = ref source;
             if (average)
             {
                 Vp9InterKernels.Average(ref at, stride, ref target, destinationStride, width, height);
@@ -176,12 +181,12 @@ internal sealed class Vp9InterPrediction
         else if (fractionY == 0)
         {
             Vp9InterKernels.Filter(
-                ref Unsafe.Add(ref source, 3 * stride), stride, 1, ref target, destinationStride, width, height, filters.Slice(fractionX * 8, 8), average);
+                ref source, stride, 1, ref target, destinationStride, width, height, filters.Slice(fractionX * 8, 8), average);
         }
         else if (fractionX == 0)
         {
             Vp9InterKernels.Filter(
-                ref Unsafe.Add(ref source, 3), stride, stride, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average);
+                ref source, stride, stride, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average);
         }
         else
         {

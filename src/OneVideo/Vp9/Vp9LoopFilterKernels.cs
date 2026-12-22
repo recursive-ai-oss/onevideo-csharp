@@ -205,74 +205,109 @@ internal static class Vp9LoopFilterKernels
     private static Vector128<byte> Narrow(Vector128<short> value) => Vector128.Narrow(value.AsUInt16(), value.AsUInt16());
 
     // Reads lines of columns.Length samples (4 or 8) and gives the columns, one lane to a line.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void LoadTurned(ref byte source, int stride, int lines, Span<Vector128<short>> columns)
     {
-        Unsafe.SkipInit(out Eight buffer);
-        Span<Vector128<byte>> rows = buffer;
-        for (int i = 0; i < 8; i++)
+        int count = columns.Length;
+        Vector128<byte> r0 = Load(ref source, count);
+        Vector128<byte> r1 = Load(ref Unsafe.Add(ref source, stride), count);
+        Vector128<byte> r2 = Load(ref Unsafe.Add(ref source, 2 * stride), count);
+        Vector128<byte> r3 = Load(ref Unsafe.Add(ref source, 3 * stride), count);
+        Vector128<byte> r4 = default, r5 = default, r6 = default, r7 = default;
+        if (lines == 8)
         {
-            rows[i] = i < lines ? Load(ref Unsafe.Add(ref source, i * stride), columns.Length) : Vector128<byte>.Zero;
+            r4 = Load(ref Unsafe.Add(ref source, 4 * stride), count);
+            r5 = Load(ref Unsafe.Add(ref source, 5 * stride), count);
+            r6 = Load(ref Unsafe.Add(ref source, 6 * stride), count);
+            r7 = Load(ref Unsafe.Add(ref source, 7 * stride), count);
         }
 
-        Turn(rows);
-        for (int i = 0; i < columns.Length; i++)
+        Turn(ref r0, ref r1, ref r2, ref r3, r4, r5, r6, r7);
+        columns[0] = Vector128.WidenLower(r0).AsInt16();
+        columns[1] = Vector128.WidenUpper(r0).AsInt16();
+        columns[2] = Vector128.WidenLower(r1).AsInt16();
+        columns[3] = Vector128.WidenUpper(r1).AsInt16();
+        if (count == 8)
         {
-            Vector128<byte> pair = rows[i >> 1];
-            columns[i] = ((i & 1) == 0 ? Vector128.WidenLower(pair) : Vector128.WidenUpper(pair)).AsInt16();
+            columns[4] = Vector128.WidenLower(r2).AsInt16();
+            columns[5] = Vector128.WidenUpper(r2).AsInt16();
+            columns[6] = Vector128.WidenLower(r3).AsInt16();
+            columns[7] = Vector128.WidenUpper(r3).AsInt16();
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void StoreTurned(ref byte destination, int stride, int lines, ReadOnlySpan<Vector128<short>> columns)
     {
-        Unsafe.SkipInit(out Eight buffer);
-        Span<Vector128<byte>> rows = buffer;
-        for (int i = 0; i < 8; i++)
+        int count = columns.Length;
+        Vector128<byte> c0 = Narrow(columns[0]), c1 = Narrow(columns[1]), c2 = Narrow(columns[2]), c3 = Narrow(columns[3]);
+        Vector128<byte> c4 = default, c5 = default, c6 = default, c7 = default;
+        if (count == 8)
         {
-            rows[i] = i < columns.Length ? Narrow(columns[i]) : Vector128<byte>.Zero;
+            c4 = Narrow(columns[4]);
+            c5 = Narrow(columns[5]);
+            c6 = Narrow(columns[6]);
+            c7 = Narrow(columns[7]);
         }
 
-        Turn(rows);
-        for (int i = 0; i < lines; i++)
+        Turn(ref c0, ref c1, ref c2, ref c3, c4, c5, c6, c7);
+        StorePair(c0, ref destination, stride, 0, count);
+        StorePair(c1, ref destination, stride, 2, count);
+        if (lines == 8)
         {
-            Vector128<byte> pair = rows[i >> 1];
-            Store((i & 1) == 0 ? pair : Vector128.Shuffle(pair.AsUInt64(), Vector128.Create(1UL, 1UL)).AsByte(),
-                ref Unsafe.Add(ref destination, i * stride), columns.Length);
+            StorePair(c2, ref destination, stride, 4, count);
+            StorePair(c3, ref destination, stride, 6, count);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StorePair(Vector128<byte> pair, ref byte destination, int stride, int line, int count)
+    {
+        Store(pair, ref Unsafe.Add(ref destination, line * stride), count);
+        Store(Vector128.Shuffle(pair.AsUInt64(), Vector128.Create(1UL, 1UL)).AsByte(), ref Unsafe.Add(ref destination, (line + 1) * stride), count);
     }
 
     // Transposes an 8x8 block of bytes given in the low halves of eight vectors, into two columns to a vector.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Turn(Span<Vector128<byte>> v)
+    private static void Turn(
+        ref Vector128<byte> r0,
+        ref Vector128<byte> r1,
+        ref Vector128<byte> r2,
+        ref Vector128<byte> r3,
+        Vector128<byte> r4,
+        Vector128<byte> r5,
+        Vector128<byte> r6,
+        Vector128<byte> r7)
     {
         if (Sse2.IsSupported)
         {
-            Vector128<ushort> a = Sse2.UnpackLow(v[0], v[1]).AsUInt16();
-            Vector128<ushort> b = Sse2.UnpackLow(v[2], v[3]).AsUInt16();
-            Vector128<ushort> c = Sse2.UnpackLow(v[4], v[5]).AsUInt16();
-            Vector128<ushort> d = Sse2.UnpackLow(v[6], v[7]).AsUInt16();
+            Vector128<ushort> a = Sse2.UnpackLow(r0, r1).AsUInt16();
+            Vector128<ushort> b = Sse2.UnpackLow(r2, r3).AsUInt16();
+            Vector128<ushort> c = Sse2.UnpackLow(r4, r5).AsUInt16();
+            Vector128<ushort> d = Sse2.UnpackLow(r6, r7).AsUInt16();
             Vector128<uint> e = Sse2.UnpackLow(a, b).AsUInt32();
             Vector128<uint> f = Sse2.UnpackHigh(a, b).AsUInt32();
             Vector128<uint> g = Sse2.UnpackLow(c, d).AsUInt32();
             Vector128<uint> h = Sse2.UnpackHigh(c, d).AsUInt32();
-            v[0] = Sse2.UnpackLow(e, g).AsByte();
-            v[1] = Sse2.UnpackHigh(e, g).AsByte();
-            v[2] = Sse2.UnpackLow(f, h).AsByte();
-            v[3] = Sse2.UnpackHigh(f, h).AsByte();
+            r0 = Sse2.UnpackLow(e, g).AsByte();
+            r1 = Sse2.UnpackHigh(e, g).AsByte();
+            r2 = Sse2.UnpackLow(f, h).AsByte();
+            r3 = Sse2.UnpackHigh(f, h).AsByte();
         }
         else
         {
-            Vector128<ushort> a = AdvSimd.Arm64.ZipLow(v[0], v[1]).AsUInt16();
-            Vector128<ushort> b = AdvSimd.Arm64.ZipLow(v[2], v[3]).AsUInt16();
-            Vector128<ushort> c = AdvSimd.Arm64.ZipLow(v[4], v[5]).AsUInt16();
-            Vector128<ushort> d = AdvSimd.Arm64.ZipLow(v[6], v[7]).AsUInt16();
+            Vector128<ushort> a = AdvSimd.Arm64.ZipLow(r0, r1).AsUInt16();
+            Vector128<ushort> b = AdvSimd.Arm64.ZipLow(r2, r3).AsUInt16();
+            Vector128<ushort> c = AdvSimd.Arm64.ZipLow(r4, r5).AsUInt16();
+            Vector128<ushort> d = AdvSimd.Arm64.ZipLow(r6, r7).AsUInt16();
             Vector128<uint> e = AdvSimd.Arm64.ZipLow(a, b).AsUInt32();
             Vector128<uint> f = AdvSimd.Arm64.ZipHigh(a, b).AsUInt32();
             Vector128<uint> g = AdvSimd.Arm64.ZipLow(c, d).AsUInt32();
             Vector128<uint> h = AdvSimd.Arm64.ZipHigh(c, d).AsUInt32();
-            v[0] = AdvSimd.Arm64.ZipLow(e, g).AsByte();
-            v[1] = AdvSimd.Arm64.ZipHigh(e, g).AsByte();
-            v[2] = AdvSimd.Arm64.ZipLow(f, h).AsByte();
-            v[3] = AdvSimd.Arm64.ZipHigh(f, h).AsByte();
+            r0 = AdvSimd.Arm64.ZipLow(e, g).AsByte();
+            r1 = AdvSimd.Arm64.ZipHigh(e, g).AsByte();
+            r2 = AdvSimd.Arm64.ZipLow(f, h).AsByte();
+            r3 = AdvSimd.Arm64.ZipHigh(f, h).AsByte();
         }
     }
 
@@ -280,11 +315,5 @@ internal static class Vp9LoopFilterKernels
     private struct Sixteen
     {
         private Vector128<short> _first;
-    }
-
-    [InlineArray(8)]
-    private struct Eight
-    {
-        private Vector128<byte> _first;
     }
 }

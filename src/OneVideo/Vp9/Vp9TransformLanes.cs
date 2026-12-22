@@ -37,12 +37,16 @@ internal readonly struct TransformLanes4(Vector128<int> value) : ITransformLanes
 
     public static int Count => 4;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes4 Create(int value) => new(Vector128.Create(value));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes4 Load(ref int source) => new(Vector128.LoadUnsafe(ref source));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Store(TransformLanes4 value, ref int destination) => value._value.StoreUnsafe(ref destination);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes4 Round14(TransformLanes4 value) => new((value._value + Vector128.Create(1 << 13)) >> 14);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -56,10 +60,13 @@ internal readonly struct TransformLanes4(Vector128<int> value) : ITransformLanes
         Unsafe.WriteUnaligned(ref samples, Vector128.Narrow(words, words).AsUInt32().ToScalar());
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes4 operator +(TransformLanes4 a, TransformLanes4 b) => new(a._value + b._value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes4 operator -(TransformLanes4 a, TransformLanes4 b) => new(a._value - b._value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes4 operator *(TransformLanes4 a, TransformLanes4 b) => new(a._value * b._value);
 }
 
@@ -69,12 +76,16 @@ internal readonly struct TransformLanes8(Vector256<int> value) : ITransformLanes
 
     public static int Count => 8;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes8 Create(int value) => new(Vector256.Create(value));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes8 Load(ref int source) => new(Vector256.LoadUnsafe(ref source));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Store(TransformLanes8 value, ref int destination) => value._value.StoreUnsafe(ref destination);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes8 Round14(TransformLanes8 value) => new((value._value + Vector256.Create(1 << 13)) >> 14);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -92,10 +103,13 @@ internal readonly struct TransformLanes8(Vector256<int> value) : ITransformLanes
         Unsafe.WriteUnaligned(ref samples, Vector128.Narrow(words, words).AsUInt64().ToScalar());
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes8 operator +(TransformLanes8 a, TransformLanes8 b) => new(a._value + b._value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes8 operator -(TransformLanes8 a, TransformLanes8 b) => new(a._value - b._value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes8 operator *(TransformLanes8 a, TransformLanes8 b) => new(a._value * b._value);
 }
 
@@ -105,12 +119,16 @@ internal readonly struct TransformLanes16(Vector512<int> value) : ITransformLane
 
     public static int Count => 16;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes16 Create(int value) => new(Vector512.Create(value));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes16 Load(ref int source) => new(Vector512.LoadUnsafe(ref source));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Store(TransformLanes16 value, ref int destination) => value._value.StoreUnsafe(ref destination);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes16 Round14(TransformLanes16 value) => new((value._value + Vector512.Create(1 << 13)) >> 14);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -132,10 +150,13 @@ internal readonly struct TransformLanes16(Vector512<int> value) : ITransformLane
         Vector128.Narrow(words.GetLower(), words.GetUpper()).StoreUnsafe(ref samples);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes16 operator +(TransformLanes16 a, TransformLanes16 b) => new(a._value + b._value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes16 operator -(TransformLanes16 a, TransformLanes16 b) => new(a._value - b._value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TransformLanes16 operator *(TransformLanes16 a, TransformLanes16 b) => new(a._value * b._value);
 }
 
