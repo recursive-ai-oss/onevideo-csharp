@@ -21,6 +21,22 @@ public enum MediaReadyState
     HaveEnoughData = 4,
 }
 
+/// <summary>The values of <c>HTMLMediaElement.networkState</c>.</summary>
+public enum MediaNetworkState
+{
+    /// <summary>Nothing is open.</summary>
+    Empty = 0,
+
+    /// <summary>A source is open and no data is being fetched: a file once loaded, or after a failure that came after loading.</summary>
+    Idle = 1,
+
+    /// <summary>A source is loading, or a media source is attached.</summary>
+    Loading = 2,
+
+    /// <summary>The source cannot be played.</summary>
+    NoSource = 3,
+}
+
 /// <summary>The media element events a player raises; the names are the HTML event names.</summary>
 public enum MediaPlayerEvent
 {
