@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.ExceptionServices;
 
 namespace RecursiveAI.OneVideo.H264;
@@ -29,10 +30,12 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
     // Guarded by the threads' lock: the pictures being decoded, oldest first.
     private readonly List<PictureJob> _jobs = new(MaxDepth + 1);
-    private readonly Stack<PictureJob> _freeJobs = new(MaxDepth + 1);
+    // Reused oldest first, so that all of them grow to what the stream needs early rather than when one is first needed.
+    private readonly Queue<PictureJob> _freeJobs = new(MaxDepth + 1);
     private readonly Queue<Exception> _errors = new();
     private int _depth;
     private PictureJob? _job;
+    private int _sliceCapacity;
     private readonly Func<DecodedPicture> _newMissingFrame;
 
     private readonly Sps?[] _sps = new Sps?[32];
@@ -401,9 +404,15 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
             Entry(job, _list1[i] ?? missing, record.List1, record.Poc1, record.LongTerm1, i);
         }
 
+        // Every record grows to the largest slice seen, so that each grows once rather than as large slices happen to reach it.
+        if (r.Length + RbspReader.Padding > _sliceCapacity)
+        {
+            _sliceCapacity = (int)BitOperations.RoundUpToPowerOf2((uint)(r.Length + RbspReader.Padding));
+        }
+
         if (record.Data.Length < r.Length + RbspReader.Padding)
         {
-            record.Data = new byte[Math.Max(r.Length + RbspReader.Padding, 2 * record.Data.Length)];
+            record.Data = new byte[_sliceCapacity];
         }
 
         r.Data.AsSpan(0, r.Length + RbspReader.Padding).CopyTo(record.Data);
@@ -475,7 +484,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         frame.Timestamp = _timestamp;
         frame.Duration = _duration;
 
-        PictureJob job = _freeJobs.Count > 0 ? _freeJobs.Pop() : new PictureJob();
+        PictureJob job = _freeJobs.Count > 0 ? _freeJobs.Dequeue() : new PictureJob();
         job.Start(picture);
         job.Poc = picture.Poc;
         job.State.Reset(sps.WidthInMbs, sps.HeightInMbs);
@@ -485,7 +494,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         }
         catch (VideoException)
         {
-            _freeJobs.Push(job);
+            _freeJobs.Enqueue(job);
             _dpb.Recycle(picture);
             throw;
         }
@@ -514,6 +523,10 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
         picture.Allocate(sps.WidthInMbs * sps.HeightInMbs);
         picture.Id = ++_nextId;
+
+        // Pictures are recycled in an order that depends on the thread count, so nothing may be left from the last use:
+        // the stand-in for a missing frame keeps what is set here, and direct prediction and weighting read its order count.
+        picture.Poc = picture.FrameNum = picture.LongTermFrameIdx = 0;
         if (clear)
         {
             picture.ClearMotion();
@@ -624,7 +637,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         job.ConcealSource = null;
         job.WaitOn = null;
         _dpb.Recycle(job.Picture);
-        _freeJobs.Push(job);
+        _freeJobs.Enqueue(job);
     }
 
     public bool TryReceive([NotNullWhen(true)] out VideoFrame? frame)

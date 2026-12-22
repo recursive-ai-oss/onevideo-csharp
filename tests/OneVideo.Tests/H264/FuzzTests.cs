@@ -44,7 +44,7 @@ public sealed class FuzzTests
         int seconds = Setting("ONEVIDEO_FUZZ_SECONDS");
         int seed = Setting("ONEVIDEO_FUZZ_SEED");
         Stopwatch clock = Stopwatch.StartNew();
-        int cases = seconds > 0 ? int.MaxValue : 200;
+        int cases = seconds > 0 ? int.MaxValue : 210;
         // Threads by default, whatever the machine: ONEVIDEO_THREADS changes how many.
         VideoDecoderOptions options = new()
         {
