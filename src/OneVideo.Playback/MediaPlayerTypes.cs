@@ -33,6 +33,9 @@ public enum MediaPlayerEvent
     /// <summary><c>suspend</c>.</summary>
     Suspend,
 
+    /// <summary><c>abort</c>: a new load or a close replaced a source that had not failed to load.</summary>
+    Abort,
+
     /// <summary><c>emptied</c>.</summary>
     Emptied,
 
