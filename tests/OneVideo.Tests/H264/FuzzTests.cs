@@ -45,7 +45,14 @@ public sealed class FuzzTests
         int seed = Setting("ONEVIDEO_FUZZ_SEED");
         Stopwatch clock = Stopwatch.StartNew();
         int cases = seconds > 0 ? int.MaxValue : 400;
-        VideoDecoderOptions options = new() { MaxWidth = 1920, MaxHeight = 1088, MaxFrameMemory = 1 << 27 };
+        // Threads by default, whatever the machine: ONEVIDEO_THREADS changes how many.
+        VideoDecoderOptions options = new()
+        {
+            MaxWidth = 1920,
+            MaxHeight = 1088,
+            MaxFrameMemory = 1 << 27,
+            ThreadCount = Setting("ONEVIDEO_THREADS") is int threads and > 0 ? threads : 8,
+        };
         for (int i = 0; i < cases && (seconds == 0 || clock.Elapsed.TotalSeconds < seconds); i++)
         {
             int current = seed + i;
@@ -100,8 +107,22 @@ public sealed class FuzzTests
 
     private static void Receive(IVideoDecoder decoder)
     {
-        while (decoder.TryReceive(out VideoFrame? frame))
+        while (true)
         {
+            VideoFrame? frame;
+            try
+            {
+                if (!decoder.TryReceive(out frame))
+                {
+                    return;
+                }
+            }
+            catch (VideoException)
+            {
+                // With threads, a picture's errors arrive here.
+                continue;
+            }
+
             using (frame)
             {
                 // Reading the whole visible area faults if a frame or its visible rectangle is inconsistent.

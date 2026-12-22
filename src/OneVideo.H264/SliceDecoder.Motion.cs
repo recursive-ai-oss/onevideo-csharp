@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace RecursiveAI.OneVideo.H264;
 
 /// <summary>Motion vector and reference index prediction (clause 8.4.1) and motion compensation.</summary>
@@ -11,28 +13,112 @@ internal sealed unsafe partial class SliceDecoder
     private readonly Mv[] _motionCache = new Mv[2 * CacheSize];
     private readonly sbyte[] _referenceCache = new sbyte[2 * CacheSize];
 
+    // The reference lists of the slice, with what the decoded picture buffer may change while the slice is being decoded.
     private readonly DecodedPicture[][] _lists = [new DecodedPicture[32], new DecodedPicture[32]];
+    private readonly int[][] _pocs = [new int[32], new int[32]];
+    private readonly bool[][] _longTerm = [new bool[32], new bool[32]];
     private readonly int[] _listCount = new int[2];
-    private DecodedPicture? _missing;
+    private readonly uint[] _usedEntries = new uint[2];
+    private bool _referencesComplete;
     private int _currentPoc;
 
     private static int CacheIndex(int x, int y) => ((y + 1) * CacheStride) + x + 1;
 
-    /// <summary>The reference picture lists of the next slice.</summary>
-    /// <param name="list0">RefPicList0.</param>
-    /// <param name="count0">Its active length.</param>
-    /// <param name="list1">RefPicList1.</param>
-    /// <param name="count1">Its active length.</param>
-    /// <param name="missing">The stand-in for entries that have no picture.</param>
-    /// <param name="currentPoc">PicOrderCnt of the current frame.</param>
-    public void SetReferences(ReadOnlySpan<DecodedPicture> list0, int count0, ReadOnlySpan<DecodedPicture> list1, int count1, DecodedPicture? missing, int currentPoc)
+    /// <summary>
+    /// The reference picture lists of the next slice: RefPicList0 and RefPicList1 with their active lengths, every entry a
+    /// picture, and the order count of the current frame.
+    /// </summary>
+    public void SetReferences(SliceRecord record, int currentPoc)
     {
-        list0[..count0].CopyTo(_lists[0]);
-        list1[..count1].CopyTo(_lists[1]);
-        _listCount[0] = count0;
-        _listCount[1] = count1;
-        _missing = missing;
+        _listCount[0] = record.Header.NumRefIdxL0;
+        _listCount[1] = record.Header.NumRefIdxL1;
+        record.List0.AsSpan(0, _listCount[0]).CopyTo(_lists[0]);
+        record.List1.AsSpan(0, _listCount[1]).CopyTo(_lists[1]);
+        record.Poc0.AsSpan(0, _listCount[0]).CopyTo(_pocs[0]);
+        record.Poc1.AsSpan(0, _listCount[1]).CopyTo(_pocs[1]);
+        record.LongTerm0.AsSpan(0, _listCount[0]).CopyTo(_longTerm[0]);
+        record.LongTerm1.AsSpan(0, _listCount[1]).CopyTo(_longTerm[1]);
         _currentPoc = currentPoc;
+        _usedEntries[0] = _usedEntries[1] = 0;
+        _referencesComplete = true;
+        for (int list = 0; list < 2; list++)
+        {
+            for (int i = 0; i < _listCount[list]; i++)
+            {
+                _referencesComplete &= _lists[list][i].Progress == int.MaxValue;
+            }
+        }
+    }
+
+    /// <summary>Adds the pictures the slice predicted from.</summary>
+    public void CollectUsed(HashSet<DecodedPicture> used)
+    {
+        for (int list = 0; list < 2; list++)
+        {
+            for (uint left = _usedEntries[list]; left != 0; left &= left - 1)
+            {
+                used.Add(_lists[list][BitOperations.TrailingZeroCount(left)]);
+            }
+
+            _usedEntries[list] = 0;
+        }
+    }
+
+    /// <summary>Whether RefPicList1[0] has the motion of a macroblock row, which direct prediction may read.</summary>
+    private bool ColocatedReady(int row)
+    {
+        if (_referencesComplete || _header.Type != SliceType.B)
+        {
+            return true;
+        }
+
+        return Ready(_lists[1][0], (row * 16) + 12);
+    }
+
+    private bool Ready(DecodedPicture picture, int lines)
+    {
+        if (picture.Progress >= lines)
+        {
+            return true;
+        }
+
+        WaitOn = picture;
+        WaitFor = lines;
+        return false;
+    }
+
+    /// <summary>Whether every line the macroblock predicts from has been published.</summary>
+    private bool MotionReady()
+    {
+        for (int list = 0; list < 2; list++)
+        {
+            for (int y = 0; y < 4; y++)
+            {
+                int at = (list * CacheSize) + CacheIndex(0, y);
+
+                // A block of 4x4 reads at most three lines below its own, chroma included.
+                int bottom = (_mbY * 16) + (y * 4) + 4 + 3;
+                for (int x = 0; x < 4; x++, at++)
+                {
+                    int reference = _referenceCache[at];
+                    if (reference < 0)
+                    {
+                        continue;
+                    }
+
+                    DecodedPicture picture = _lists[list][reference];
+                    int lines = bottom + (_motionCache[at].Y >> 2);
+
+                    // Below the picture lies the border, which is written last.
+                    if (!Ready(picture, lines > picture.Height ? int.MaxValue : Math.Max(lines, 1)))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
     }
 
     private void PrepareSliceMotion()
@@ -308,20 +394,11 @@ internal sealed unsafe partial class SliceDecoder
         _picture.Intra[_address] = true;
     }
 
+    /// <summary>An entry the macroblock predicts from, noted so that damage travels with it.</summary>
     private DecodedPicture Reference(int list, int index)
     {
-        DecodedPicture picture = _lists[list][index];
-        if (picture == _missing)
-        {
-            // A reference the stream names but never delivered.
-            _picture.Corrupt = true;
-        }
-        else if (picture.Corrupt)
-        {
-            _picture.Corrupt = true;
-        }
-
-        return picture;
+        _usedEntries[list] |= 1u << index;
+        return _lists[list][index];
     }
 
     /// <summary>The motion of the block of RefPicList1[0] that direct prediction takes its cue from (clause 8.4.1.2.1).</summary>
@@ -394,7 +471,8 @@ internal sealed unsafe partial class SliceDecoder
 
     private void ApplySpatialDirect(int quadrant, int reference0, Mv mv0, int reference1, Mv mv1)
     {
-        bool shortTerm = !Reference(1, 0).LongTerm;
+        Reference(1, 0);
+        bool shortTerm = !_longTerm[1][0];
 
         // With direct_8x8_inference_flag one corner block speaks for the whole quadrant.
         int size = _sps.Direct8x8Inference ? 2 : 1;
@@ -410,7 +488,7 @@ internal sealed unsafe partial class SliceDecoder
 
     private void ApplyTemporalDirect(int quadrant)
     {
-        DecodedPicture later = Reference(1, 0);
+        Reference(1, 0);
         int size = _sps.Direct8x8Inference ? 2 : 1;
         for (int part = 0; part < 4; part += size * size)
         {
@@ -431,13 +509,13 @@ internal sealed unsafe partial class SliceDecoder
                 }
             }
 
-            DecodedPicture earlier = Reference(0, reference);
+            Reference(0, reference);
             Mv mv0 = col;
             Mv mv1 = default;
-            int td = Math.Clamp(later.Poc - earlier.Poc, -128, 127);
-            if (!earlier.LongTerm && td != 0)
+            int td = Math.Clamp(_pocs[1][0] - _pocs[0][reference], -128, 127);
+            if (!_longTerm[0][reference] && td != 0)
             {
-                int scale = DistanceScale(earlier.Poc, td);
+                int scale = DistanceScale(_pocs[0][reference], td);
                 mv0 = new Mv((short)(((scale * col.X) + 128) >> 8), (short)(((scale * col.Y) + 128) >> 8));
                 mv1 = new Mv((short)(mv0.X - col.X), (short)(mv0.Y - col.Y));
             }
@@ -593,12 +671,11 @@ internal sealed unsafe partial class SliceDecoder
         if (_pps.WeightedBipredIdc == 2 && _header.Type == SliceType.B)
         {
             // Implicit weights by temporal distance (clause 8.4.3).
-            DecodedPicture first = _lists[0][reference0];
-            DecodedPicture second = _lists[1][reference1];
-            int td = Math.Clamp(second.Poc - first.Poc, -128, 127);
-            if (td != 0 && !first.LongTerm && !second.LongTerm)
+            int first = _pocs[0][reference0];
+            int td = Math.Clamp(_pocs[1][reference1] - first, -128, 127);
+            if (td != 0 && !_longTerm[0][reference0] && !_longTerm[1][reference1])
             {
-                int weight1 = DistanceScale(first.Poc, td) >> 2;
+                int weight1 = DistanceScale(first, td) >> 2;
                 if (weight1 is >= -64 and <= 128 && weight1 != 32)
                 {
                     InterPrediction.WeightBoth(luma, strideY, other, 16, lumaWidth, lumaHeight, 5, 64 - weight1, weight1, 0);

@@ -1,8 +1,19 @@
 namespace RecursiveAI.OneVideo.H264;
 
+/// <summary>Why <see cref="SliceDecoder.Continue"/> returned.</summary>
+internal enum SliceStatus
+{
+    Finished,
+    RowDone,
+
+    /// <summary>A reference has not published <see cref="SliceDecoder.WaitFor"/> lines yet.</summary>
+    Blocked,
+}
+
 /// <summary>
 /// Decodes slice_data() (clause 7.3.4) into a picture: one macroblock at a time, parsed and then reconstructed. An instance
-/// holds all the scratch a picture needs and serves one picture at a time.
+/// holds all the scratch a picture needs and serves one picture at a time. Between the two halves of a macroblock it can return
+/// to wait for a reference, and carry on later.
 /// </summary>
 internal sealed unsafe partial class SliceDecoder
 {
@@ -108,8 +119,20 @@ internal sealed unsafe partial class SliceDecoder
         }
     }
 
-    /// <summary>Decodes one slice. <paramref name="bits"/> is positioned after the slice header.</summary>
-    public void Decode(SliceHeader header, RbspReader bits)
+    private int _next;
+    private bool _pending;
+    private int _skips;
+    private bool _afterSkips;
+    private bool _coded;
+    private int _end;
+
+    /// <summary>The picture a blocked slice waits for, and the luma lines it needs of it.</summary>
+    public DecodedPicture? WaitOn { get; private set; }
+
+    public int WaitFor { get; private set; }
+
+    /// <summary>Starts a slice. <paramref name="bits"/> is positioned after the slice header.</summary>
+    public void BeginSlice(SliceHeader header, RbspReader bits)
     {
         _header = header;
         _bits = bits;
@@ -119,9 +142,11 @@ internal sealed unsafe partial class SliceDecoder
         _state.Slices.Add(new SliceParameters(header.DisableDeblocking, header.AlphaOffset, header.BetaOffset));
         PrepareSliceMotion();
 
-        int count = _state.WidthInMbs * _state.HeightInMbs;
-        int address = header.FirstMb;
-        if (address >= count)
+        _next = header.FirstMb;
+        _pending = false;
+        _skips = -1;
+        _afterSkips = false;
+        if (_next >= _state.WidthInMbs * _state.HeightInMbs)
         {
             throw new VideoDataException("first_mb_in_slice is outside the picture.");
         }
@@ -135,10 +160,31 @@ internal sealed unsafe partial class SliceDecoder
 
             _cabac.InitContexts(header.Type, header.CabacInitIdc, header.Qp);
             _cabac.Start(_bits.Data, _bits.Length, _bits.BitPosition / 8);
-            while (true)
+        }
+        else
+        {
+            _end = _bits.StopBitPosition();
+        }
+    }
+
+    /// <summary>Decodes macroblocks until a row or the slice ends, or a reference is not ready.</summary>
+    public SliceStatus Continue() => _isCabac ? ContinueCabac() : ContinueCavlc();
+
+    private SliceStatus ContinueCabac()
+    {
+        int width = _state.WidthInMbs;
+        int count = width * _state.HeightInMbs;
+        while (true)
+        {
+            if (!_pending)
             {
-                StartMacroblock(address);
-                if (header.Type != SliceType.I && ReadSkipFlag())
+                if (!ColocatedReady(_next / width))
+                {
+                    return SliceStatus.Blocked;
+                }
+
+                StartMacroblock(_next);
+                if (_header.Type != SliceType.I && ReadSkipFlag())
                 {
                     DecodeSkip();
                 }
@@ -147,53 +193,128 @@ internal sealed unsafe partial class SliceDecoder
                     DecodeMacroblock();
                 }
 
-                FinishMacroblock();
-                if (_cabac.Terminate() != 0)
-                {
-                    break;
-                }
-
-                if (++address >= count)
-                {
-                    throw new VideoDataException("The slice runs past the picture.");
-                }
+                _pending = true;
             }
 
-            return;
-        }
-
-        int end = _bits.StopBitPosition();
-        while (true)
-        {
-            if (header.Type != SliceType.I)
+            if (!CompleteMacroblock())
             {
-                int run = _bits.Ue(count - address, "mb_skip_run");
-                for (int i = 0; i < run; i++)
-                {
-                    StartMacroblock(address++);
-                    DecodeSkip();
-                    FinishMacroblock();
-                }
-
-                if (run > 0 && _bits.BitPosition >= end)
-                {
-                    break;
-                }
+                return SliceStatus.Blocked;
             }
 
-            if (address >= count)
+            if (_cabac.Terminate() != 0)
+            {
+                return SliceStatus.Finished;
+            }
+
+            if (++_next >= count)
             {
                 throw new VideoDataException("The slice runs past the picture.");
             }
 
-            StartMacroblock(address++);
-            DecodeMacroblock();
-            FinishMacroblock();
-            if (_bits.BitPosition >= end)
+            if (_next % width == 0)
             {
-                break;
+                return SliceStatus.RowDone;
             }
         }
+    }
+
+    private SliceStatus ContinueCavlc()
+    {
+        int width = _state.WidthInMbs;
+        int count = width * _state.HeightInMbs;
+        while (true)
+        {
+            if (!_pending)
+            {
+                if (_header.Type != SliceType.I && _skips < 0)
+                {
+                    _skips = _bits.Ue(count - _next, "mb_skip_run");
+                    _afterSkips = _skips > 0;
+                }
+
+                if (_skips <= 0)
+                {
+                    if (_afterSkips)
+                    {
+                        _afterSkips = false;
+                        if (_bits.BitPosition >= _end)
+                        {
+                            return SliceStatus.Finished;
+                        }
+                    }
+
+                    if (_next >= count)
+                    {
+                        throw new VideoDataException("The slice runs past the picture.");
+                    }
+                }
+
+                if (!ColocatedReady(_next / width))
+                {
+                    return SliceStatus.Blocked;
+                }
+
+                StartMacroblock(_next);
+                _coded = _skips <= 0;
+                if (_coded)
+                {
+                    DecodeMacroblock();
+                }
+                else
+                {
+                    DecodeSkip();
+                    _skips--;
+                }
+
+                _pending = true;
+            }
+
+            if (!CompleteMacroblock())
+            {
+                return SliceStatus.Blocked;
+            }
+
+            _next++;
+            if (_coded)
+            {
+                _skips = -1;
+                if (_bits.BitPosition >= _end)
+                {
+                    return SliceStatus.Finished;
+                }
+            }
+
+            if (_next % width == 0)
+            {
+                return SliceStatus.RowDone;
+            }
+        }
+    }
+
+    /// <summary>The second half of a macroblock: its prediction from other pictures, its samples and what follows.</summary>
+    private bool CompleteMacroblock()
+    {
+        ref MacroblockInfo info = ref _state.Info[_address];
+        if ((info.Flags & MbFlags.Pcm) == 0)
+        {
+            if ((info.Flags & MbFlags.Inter) != 0 && !_referencesComplete && !MotionReady())
+            {
+                return false;
+            }
+
+            if ((info.Flags & MbFlags.Skip) != 0)
+            {
+                CompensateMotion();
+            }
+            else
+            {
+                Reconstruct(ref info);
+            }
+        }
+
+        _pending = false;
+        FinishMacroblock();
+        return true;
     }
 
     /// <summary>

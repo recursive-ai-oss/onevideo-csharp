@@ -102,7 +102,6 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         ParseResidual(ref info);
-        Reconstruct(ref info);
     }
 
     private void DecodeSkip()
@@ -130,8 +129,6 @@ internal sealed unsafe partial class SliceDecoder
             info.Flags = MbFlags.Inter | MbFlags.Skip;
             DerivePSkipMotion();
         }
-
-        CompensateMotion();
     }
 
     private void DecodePcm()
