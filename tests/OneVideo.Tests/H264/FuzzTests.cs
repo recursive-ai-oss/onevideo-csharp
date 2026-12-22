@@ -5,7 +5,7 @@ using RecursiveAI.OneVideo.Tests.Conformance;
 namespace RecursiveAI.OneVideo.Tests.H264;
 
 /// <summary>
-/// Mutated conformance streams must end in typed errors or concealed frames. ONEVIDEO_FUZZ_SECONDS lengthens the run and
+/// Mutated conformance streams must end in typed errors or concealed frames, the same ones at every thread count. ONEVIDEO_FUZZ_SECONDS lengthens the run and
 /// ONEVIDEO_FUZZ_SEED moves it; a failure names the seed of its case.
 /// </summary>
 public sealed class FuzzTests
@@ -44,7 +44,7 @@ public sealed class FuzzTests
         int seconds = Setting("ONEVIDEO_FUZZ_SECONDS");
         int seed = Setting("ONEVIDEO_FUZZ_SEED");
         Stopwatch clock = Stopwatch.StartNew();
-        int cases = seconds > 0 ? int.MaxValue : 400;
+        int cases = seconds > 0 ? int.MaxValue : 200;
         // Threads by default, whatever the machine: ONEVIDEO_THREADS changes how many.
         VideoDecoderOptions options = new()
         {
@@ -58,9 +58,17 @@ public sealed class FuzzTests
             int current = seed + i;
             try
             {
-                Run(streams[current % streams.Count], new Random(current), options);
+                int first = current % streams.Count;
+                List<string> frames = Run(streams, first, new Random(current), options, out bool flushed);
+
+                // What a flush discards depends on how many pictures were in flight, so those cases are not compared.
+                if (!flushed)
+                {
+                    List<string> alone = Run(streams, first, new Random(current), options with { ThreadCount = 1 }, out _);
+                    Assert.True(alone.SequenceEqual(frames), $"seed {current} ({Seeds[first]}): {options.ThreadCount} threads gave other frames than one.");
+                }
             }
-            catch (Exception error) when (error is not VideoException)
+            catch (Exception error) when (error is not VideoException and not Xunit.Sdk.XunitException)
             {
                 Assert.Fail($"seed {current} ({Seeds[current % streams.Count]}): {error}");
             }
@@ -69,12 +77,23 @@ public sealed class FuzzTests
 
     private static int Setting(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : 0;
 
-    private static void Run(TestPacket[] stream, Random random, VideoDecoderOptions options)
+    private static List<string> Run(List<TestPacket[]> streams, int first, Random random, VideoDecoderOptions options, out bool flushed)
     {
+        List<string> frames = [];
+        flushed = false;
+        TestPacket[] stream = streams[first];
         using IVideoDecoder decoder = new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), options);
         int rate = random.Next(1, 40);
-        foreach (TestPacket packet in stream)
+        for (int i = 0, sent = 0; i < stream.Length && sent < 200; i++, sent++)
         {
+            // Now and then carry on in another stream, mostly of another size, at its start or part way in.
+            if (random.Next(100) == 0)
+            {
+                stream = streams[random.Next(streams.Count)];
+                i = random.Next(2) == 0 ? 0 : random.Next(stream.Length);
+            }
+
+            TestPacket packet = stream[i];
             byte[] data = packet.Data;
             if (random.Next(100) < rate)
             {
@@ -84,13 +103,14 @@ public sealed class FuzzTests
             if (random.Next(200) == 0)
             {
                 decoder.Flush();
+                flushed = true;
             }
 
             try
             {
                 while (!decoder.TrySend(new VideoPacket(data, packet.Timestamp)))
                 {
-                    Receive(decoder);
+                    Receive(decoder, frames);
                 }
             }
             catch (VideoException)
@@ -98,14 +118,15 @@ public sealed class FuzzTests
                 // The packet is consumed and the decoder stays usable.
             }
 
-            Receive(decoder);
+            Receive(decoder, frames);
         }
 
         decoder.Drain();
-        Receive(decoder);
+        Receive(decoder, frames);
+        return frames;
     }
 
-    private static void Receive(IVideoDecoder decoder)
+    private static void Receive(IVideoDecoder decoder, List<string> frames)
     {
         while (true)
         {
@@ -126,7 +147,9 @@ public sealed class FuzzTests
             using (frame)
             {
                 // Reading the whole visible area faults if a frame or its visible rectangle is inconsistent.
-                ConformanceHarness.Write(frame, Stream.Null);
+                using MemoryStream bytes = new();
+                ConformanceHarness.Write(frame, bytes);
+                frames.Add($"{Convert.ToHexStringLower(System.Security.Cryptography.MD5.HashData(bytes.GetBuffer().AsSpan(0, (int)bytes.Length)))} {frame.IsCorrupt}");
             }
         }
     }
