@@ -1,5 +1,7 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace RecursiveAI.OneVideo.Vp9;
 
@@ -14,6 +16,10 @@ internal sealed class Vp9InterPrediction
 
     private readonly int[] _intermediate = new int[64 * MaxFootprint];
     private readonly ushort[] _edge = new ushort[MaxFootprint * MaxFootprint];
+    private readonly byte[] _pass = new byte[64 * 71];
+
+    /// <summary>Use the scalar code only: what the vector kernels are checked against.</summary>
+    internal bool Scalar { get; set; }
 
     /// <param name="source">The reference plane from sample (0, 0).</param>
     /// <param name="lastX">The last column of the reference picture.</param>
@@ -38,11 +44,16 @@ internal sealed class Vp9InterPrediction
         bool average)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        int left = (startX >> 4) - 3;
-        int top = (startY >> 4) - 3;
-        int columns = (((startX & 15) + (stepX * (width - 1))) >> 4) + 8;
-        int rows = ((((height - 1) * stepY) + 15) >> 4) + 8;
+        bool vectors = typeof(TPixel) == typeof(byte) && stepX == 16 && stepY == 16 && Vector128.IsHardwareAccelerated && !Scalar;
 
+        // The samples read start this far before the block and run this far past it. The vector code leaves out the pass at a
+        // whole sample position, so that a block at the picture's edge need not be padded for taps it does not use.
+        int beforeX = vectors && (startX & 15) == 0 ? 0 : 3;
+        int beforeY = vectors && (startY & 15) == 0 ? 0 : 3;
+        int left = (startX >> 4) - beforeX;
+        int top = (startY >> 4) - beforeY;
+        int columns = (((startX & 15) + (stepX * (width - 1))) >> 4) + (beforeX == 0 ? 1 : 8);
+        int rows = ((((height - 1) * stepY) + 15) >> 4) + (beforeY == 0 ? 1 : 8);
         ReadOnlySpan<TPixel> window;
         int stride;
         if (left >= 0 && top >= 0 && left + columns - 1 <= lastX && top + rows - 1 <= lastY)
@@ -70,6 +81,15 @@ internal sealed class Vp9InterPrediction
 
             window = edge;
             stride = columns;
+        }
+
+        if (vectors)
+        {
+            // Slicing checks that every sample the kernels touch exists.
+            ReadOnlySpan<byte> from = MemoryMarshal.AsBytes(window[..(((rows - 1) * stride) + columns)]);
+            Span<byte> into = MemoryMarshal.AsBytes(destination[..(((height - 1) * destinationStride) + width)]);
+            PredictUnscaled(from, stride, startX & 15, startY & 15, width, height, filter, into, destinationStride, average);
+            return;
         }
 
         // A whole sample position needs no filtering.
@@ -132,6 +152,47 @@ internal sealed class Vp9InterPrediction
                 int value = Math.Clamp((sum + 64) >> 7, 0, max);
                 to[c] = TPixel.CreateTruncating(average ? (int.CreateTruncating(to[c]) + value + 1) >> 1 : value);
             }
+        }
+    }
+
+    // Without scaling each pass has one filter, and a pass at a whole sample position copies, so it is left out.
+    private void PredictUnscaled(
+        ReadOnlySpan<byte> window, int stride, int fractionX, int fractionY, int width, int height, int filter, Span<byte> destination, int destinationStride, bool average)
+    {
+        ReadOnlySpan<short> filters = Vp9Tables.SubpelFilters.Slice(filter * 16 * 8, 16 * 8);
+        ref byte source = ref MemoryMarshal.GetReference(window);
+        ref byte target = ref MemoryMarshal.GetReference(destination);
+
+        // The window starts at the first sample a pass needs: three before the block in each direction that is filtered.
+        if (fractionX == 0 && fractionY == 0)
+        {
+            ref byte at = ref source;
+            if (average)
+            {
+                Vp9InterKernels.Average(ref at, stride, ref target, destinationStride, width, height);
+                return;
+            }
+
+            for (int r = 0; r < height; r++)
+            {
+                Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref target, r * destinationStride), ref Unsafe.Add(ref at, r * stride), (uint)width);
+            }
+        }
+        else if (fractionY == 0)
+        {
+            Vp9InterKernels.Filter(
+                ref source, stride, 1, ref target, destinationStride, width, height, filters.Slice(fractionX * 8, 8), average);
+        }
+        else if (fractionX == 0)
+        {
+            Vp9InterKernels.Filter(
+                ref source, stride, stride, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average);
+        }
+        else
+        {
+            ref byte pass = ref MemoryMarshal.GetArrayDataReference(_pass);
+            Vp9InterKernels.Filter(ref source, stride, 1, ref pass, 64, width, height + 7, filters.Slice(fractionX * 8, 8), false);
+            Vp9InterKernels.Filter(ref pass, 64, 64, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average);
         }
     }
 }

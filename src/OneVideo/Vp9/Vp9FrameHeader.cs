@@ -60,6 +60,57 @@ internal sealed class Vp9FrameHeader
     public int CompFixedRef;
     public readonly int[] CompVarRef = new int[2];
 
+    /// <summary>Takes a copy, for a frame that is decoded while later headers are read.</summary>
+    public void CopyFrom(Vp9FrameHeader source)
+    {
+        ShowExistingFrame = source.ShowExistingFrame;
+        ExistingSlot = source.ExistingSlot;
+        KeyFrame = source.KeyFrame;
+        LastKeyFrame = source.LastKeyFrame;
+        ShowFrame = source.ShowFrame;
+        ErrorResilient = source.ErrorResilient;
+        IntraOnly = source.IntraOnly;
+        FrameIsIntra = source.FrameIsIntra;
+        ResetFrameContext = source.ResetFrameContext;
+        ColorSpace = source.ColorSpace;
+        FullRange = source.FullRange;
+        Width = source.Width;
+        Height = source.Height;
+        RefreshFlags = source.RefreshFlags;
+        HighPrecisionMv = source.HighPrecisionMv;
+        InterpFilter = source.InterpFilter;
+        RefreshFrameContext = source.RefreshFrameContext;
+        FrameParallel = source.FrameParallel;
+        FrameContextIndex = source.FrameContextIndex;
+        LoopFilterLevel = source.LoopFilterLevel;
+        LoopFilterSharpness = source.LoopFilterSharpness;
+        LoopFilterDeltaEnabled = source.LoopFilterDeltaEnabled;
+        BaseQIndex = source.BaseQIndex;
+        DeltaYDc = source.DeltaYDc;
+        DeltaUvDc = source.DeltaUvDc;
+        DeltaUvAc = source.DeltaUvAc;
+        Lossless = source.Lossless;
+        SegmentationEnabled = source.SegmentationEnabled;
+        SegmentationUpdateMap = source.SegmentationUpdateMap;
+        SegmentationTemporalUpdate = source.SegmentationTemporalUpdate;
+        SegmentationAbsoluteValues = source.SegmentationAbsoluteValues;
+        TileColumnsLog2 = source.TileColumnsLog2;
+        TileRowsLog2 = source.TileRowsLog2;
+        CompressedSize = source.CompressedSize;
+        TxMode = source.TxMode;
+        ReferenceMode = source.ReferenceMode;
+        CompFixedRef = source.CompFixedRef;
+        source.RefSlot.CopyTo(RefSlot, 0);
+        source.SignBias.CopyTo(SignBias, 0);
+        source.RefDeltas.CopyTo(RefDeltas, 0);
+        source.ModeDeltas.CopyTo(ModeDeltas, 0);
+        source.SegmentTreeProbs.CopyTo(SegmentTreeProbs, 0);
+        source.SegmentPredictionProbs.CopyTo(SegmentPredictionProbs, 0);
+        source.FeatureEnabled.CopyTo(FeatureEnabled, 0);
+        source.FeatureData.CopyTo(FeatureData, 0);
+        source.CompVarRef.CopyTo(CompVarRef, 0);
+    }
+
     public int MiColumns => (Width + 7) >> 3;
 
     public int MiRows => (Height + 7) >> 3;

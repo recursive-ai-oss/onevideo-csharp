@@ -27,6 +27,10 @@ internal struct Vp9ModeInfo
     public byte SegmentId;
     public byte YMode;
     public byte InterpFilter;
+    public byte UvMode;
+
+    /// <summary>Part of a damaged frame that was never decoded: predicted as grey and left alone by the loop filter.</summary>
+    public bool Blank;
     public sbyte Ref0;
     public sbyte Ref1;
     public Vp9SubModes SubModes;
@@ -78,36 +82,24 @@ internal sealed class Vp9Reference
     public bool Usable;
 }
 
-/// <summary>What the tiles of the frame being decoded share.</summary>
-internal sealed class Vp9FrameState
+/// <summary>What the parsing of one frame hands to the next, and the contexts it keeps while parsing.</summary>
+internal sealed class Vp9ParseState
 {
-    public const int BitDepth = 8;
-
-    public readonly Vp9FrameHeader Header = new();
     public readonly Vp9Probabilities Probabilities = new();
-    public readonly Vp9Plane[] Planes = new Vp9Plane[3];
-    public readonly Vp9Reference[] References = [new(), new(), new()];
-
-    public int MiColumns;
-    public int MiRows;
-    public Vp9ModeInfo[] Info = [];
     public Vp9PreviousMv[] PreviousMvs = [];
     public byte[] PreviousSegmentIds = [];
-    public bool UsePreviousMvs;
 
     // Contexts along the row of blocks above; tile columns use separate parts.
     public readonly byte[][] AboveNonzero = [[], [], []];
     public byte[] AbovePartition = [];
     public byte[] AboveSegmentPredicted = [];
 
-    public void Resize(int miColumns, int miRows)
+    /// <summary>Sizes the state for a frame and clears the contexts above.</summary>
+    public void Start(int miColumns, int miRows)
     {
-        MiColumns = miColumns;
-        MiRows = miRows;
         int blocks = miColumns * miRows;
-        if (Info.Length < blocks)
+        if (PreviousMvs.Length < blocks)
         {
-            Info = new Vp9ModeInfo[blocks];
             PreviousMvs = new Vp9PreviousMv[blocks];
             PreviousSegmentIds = new byte[blocks];
         }
@@ -123,10 +115,7 @@ internal sealed class Vp9FrameState
             AbovePartition = new byte[width];
             AboveSegmentPredicted = new byte[width];
         }
-    }
 
-    public void ClearAboveContexts()
-    {
         Array.Clear(AboveNonzero[0]);
         Array.Clear(AboveNonzero[1]);
         Array.Clear(AboveNonzero[2]);

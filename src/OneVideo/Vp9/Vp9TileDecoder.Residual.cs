@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using static RecursiveAI.OneVideo.Vp9.Vp9Constants;
 
 namespace RecursiveAI.OneVideo.Vp9;
@@ -5,11 +6,13 @@ namespace RecursiveAI.OneVideo.Vp9;
 // The residual and its coefficient tokens: VP9 specification 6.4.21 to 6.4.26.
 internal sealed partial class Vp9TileDecoder
 {
-    // Dequantized coefficients of one transform block, row by row; all zero between blocks.
-    private readonly int[] _coefficients = new int[1024];
     private readonly byte[] _tokenCache = new byte[1024];
-    private int _transformType;
-    private int _nonzeroRows;
+
+    // The nodes of the large coefficient tree, for each probability of its root (9.3.3): the Pareto distribution.
+    private static readonly byte[] HighTokenProbs = BuildHighTokenProbs();
+
+    // For each transform size and scan, the two coefficients whose energies give each later coefficient its context.
+    private static readonly ushort[][] Neighbours = BuildNeighbours();
 
     private void Residual()
     {
@@ -24,29 +27,11 @@ internal sealed partial class Vp9TileDecoder
             int high = Vp9Tables.Num4x4High[planeSize];
             int baseX = (_miColumn * 8) >> shift;
             int baseY = (_miRow * 8) >> shift;
-
-            if (_isInter)
-            {
-                if (_size < Block8x8)
-                {
-                    for (int y = 0; y < high; y++)
-                    {
-                        for (int x = 0; x < wide; x++)
-                        {
-                            PredictInter(plane, baseX + (4 * x), baseY + (4 * y), 4, 4, (y * wide) + x);
-                        }
-                    }
-                }
-                else
-                {
-                    PredictInter(plane, baseX, baseY, wide * 4, high * 4, 0);
-                }
-            }
-
             int maxX = (_frame.MiColumns * 8) >> shift;
             int maxY = (_frame.MiRows * 8) >> shift;
-            byte[] above = _frame.AboveNonzero[plane];
+            byte[] above = _state.AboveNonzero[plane];
             byte[] left = _leftNonzero[plane];
+            int leftMask = left.Length - 1;
             int blockIndex = 0;
             for (int y = 0; y < high; y += step)
             {
@@ -55,25 +40,13 @@ internal sealed partial class Vp9TileDecoder
                     int startX = baseX + (4 * x);
                     int startY = baseY + (4 * y);
                     bool nonzero = false;
-                    if (startX < maxX && startY < maxY)
+                    if (_coded && startX < maxX && startY < maxY)
                     {
-                        if (!_isInter)
-                        {
-                            PredictIntra(plane, startX, startY, _availableLeft || x > 0, _availableAbove || y > 0, x + step < wide, txSize, blockIndex);
-                        }
-
-                        if (!_block.Skip)
-                        {
-                            nonzero = ReadTokens(plane, startX, startY, txSize, blockIndex);
-                            if (nonzero)
-                            {
-                                Reconstruct(plane, startX, startY, txSize);
-                            }
-                        }
+                        nonzero = ReadTokens(plane, startX, startY, txSize, blockIndex);
                     }
 
                     above.AsSpan(startX >> 2, step).Fill(nonzero ? (byte)1 : (byte)0);
-                    left.AsSpan(startY >> 2, step).Fill(nonzero ? (byte)1 : (byte)0);
+                    left.AsSpan((startY >> 2) & leftMask, step).Fill(nonzero ? (byte)1 : (byte)0);
                     blockIndex++;
                 }
             }
@@ -84,70 +57,72 @@ internal sealed partial class Vp9TileDecoder
     public static int UvTxSize(int size, int txSize) =>
         size < Block8x8 ? Tx4x4 : Math.Min(txSize, Vp9Tables.MaxTxSize[Vp9Tables.SubsampledSize[(size * 4) + 3]]);
 
-    private ReadOnlySpan<short> SelectScan(int plane, int txSize, int blockIndex)
+    /// <summary>The type of a transform block: which one-dimensional transforms it uses (8.6.2).</summary>
+    public static int TransformType(in Vp9ModeInfo block, int plane, int txSize, int blockIndex, bool lossless)
     {
         if (plane > 0 || txSize == Tx32x32)
         {
-            _transformType = DctDct;
-        }
-        else if (txSize == Tx4x4)
-        {
-            _transformType = _header.Lossless || _isInter ? DctDct
-                : Vp9Tables.ModeToTxfm[_size < Block8x8 ? _block.SubModes[blockIndex] : _block.YMode];
-        }
-        else
-        {
-            _transformType = Vp9Tables.ModeToTxfm[_block.YMode];
+            return DctDct;
         }
 
-        return txSize switch
+        if (txSize == Tx4x4)
         {
-            Tx4x4 => _transformType == AdstDct ? Vp9Tables.RowScan4x4 : _transformType == DctAdst ? Vp9Tables.ColScan4x4 : Vp9Tables.DefaultScan4x4,
-            Tx8x8 => _transformType == AdstDct ? Vp9Tables.RowScan8x8 : _transformType == DctAdst ? Vp9Tables.ColScan8x8 : Vp9Tables.DefaultScan8x8,
-            Tx16x16 => _transformType == AdstDct ? Vp9Tables.RowScan16x16 : _transformType == DctAdst ? Vp9Tables.ColScan16x16 : Vp9Tables.DefaultScan16x16,
-            _ => Vp9Tables.DefaultScan32x32,
-        };
+            return lossless || block.Ref0 > IntraFrame ? DctDct
+                : Vp9Tables.ModeToTxfm[block.Size < Block8x8 ? block.SubModes[blockIndex] : block.YMode];
+        }
+
+        return Vp9Tables.ModeToTxfm[block.YMode];
     }
 
-    // Reads one transform block into _coefficients, dequantized. False when it has no tokens at all.
+    // Reads one transform block's coefficients into the segment. False when it has no tokens at all.
+    [SkipLocalsInit]
     private bool ReadTokens(int plane, int startX, int startY, int txSize, int blockIndex)
     {
         int count = 16 << (txSize << 1);
-        ReadOnlySpan<short> scan = SelectScan(plane, txSize, blockIndex);
+        int transformType = TransformType(_block, plane, txSize, blockIndex, _header.Lossless);
+        int kind = txSize == Tx32x32 ? 0 : transformType == AdstDct ? 1 : transformType == DctAdst ? 2 : 0;
+        ReadOnlySpan<short> scan = txSize switch
+        {
+            Tx4x4 => kind == 1 ? Vp9Tables.RowScan4x4 : kind == 2 ? Vp9Tables.ColScan4x4 : Vp9Tables.DefaultScan4x4,
+            Tx8x8 => kind == 1 ? Vp9Tables.RowScan8x8 : kind == 2 ? Vp9Tables.ColScan8x8 : Vp9Tables.DefaultScan8x8,
+            Tx16x16 => kind == 1 ? Vp9Tables.RowScan16x16 : kind == 2 ? Vp9Tables.ColScan16x16 : Vp9Tables.DefaultScan16x16,
+            _ => Vp9Tables.DefaultScan32x32,
+        };
+        ReadOnlySpan<ushort> neighbours = Neighbours[(txSize * 3) + kind];
         ReadOnlySpan<byte> bands = txSize == Tx4x4 ? Vp9Tables.CoefBand4x4 : Vp9Tables.CoefBand8x8Plus;
-        int log2 = txSize + 2;
-        int reference = _isInter ? 1 : 0;
-        int table = (((((txSize * 2) + (plane > 0 ? 1 : 0)) * 2) + reference) * 6) * 6;
-        byte[] probabilities = _frame.Probabilities.Data;
-        int[] counts = Counts.Data;
-        byte[] cache = _tokenCache;
-
-        int qIndex = QIndex();
-        int dcQ = DcQ(qIndex + (plane == 0 ? _header.DeltaYDc : _header.DeltaUvDc));
-        int acQ = AcQ(qIndex + (plane == 0 ? 0 : _header.DeltaUvAc));
-        int denominator = txSize == Tx32x32 ? 2 : 1;
+        int table = (((((txSize * 2) + (plane > 0 ? 1 : 0)) * 2) + (_isInter ? 1 : 0)) * 6) * 6;
+        ReadOnlySpan<byte> probabilities = _state.Probabilities.Data;
+        Span<int> counts = Counts.Data;
+        Span<byte> cache = _tokenCache;
 
         // The context of the first token comes from the blocks above and to the left.
         int shift = plane > 0 ? 1 : 0;
-        int context = AnyNonzero(_frame.AboveNonzero[plane], startX >> 2, txSize, (2 * _frame.MiColumns) >> shift)
-            + AnyNonzero(_leftNonzero[plane], startY >> 2, txSize, (2 * _frame.MiRows) >> shift);
+        byte[] left = _leftNonzero[plane];
+        int context = AnyNonzero(_state.AboveNonzero[plane], startX >> 2, txSize, (2 * _frame.MiColumns) >> shift)
+            + AnyNonzero(left, (startY >> 2) & (left.Length - 1), txSize, ((2 * _frame.MiRows) >> shift) - ((startY >> 2) & ~(left.Length - 1)));
 
+        Vp9Segment segment = _segment;
+        int[] tokens = segment.ReserveTokens(_tokenPool);
+        int header = segment.TokenCount;
+        int at = header + 1;
+
+        // A copy in a local, so that its state can live in registers.
+        Vp9BoolDecoder bools = _bools;
         bool checkEndOfBlock = true;
-        int maxRow = -1;
         int c;
         for (c = 0; c < count; c++)
         {
             int position = scan[c];
             if (c > 0)
             {
-                context = NeighbourContext(cache, position, log2);
+                context = (1 + cache[neighbours[2 * c]] + cache[neighbours[(2 * c) + 1]]) >> 1;
             }
 
             int index = table + (bands[c] * 6) + context;
-            int at = Vp9Probabilities.Coef + (index * 3);
+            int probability = Vp9Probabilities.Coef + (index * 3);
             if (checkEndOfBlock)
             {
-                bool more = _bools.Read(probabilities[at]);
+                bool more = bools.Read(probabilities[probability]);
                 counts[Vp9Counts.MoreCoefs + (index * 2) + (more ? 1 : 0)]++;
                 if (!more)
                 {
@@ -155,7 +130,7 @@ internal sealed partial class Vp9TileDecoder
                 }
             }
 
-            if (!_bools.Read(probabilities[at + 1]))
+            if (!bools.Read(probabilities[probability + 1]))
             {
                 counts[Vp9Counts.Token + (index * 3)]++;
                 cache[position] = 0;
@@ -165,7 +140,7 @@ internal sealed partial class Vp9TileDecoder
 
             checkEndOfBlock = true;
             int coefficient;
-            if (!_bools.Read(probabilities[at + 2]))
+            if (!bools.Read(probabilities[probability + 2]))
             {
                 counts[Vp9Counts.Token + (index * 3) + 1]++;
                 cache[position] = 1;
@@ -174,20 +149,21 @@ internal sealed partial class Vp9TileDecoder
             else
             {
                 counts[Vp9Counts.Token + (index * 3) + 2]++;
-                coefficient = ReadLargeCoefficient(probabilities[at + 2], out byte energy);
+                coefficient = ReadLargeCoefficient(ref bools, probabilities[probability + 2], out byte energy);
                 cache[position] = energy;
             }
 
-            if (_bools.ReadBit())
+            if (bools.ReadBit())
             {
                 coefficient = -coefficient;
             }
 
-            _coefficients[position] = (int)((long)coefficient * (c == 0 ? dcQ : acQ) / denominator);
-            maxRow = Math.Max(maxRow, position >> log2);
+            tokens[at++] = position | (coefficient << 10);
         }
 
-        _nonzeroRows = maxRow + 1;
+        _bools = bools;
+        tokens[header] = at - header - 1;
+        segment.TokenCount = at;
         bool nonzero = c > 0;
         _hasCoefficients |= nonzero;
         return nonzero;
@@ -207,45 +183,10 @@ internal sealed partial class Vp9TileDecoder
         return 0;
     }
 
-    // The mean of the energy of the two already decoded neighbours of a coefficient.
-    private int NeighbourContext(byte[] cache, int position, int log2)
+    // TWO_TOKEN and above.
+    private static int ReadLargeCoefficient(ref Vp9BoolDecoder bools, int probability, out byte energy)
     {
-        int n = 1 << log2;
-        int i = position >> log2;
-        int j = position & (n - 1);
-        int first;
-        int second;
-        if (i > 0 && j > 0)
-        {
-            int above = position - n;
-            int left = position - 1;
-            (first, second) = _transformType == DctAdst ? (above, above) : _transformType == AdstDct ? (left, left) : (above, left);
-        }
-        else if (i > 0)
-        {
-            first = second = position - n;
-        }
-        else
-        {
-            first = second = position - 1;
-        }
-
-        return (1 + cache[first] + cache[second]) >> 1;
-    }
-
-    // TWO_TOKEN and above; the probabilities of the deeper nodes follow the Pareto distribution.
-    private int ReadLargeCoefficient(int probability, out byte energy)
-    {
-        Span<byte> nodes = stackalloc byte[8];
-        int x = (probability - 1) / 2;
-        for (int i = 0; i < 8; i++)
-        {
-            nodes[i] = (probability & 1) != 0
-                ? Vp9Tables.Pareto[(x * 8) + i]
-                : (byte)((Vp9Tables.Pareto[(x * 8) + i] + Vp9Tables.Pareto[((x + 1) * 8) + i]) >> 1);
-        }
-
-        int token = _bools.ReadTree(HighTokenTree, nodes);
+        int token = bools.ReadTree(HighTokenTree, HighTokenProbs.AsSpan(probability * 8, 8));
         energy = Vp9Tables.EnergyClass[token];
         if (token <= 4)
         {
@@ -259,16 +200,16 @@ internal sealed partial class Vp9TileDecoder
         ReadOnlySpan<byte> categoryProbabilities = Vp9Tables.CatProbs.Slice(category * 14, 14);
         if (category == 6)
         {
-            for (int e = 0; e < Vp9FrameState.BitDepth - 8; e++)
+            for (int e = 0; e < BitDepth - 8; e++)
             {
-                int high = _bools.Read(255) ? 1 : 0;
-                value += high << (5 + Vp9FrameState.BitDepth - e);
+                int high = bools.Read(255) ? 1 : 0;
+                value += high << (5 + BitDepth - e);
             }
         }
 
         for (int e = 0; e < bits; e++)
         {
-            if (_bools.Read(categoryProbabilities[e]))
+            if (bools.Read(categoryProbabilities[e]))
             {
                 value += 1 << (bits - 1 - e);
             }
@@ -277,18 +218,57 @@ internal sealed partial class Vp9TileDecoder
         return value;
     }
 
-    private int QIndex()
+    private static byte[] BuildHighTokenProbs()
     {
-        if (!_header.SegmentFeatureActive(_block.SegmentId, SegLevelAltQ))
+        byte[] table = new byte[256 * 8];
+        for (int probability = 1; probability < 256; probability++)
         {
-            return _header.BaseQIndex;
+            int x = (probability - 1) / 2;
+            for (int i = 0; i < 8; i++)
+            {
+                table[(probability * 8) + i] = (probability & 1) != 0
+                    ? Vp9Tables.Pareto[(x * 8) + i]
+                    : (byte)((Vp9Tables.Pareto[(x * 8) + i] + Vp9Tables.Pareto[((x + 1) * 8) + i]) >> 1);
+            }
         }
 
-        int data = _header.SegmentFeature(_block.SegmentId, SegLevelAltQ);
-        return Math.Clamp(_header.SegmentationAbsoluteValues ? data : _header.BaseQIndex + data, 0, 255);
+        return table;
     }
 
-    private static int DcQ(int index) => Vp9Tables.DcQLookup[(((Vp9FrameState.BitDepth - 8) >> 1) * 256) + Math.Clamp(index, 0, 255)];
+    private static ushort[][] BuildNeighbours()
+    {
+        ushort[][] tables = new ushort[12][];
+        for (int txSize = Tx4x4; txSize <= Tx32x32; txSize++)
+        {
+            for (int kind = 0; kind < (txSize == Tx32x32 ? 1 : 3); kind++)
+            {
+                ReadOnlySpan<short> scan = txSize switch
+                {
+                    Tx4x4 => kind == 1 ? Vp9Tables.RowScan4x4 : kind == 2 ? Vp9Tables.ColScan4x4 : Vp9Tables.DefaultScan4x4,
+                    Tx8x8 => kind == 1 ? Vp9Tables.RowScan8x8 : kind == 2 ? Vp9Tables.ColScan8x8 : Vp9Tables.DefaultScan8x8,
+                    Tx16x16 => kind == 1 ? Vp9Tables.RowScan16x16 : kind == 2 ? Vp9Tables.ColScan16x16 : Vp9Tables.DefaultScan16x16,
+                    _ => Vp9Tables.DefaultScan32x32,
+                };
+                int n = 4 << txSize;
+                ushort[] table = new ushort[2 * n * n];
+                for (int c = 1; c < n * n; c++)
+                {
+                    int position = scan[c];
+                    int i = position / n;
+                    int j = position % n;
+                    int above = position - n;
+                    int left = position - 1;
+                    (int first, int second) = i > 0 && j > 0
+                        ? (kind == 2 ? (above, above) : kind == 1 ? (left, left) : (above, left))
+                        : i > 0 ? (above, above) : (left, left);
+                    table[2 * c] = (ushort)first;
+                    table[(2 * c) + 1] = (ushort)second;
+                }
 
-    private static int AcQ(int index) => Vp9Tables.AcQLookup[(((Vp9FrameState.BitDepth - 8) >> 1) * 256) + Math.Clamp(index, 0, 255)];
+                tables[(txSize * 3) + kind] = table;
+            }
+        }
+
+        return tables;
+    }
 }

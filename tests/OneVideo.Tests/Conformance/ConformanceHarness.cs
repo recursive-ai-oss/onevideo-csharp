@@ -143,7 +143,11 @@ internal static class ConformanceHarness
     private static void WriteLittleEndian(ReadOnlySpan<byte> samples, Stream output)
     {
         // Every platform the library targets is little endian.
-        Assert.True(BitConverter.IsLittleEndian);
+        if (!BitConverter.IsLittleEndian)
+        {
+            throw new PlatformNotSupportedException("Big endian.");
+        }
+
         output.Write(samples);
     }
 
@@ -176,7 +180,11 @@ internal static class ConformanceHarness
                 if (!Receive())
                 {
                     // Either the visitor stopped, or the decoder broke its contract.
-                    Assert.True(count > before, "TrySend returned false but no frame was ready.");
+                    if (count == before)
+                    {
+                        throw new InvalidOperationException("TrySend returned false but no frame was ready.");
+                    }
+
                     return count;
                 }
             }

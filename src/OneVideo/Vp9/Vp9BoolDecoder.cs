@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -93,8 +94,19 @@ internal struct Vp9BoolDecoder
         return -node;
     }
 
+    // Tops the window up to at least 56 bits, several bytes at once while there are eight left to load.
     private void Fill()
     {
+        if (_end - _position >= 8)
+        {
+            int bytes = (64 - _bits) >> 3;
+            ulong next = BinaryPrimitives.ReadUInt64BigEndian(_data.AsSpan(_position));
+            _window |= (next >> (64 - (bytes * 8))) << (64 - _bits - (bytes * 8));
+            _position += bytes;
+            _bits += bytes * 8;
+            return;
+        }
+
         while (_bits <= 56 && _position < _end)
         {
             _window |= (ulong)_data[_position++] << (56 - _bits);

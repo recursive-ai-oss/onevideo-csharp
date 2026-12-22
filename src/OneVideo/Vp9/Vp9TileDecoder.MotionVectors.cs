@@ -88,14 +88,14 @@ internal sealed partial class Vp9TileDecoder
         if (mode == ReferenceModeSelect)
         {
             int context = CompoundModeContext();
-            mode = _bools.Read(_frame.Probabilities.Data[Vp9Probabilities.CompMode + context]) ? CompoundReference : SingleReference;
+            mode = _bools.Read(_state.Probabilities.Data[Vp9Probabilities.CompMode + context]) ? CompoundReference : SingleReference;
             Counts.Data[Vp9Counts.CompMode + (context * 2) + mode]++;
         }
 
         if (mode == CompoundReference)
         {
             int context = CompoundReferenceContext();
-            int choice = _bools.Read(_frame.Probabilities.Data[Vp9Probabilities.CompRef + context]) ? 1 : 0;
+            int choice = _bools.Read(_state.Probabilities.Data[Vp9Probabilities.CompRef + context]) ? 1 : 0;
             Counts.Data[Vp9Counts.CompRef + (context * 2) + choice]++;
             sbyte variable = (sbyte)_header.CompVarRef[choice];
             sbyte fixedFrame = (sbyte)_header.CompFixedRef;
@@ -115,7 +115,7 @@ internal sealed partial class Vp9TileDecoder
 
     private bool ReadSingleReferenceBit(int context, int which)
     {
-        bool bit = _bools.Read(_frame.Probabilities.Data[Vp9Probabilities.SingleRef + (context * 2) + which]);
+        bool bit = _bools.Read(_state.Probabilities.Data[Vp9Probabilities.SingleRef + (context * 2) + which]);
         Counts.Data[Vp9Counts.SingleRef + (context * 4) + (which * 2) + (bit ? 1 : 0)]++;
         return bit;
     }
@@ -384,7 +384,7 @@ internal sealed partial class Vp9TileDecoder
     private int ReadInterMode()
     {
         int context = _modeContexts[_block.Ref0];
-        int mode = _bools.ReadTree(InterModeTree, _frame.Probabilities.Data.AsSpan(Vp9Probabilities.InterMode + (context * 3), 3));
+        int mode = _bools.ReadTree(InterModeTree, _state.Probabilities.Data.AsSpan(Vp9Probabilities.InterMode + (context * 3), 3));
         Counts.Data[Vp9Counts.InterMode + (context * 4) + mode]++;
         return NearestMv + mode;
     }
@@ -400,7 +400,7 @@ internal sealed partial class Vp9TileDecoder
         int left = _availableLeft && Left.Ref0 > IntraFrame ? Left.InterpFilter : 3;
         int above = _availableAbove && Above.Ref0 > IntraFrame ? Above.InterpFilter : 3;
         int context = left == above ? left : left == 3 ? above : above == 3 ? left : 3;
-        int filter = _bools.ReadTree(InterpFilterTree, _frame.Probabilities.Data.AsSpan(Vp9Probabilities.InterpFilter + (context * 2), 2));
+        int filter = _bools.ReadTree(InterpFilterTree, _state.Probabilities.Data.AsSpan(Vp9Probabilities.InterpFilter + (context * 2), 2));
         Counts.Data[Vp9Counts.InterpFilter + (context * 3) + filter]++;
         _block.InterpFilter = (byte)filter;
     }
@@ -426,7 +426,7 @@ internal sealed partial class Vp9TileDecoder
     {
         Vp9Mv best = _bestMvs[list];
         bool highPrecision = _header.HighPrecisionMv && UseHighPrecision(best);
-        int joint = _bools.ReadTree(MvJointTree, _frame.Probabilities.Data.AsSpan(Vp9Probabilities.MvJoint, 3));
+        int joint = _bools.ReadTree(MvJointTree, _state.Probabilities.Data.AsSpan(Vp9Probabilities.MvJoint, 3));
         Counts.Data[Vp9Counts.MvJoint + joint]++;
         int row = best.Row;
         int column = best.Col;
@@ -450,7 +450,7 @@ internal sealed partial class Vp9TileDecoder
 
     private int ReadMvComponent(int component, bool highPrecision)
     {
-        byte[] p = _frame.Probabilities.Data;
+        byte[] p = _state.Probabilities.Data;
         int[] counts = Counts.Data;
 
         bool negative = _bools.Read(p[Vp9Probabilities.MvSign + component]);
@@ -536,7 +536,7 @@ internal sealed partial class Vp9TileDecoder
         Vp9PreviousMv previous = default;
         if (_frame.UsePreviousMvs)
         {
-            previous = _frame.PreviousMvs[(_miRow * _frame.MiColumns) + _miColumn];
+            previous = _state.PreviousMvs[(_miRow * _frame.MiColumns) + _miColumn];
             AddIfSameReference(previous.Ref0, previous.Mv0, previous.Ref1, previous.Mv1, refFrame);
         }
 
