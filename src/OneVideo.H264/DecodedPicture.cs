@@ -14,7 +14,16 @@ internal sealed unsafe class DecodedPicture
 {
     public const int Border = 32;
 
+    private int _progress;
+    private int _padded;
+
     public VideoFrame? Frame;
+
+    /// <summary>Holders of this picture, counted on the calling thread only; at zero it is recycled.</summary>
+    public int Holders;
+
+    /// <summary>Its decoding is over and the threads have said so; under the threads' lock.</summary>
+    public bool Decoded;
     public byte* Y;
     public byte* U;
     public byte* V;
@@ -43,6 +52,16 @@ internal sealed unsafe class DecodedPicture
 
     public bool IsReference => ShortTerm || LongTerm;
 
+    /// <summary>
+    /// The luma lines, from the top, whose samples, borders and motion are final, for the pictures predicting from this one;
+    /// int.MaxValue once everything is, borders below included.
+    /// </summary>
+    public int Progress
+    {
+        get => Volatile.Read(ref _progress);
+        set => Volatile.Write(ref _progress, value);
+    }
+
     public void Allocate(int macroblocks)
     {
         if (Intra.Length == macroblocks)
@@ -64,6 +83,9 @@ internal sealed unsafe class DecodedPicture
     public void Attach(VideoFrame frame)
     {
         Frame = frame;
+        Progress = 0;
+        _padded = 0;
+        Decoded = false;
         Width = frame.Format.Width;
         Height = frame.Format.Height;
         VideoPlaneLayout luma = frame.GetLayout(VideoPlane.Y);
@@ -98,17 +120,24 @@ internal sealed unsafe class DecodedPicture
         Array.Fill(Intra, true);
     }
 
-    /// <summary>Repeats the edge samples into the border, which motion vectors may read (clause 8.4.2.2).</summary>
-    public void PadBorders()
+    /// <summary>
+    /// Repeats the edge samples into the border, which motion vectors may read (clause 8.4.2.2), for the lines not yet done
+    /// up to <paramref name="end"/>, which is even.
+    /// </summary>
+    public void PadRows(int end)
     {
-        Pad(Y, StrideY, Width, Height, Border);
-        Pad(U, StrideC, Width / 2, Height / 2, Border / 2);
-        Pad(V, StrideC, Width / 2, Height / 2, Border / 2);
+        if (end > _padded)
+        {
+            Pad(Y, StrideY, Width, Height, Border, _padded, end);
+            Pad(U, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+            Pad(V, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+            _padded = end;
+        }
     }
 
-    private static void Pad(byte* plane, int stride, int width, int height, int border)
+    private static void Pad(byte* plane, int stride, int width, int height, int border, int from, int to)
     {
-        for (int y = 0; y < height; y++)
+        for (int y = from; y < to; y++)
         {
             byte* row = plane + (y * stride);
             new Span<byte>(row - border, border).Fill(row[0]);
@@ -120,8 +149,15 @@ internal sealed unsafe class DecodedPicture
         byte* last = first + ((height - 1) * stride);
         for (int y = 1; y <= border; y++)
         {
-            Buffer.MemoryCopy(first, first - (y * stride), length, length);
-            Buffer.MemoryCopy(last, last + (y * stride), length, length);
+            if (from == 0)
+            {
+                Buffer.MemoryCopy(first, first - (y * stride), length, length);
+            }
+
+            if (to == height)
+            {
+                Buffer.MemoryCopy(last, last + (y * stride), length, length);
+            }
         }
     }
 }

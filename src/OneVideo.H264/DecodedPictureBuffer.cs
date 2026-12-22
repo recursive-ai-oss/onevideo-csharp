@@ -8,7 +8,7 @@ internal sealed class DecodedPictureBuffer
 {
     private readonly List<DecodedPicture> _pictures = new(32);
     private readonly Stack<DecodedPicture> _free = new(32);
-    private readonly Queue<VideoFrame> _output;
+    private readonly Queue<(VideoFrame Frame, DecodedPicture Picture)> _output;
     private readonly DecodedPicture[] _ordered = new DecodedPicture[64];
 
     private int _maxLongTermFrameIndex = -1;
@@ -25,7 +25,7 @@ internal sealed class DecodedPictureBuffer
     private int _topPoc;
     private int _bottomPoc;
 
-    public DecodedPictureBuffer(Queue<VideoFrame> output) => _output = output;
+    public DecodedPictureBuffer(Queue<(VideoFrame Frame, DecodedPicture Picture)> output) => _output = output;
 
     /// <summary>Frames the buffer holds, max_dec_frame_buffering.</summary>
     public int Capacity { get; private set; } = 16;
@@ -48,13 +48,18 @@ internal sealed class DecodedPictureBuffer
     public DecodedPicture Take()
     {
         DecodedPicture picture = _free.Count > 0 ? _free.Pop() : new DecodedPicture();
+        picture.Holders = 1;
         return picture;
     }
 
+    /// <summary>Lets go of one hold on a picture; the last one recycles it.</summary>
     public void Recycle(DecodedPicture picture)
     {
-        picture.Release();
-        _free.Push(picture);
+        if (--picture.Holders == 0)
+        {
+            picture.Release();
+            _free.Push(picture);
+        }
     }
 
     /// <summary>A reference picture to conceal from, or null.</summary>
@@ -649,5 +654,9 @@ internal sealed class DecodedPictureBuffer
         return true;
     }
 
-    private void Emit(DecodedPicture picture) => _output.Enqueue(picture.Frame!.ShareBuffer());
+    private void Emit(DecodedPicture picture)
+    {
+        picture.Holders++;
+        _output.Enqueue((picture.Frame!.ShareBuffer(), picture));
+    }
 }
