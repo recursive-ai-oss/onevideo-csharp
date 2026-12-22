@@ -63,6 +63,26 @@ internal sealed class SliceHeader
     public int AlphaOffset;
     public int BetaOffset;
 
+    /// <summary>Makes this a copy of <paramref name="other"/> in everything a later slice or the marking compares or reads.</summary>
+    public void CopyFrom(SliceHeader other)
+    {
+        NalType = other.NalType;
+        NalRefIdc = other.NalRefIdc;
+        Type = other.Type;
+        PpsId = other.PpsId;
+        FrameNum = other.FrameNum;
+        IdrPicId = other.IdrPicId;
+        PocLsb = other.PocLsb;
+        DeltaPocBottom = other.DeltaPocBottom;
+        DeltaPoc0 = other.DeltaPoc0;
+        DeltaPoc1 = other.DeltaPoc1;
+        NoOutputOfPriorPics = other.NoOutputOfPriorPics;
+        LongTermReference = other.LongTermReference;
+        AdaptiveMarking = other.AdaptiveMarking;
+        MarkingCount = other.MarkingCount;
+        other.Markings.AsSpan(0, other.MarkingCount).CopyTo(Markings);
+    }
+
     public bool IsIdr => NalType == 5;
 
     public bool HasMmco5

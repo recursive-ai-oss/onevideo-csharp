@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Runtime.ExceptionServices;
 
 namespace RecursiveAI.OneVideo.H264;
@@ -8,19 +9,33 @@ namespace RecursiveAI.OneVideo.H264;
 /// The H.264 decoder: NAL units in Annex B or length-prefixed form, parameter sets, pictures and concealment. A packet is one
 /// access unit.
 /// </summary>
-internal sealed class H264Decoder : IVideoDecoder
+/// <remarks>
+/// The calling thread reads headers, keeps the decoded picture buffer and builds a <see cref="PictureJob"/> for each picture.
+/// With more than one thread several pictures are decoded side by side, each waiting for the rows of its references that it
+/// reads; up to that many pictures are then accepted before one must be received.
+/// </remarks>
+internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 {
     private const int MaxParameterSetSize = 1 << 16;
+    private const int MaxDepth = 16;
 
     private readonly VideoDecoderOptions _options;
     private readonly VideoColorDescription _containerColor;
     private readonly PixelAspectRatio _containerAspect;
     private readonly int _lengthSize; // 0 for Annex B.
     private readonly VideoFramePool _pool;
-    private readonly Queue<VideoFrame> _output = new(64);
+    private readonly Queue<(VideoFrame Frame, DecodedPicture Picture)> _output = new(64);
     private readonly DecodedPictureBuffer _dpb;
-    private readonly PictureState _state = new();
-    private readonly SliceDecoder _slices = new();
+    private readonly DecodeThreads<H264Unit> _threads;
+
+    // Guarded by the threads' lock: the pictures being decoded, oldest first.
+    private readonly List<PictureJob> _jobs = new(MaxDepth + 1);
+    // Reused oldest first, so that all of them grow to what the stream needs early rather than when one is first needed.
+    private readonly Queue<PictureJob> _freeJobs = new(MaxDepth + 1);
+    private readonly Queue<Exception> _errors = new();
+    private int _depth;
+    private PictureJob? _job;
+    private int _sliceCapacity;
     private readonly Func<DecodedPicture> _newMissingFrame;
 
     private readonly Sps?[] _sps = new Sps?[32];
@@ -30,8 +45,6 @@ internal sealed class H264Decoder : IVideoDecoder
 
     private readonly DecodedPicture?[] _list0 = new DecodedPicture?[33];
     private readonly DecodedPicture?[] _list1 = new DecodedPicture?[33];
-    private readonly DecodedPicture[] _entries0 = new DecodedPicture[32];
-    private readonly DecodedPicture[] _entries1 = new DecodedPicture[32];
 
     private byte[] _rbsp = new byte[1 << 16];
     private SliceHeader _header = new();
@@ -54,6 +67,9 @@ internal sealed class H264Decoder : IVideoDecoder
         _pool = new VideoFramePool(Math.Max(options.MaxFrameMemory, 1));
         _dpb = new DecodedPictureBuffer(_output);
         _newMissingFrame = () => NewPicture(clear: true);
+        int threads = Math.Min(options.EffectiveThreadCount, MaxDepth);
+        _threads = new DecodeThreads<H264Unit>(this, threads);
+        _depth = Depth(threads);
 
         ReadOnlySpan<byte> data = configuration.Data.Span;
         if (data.IsEmpty)
@@ -61,14 +77,22 @@ internal sealed class H264Decoder : IVideoDecoder
             return;
         }
 
-        if (data[0] == 1)
+        try
         {
-            _lengthSize = ReadConfigurationRecord(data);
+            if (data[0] == 1)
+            {
+                _lengthSize = ReadConfigurationRecord(data);
+            }
+            else
+            {
+                // Parameter sets in Annex B form ahead of an Annex B stream.
+                DecodeUnits(data);
+            }
         }
-        else
+        catch
         {
-            // Parameter sets in Annex B form ahead of an Annex B stream.
-            DecodeUnits(data);
+            Dispose();
+            throw;
         }
     }
 
@@ -134,7 +158,8 @@ internal sealed class H264Decoder : IVideoDecoder
             throw new InvalidOperationException("The decoder was drained; call Flush before sending again.");
         }
 
-        if (_output.Count > 0)
+        Reap();
+        if (_output.Count >= _depth)
         {
             return false;
         }
@@ -149,6 +174,17 @@ internal sealed class H264Decoder : IVideoDecoder
         finally
         {
             FinishPicture();
+        }
+
+        // On the calling thread the picture is decoded by now, so its errors belong to this call.
+        if (_threads.Count == 1)
+        {
+            Reap();
+            if (_errors.TryDequeue(out Exception? decoding))
+            {
+                _errors.Clear();
+                error ??= decoding;
+            }
         }
 
         if (error is not null)
@@ -342,7 +378,7 @@ internal sealed class H264Decoder : IVideoDecoder
         if (_current is null || StartsNewPicture(header, _pictureHeader))
         {
             FinishPicture();
-            (_header, _pictureHeader) = (_pictureHeader, _header);
+            _pictureHeader.CopyFrom(header);
             StartPicture(sps, pps);
         }
         else if (header.FirstMb <= _lastFirstMb)
@@ -351,32 +387,48 @@ internal sealed class H264Decoder : IVideoDecoder
         }
 
         _lastFirstMb = header.FirstMb;
+        AddSlice(header, r);
+    }
+
+    // Keeps the slice for the threads: its bytes, its header and its reference lists.
+    private void AddSlice(SliceHeader header, RbspReader r)
+    {
         DecodedPicture current = _current!;
+        PictureJob job = _job!;
         _dpb.BuildReferenceLists(header, _activeSps!, current.Poc, _list0, _list1);
         DecodedPicture missing = Missing(current);
+        SliceRecord record = job.AddSlice();
         for (int i = 0; i < 32; i++)
         {
-            _entries0[i] = _list0[i] ?? missing;
-            _entries1[i] = _list1[i] ?? missing;
+            Entry(job, _list0[i] ?? missing, record.List0, record.Poc0, record.LongTerm0, i);
+            Entry(job, _list1[i] ?? missing, record.List1, record.Poc1, record.LongTerm1, i);
         }
 
-        _slices.SetReferences(_entries0, header.NumRefIdxL0, _entries1, header.NumRefIdxL1, missing, current.Poc);
-        try
+        // Every record grows to the largest slice seen, so that each grows once rather than as large slices happen to reach it.
+        if (r.Length + RbspReader.Padding > _sliceCapacity)
         {
-            _slices.Decode(header, r);
+            _sliceCapacity = (int)BitOperations.RoundUpToPowerOf2((uint)(r.Length + RbspReader.Padding));
         }
-        catch (VideoDataException)
-        {
-            // What the macroblock in hand left behind is not to be trusted; concealment covers it.
-            current.Corrupt = true;
-            int address = _slices.CurrentAddress;
-            if (address < _state.Info.Length && _state.Info[address].Slice == _state.Slices.Count - 1)
-            {
-                _state.Info[address].Slice = -1;
-            }
 
-            _slices.ClearResidual();
-            throw;
+        if (record.Data.Length < r.Length + RbspReader.Padding)
+        {
+            record.Data = new byte[_sliceCapacity];
+        }
+
+        r.Data.AsSpan(0, r.Length + RbspReader.Padding).CopyTo(record.Data);
+        record.Length = r.Length;
+        record.BitPosition = r.BitPosition;
+        (record.Header, _header) = (_header, record.Header);
+    }
+
+    private static void Entry(PictureJob job, DecodedPicture picture, DecodedPicture[] list, int[] pocs, bool[] longTerm, int index)
+    {
+        list[index] = picture;
+        pocs[index] = picture.Poc;
+        longTerm[index] = picture.LongTerm;
+        if (job.Retained.Add(picture))
+        {
+            picture.Holders++;
         }
     }
 
@@ -404,6 +456,11 @@ internal sealed class H264Decoder : IVideoDecoder
             _dpb.Clear();
         }
 
+        // Pictures being decoded hold frames of their own, so the memory allowed bounds how many there may be.
+        long frameBytes = ((sps.WidthInMbs * 16L) + 64) * ((sps.HeightInMbs * 16L) + 64) * 3 / 2;
+        _depth = (int)Math.Clamp(_options.MaxFrameMemory / 4 / frameBytes, 1, Depth(_threads.Count));
+        MakeRoomForJob();
+
         _activeSps = sps;
         _dpb.Configure(sps);
         if (header.IsIdr)
@@ -427,18 +484,23 @@ internal sealed class H264Decoder : IVideoDecoder
         frame.Timestamp = _timestamp;
         frame.Duration = _duration;
 
-        _state.Reset(sps.WidthInMbs, sps.HeightInMbs);
+        PictureJob job = _freeJobs.Count > 0 ? _freeJobs.Dequeue() : new PictureJob();
+        job.Start(picture);
+        job.Poc = picture.Poc;
+        job.State.Reset(sps.WidthInMbs, sps.HeightInMbs);
         try
         {
-            _slices.StartPicture(_state, picture, sps, pps);
+            job.Slices.StartPicture(job.State, picture, sps, pps);
         }
         catch (VideoException)
         {
+            _freeJobs.Enqueue(job);
             _dpb.Recycle(picture);
             throw;
         }
 
         // Only now: a picture is current once the slice decoder is ready for its slices.
+        _job = job;
         _current = picture;
         _lastFirstMb = -1;
     }
@@ -461,10 +523,16 @@ internal sealed class H264Decoder : IVideoDecoder
 
         picture.Allocate(sps.WidthInMbs * sps.HeightInMbs);
         picture.Id = ++_nextId;
+
+        // Pictures are recycled in an order that depends on the thread count, so nothing may be left from the last use:
+        // the stand-in for a missing frame keeps what is set here, and direct prediction and weighting read its order count.
+        picture.Poc = picture.FrameNum = picture.LongTermFrameIdx = 0;
         if (clear)
         {
             picture.ClearMotion();
             picture.Corrupt = true;
+            picture.Progress = int.MaxValue;
+            picture.Decoded = true;
         }
 
         return picture;
@@ -486,6 +554,7 @@ internal sealed class H264Decoder : IVideoDecoder
         return _missing;
     }
 
+    /// <summary>Hands the current picture, its slices all there, to the threads, then marks and stores it.</summary>
     private void FinishPicture()
     {
         DecodedPicture? current = _current;
@@ -495,76 +564,134 @@ internal sealed class H264Decoder : IVideoDecoder
         }
 
         _current = null;
-        Conceal(current);
-        Deblocker.FilterRows(_state, current, _state.HeightInMbs, _slices.ChromaQpOffsetCb, _slices.ChromaQpOffsetCr);
-        if (_pictureHeader.NalRefIdc != 0)
+        PictureJob job = _job!;
+        _job = null;
+        // As the marking decides it: an IDR picture becomes a reference even where a damaged stream says otherwise, and
+        // what is predicted from must have its borders.
+        job.IsReference = _pictureHeader.NalRefIdc != 0 || _pictureHeader.IsIdr;
+        job.ConcealSource = _dpb.LatestReference(current.Width, current.Height);
+        if (job.ConcealSource is { } source && job.Retained.Add(source))
         {
-            current.PadBorders();
+            source.Holders++;
         }
 
-        current.Frame!.IsCorrupt = current.Corrupt;
+        current.Holders++;
+        lock (_threads.Sync)
+        {
+            _jobs.Add(job);
+        }
+
+        _threads.Run();
         _dpb.Store(current, _pictureHeader, _activeSps!);
     }
 
-    /// <summary>Fills the macroblocks no slice delivered from the latest reference, or with black.</summary>
-    private unsafe void Conceal(DecodedPicture current)
+    // Damaged packets can hold many pictures; no more than the usual number are decoded at once.
+    private void MakeRoomForJob()
     {
-        int slice = -1;
-        DecodedPicture? source = null;
-        for (int address = 0; address < _state.Info.Length; address++)
+        if (_jobs.Count >= _depth)
         {
-            if (_state.Info[address].Slice >= 0)
-            {
-                continue;
-            }
+            _threads.WaitUntil(this, static decoder => decoder.Unfinished() < decoder._depth);
+            Reap();
+        }
+    }
 
-            if (slice < 0)
-            {
-                slice = _state.Slices.Count;
-                _state.Slices.Add(new SliceParameters(1, 0, 0));
-                source = _dpb.LatestReference(current.Width, current.Height);
-                current.Corrupt = true;
-            }
+    private int Unfinished()
+    {
+        int count = 0;
+        foreach (PictureJob job in _jobs)
+        {
+            count += job.Done ? 0 : 1;
+        }
 
-            _state.Info[address] = new MacroblockInfo { Slice = slice, Flags = MbFlags.Intra16x16 };
-            _state.NonZero.AsSpan(address * PictureState.BlocksPerMb, PictureState.BlocksPerMb).Clear();
-            for (int list = 0; list < 2; list++)
-            {
-                current.Motion[list].AsSpan(address * 16, 16).Clear();
-                current.RefIndex[list].AsSpan(address * 4, 4).Fill(-1);
-                current.RefId[list].AsSpan(address * 4, 4).Fill(-1);
-            }
+        return count;
+    }
 
-            current.Intra[address] = true;
-
-            int x = address % _state.WidthInMbs;
-            int y = address / _state.WidthInMbs;
-            for (int plane = 0; plane < 3; plane++)
+    // Lets go of what finished jobs held and keeps their errors.
+    private void Reap()
+    {
+        lock (_threads.Sync)
+        {
+            for (int i = 0; i < _jobs.Count; i++)
             {
-                int size = plane == 0 ? 16 : 8;
-                int stride = plane == 0 ? current.StrideY : current.StrideC;
-                byte* to = (plane == 0 ? current.Y : plane == 1 ? current.U : current.V) + (y * size * stride) + (x * size);
-                byte* from = source is null ? null : (plane == 0 ? source.Y : plane == 1 ? source.U : source.V) + (y * size * stride) + (x * size);
-                for (int row = 0; row < size; row++, to += stride)
+                PictureJob job = _jobs[i];
+                if (job.Done)
                 {
-                    Span<byte> line = new(to, size);
-                    if (from is null)
+                    if (job.Error is { } error)
                     {
-                        line.Fill(plane == 0 ? (byte)0 : (byte)128);
+                        _errors.Enqueue(error);
                     }
-                    else
-                    {
-                        new ReadOnlySpan<byte>(from + (row * stride), size).CopyTo(line);
-                    }
+
+                    _jobs.RemoveAt(i--);
+                    Release(job);
                 }
             }
         }
     }
 
+    private void Release(PictureJob job)
+    {
+        foreach (DecodedPicture picture in job.Retained)
+        {
+            _dpb.Recycle(picture);
+        }
+
+        job.Retained.Clear();
+        job.ConcealSource = null;
+        job.WaitOn = null;
+        _dpb.Recycle(job.Picture);
+        _freeJobs.Enqueue(job);
+    }
+
     public bool TryReceive([NotNullWhen(true)] out VideoFrame? frame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _output.TryDequeue(out frame);
+        frame = null;
+        Reap();
+        ThrowDecodingError();
+        if (!_output.TryPeek(out (VideoFrame Frame, DecodedPicture Picture) head))
+        {
+            if (_drained && _jobs.Count > 0)
+            {
+                // Pictures that are never output still report their damage.
+                _threads.WaitUntil(this, static decoder => decoder.Unfinished() == 0);
+                Reap();
+                ThrowDecodingError();
+            }
+
+            return false;
+        }
+
+        bool decoded;
+        lock (_threads.Sync)
+        {
+            decoded = head.Picture.Decoded;
+        }
+
+        if (!decoded)
+        {
+            if (!_drained && _output.Count < _depth)
+            {
+                return false;
+            }
+
+            _threads.WaitUntil(head.Picture, static picture => picture.Decoded);
+            Reap();
+            ThrowDecodingError();
+        }
+
+        _output.Dequeue();
+        frame = head.Frame;
+        frame.IsCorrupt = head.Picture.Corrupt;
+        _dpb.Recycle(head.Picture);
+        return true;
+    }
+
+    private void ThrowDecodingError()
+    {
+        if (_errors.TryDequeue(out Exception? error))
+        {
+            ExceptionDispatchInfo.Throw(error);
+        }
     }
 
     public void Drain()
@@ -577,13 +704,37 @@ internal sealed class H264Decoder : IVideoDecoder
     public void Flush()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // No unit is running while the pictures are taken apart.
+        _threads.Pause();
+        lock (_threads.Sync)
+        {
+            foreach (PictureJob job in _jobs)
+            {
+                Release(job);
+            }
+
+            _jobs.Clear();
+        }
+
+        if (_job is { } unfinished)
+        {
+            // Its picture is released with it.
+            Release(unfinished);
+            _job = null;
+        }
+
         _drained = false;
         _current = null;
+        _errors.Clear();
         _dpb.Clear();
-        while (_output.TryDequeue(out VideoFrame? frame))
+        while (_output.TryDequeue(out (VideoFrame Frame, DecodedPicture Picture) entry))
         {
-            frame.Dispose();
+            entry.Frame.Dispose();
+            _dpb.Recycle(entry.Picture);
         }
+
+        _threads.Resume();
     }
 
     public void Dispose()
@@ -600,7 +751,55 @@ internal sealed class H264Decoder : IVideoDecoder
             _missing = null;
         }
 
+        _threads.Dispose();
         _pool.Dispose();
         _disposed = true;
     }
+
+    // With threads, pictures wait in the pipeline for one another, so more are taken than there are threads.
+    private static int Depth(int threads) => threads == 1 ? 1 : Math.Min(MaxDepth, threads + (threads / 2));
+
+    bool IDecodeWork<H264Unit>.TryTake(out H264Unit unit)
+    {
+        foreach (PictureJob job in _jobs)
+        {
+            if (job.CanRun)
+            {
+                job.Taken = true;
+                unit = new H264Unit(job);
+                return true;
+            }
+        }
+
+        unit = default;
+        return false;
+    }
+
+    void IDecodeWork<H264Unit>.Run(in H264Unit unit, int worker)
+    {
+        try
+        {
+            unit.Job.Advance();
+        }
+#pragma warning disable CA1031 // A picture must not be left unfinished: the error goes to the caller.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            unit.Job.Fail(exception);
+        }
+    }
+
+    void IDecodeWork<H264Unit>.Complete(in H264Unit unit)
+    {
+        PictureJob job = unit.Job;
+        job.Taken = false;
+        if (job.Finished)
+        {
+            job.Done = true;
+            job.Picture.Decoded = true;
+        }
+    }
 }
+
+/// <summary>The unit of work of the threads: the next stretch of a picture.</summary>
+internal readonly record struct H264Unit(PictureJob Job);

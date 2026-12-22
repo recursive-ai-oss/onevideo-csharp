@@ -7,8 +7,9 @@ namespace RecursiveAI.OneVideo.Tests.H264;
 /// <summary>The decoder's behaviour around the stream: order, delay, seeking, size changes, refusals and allocation.</summary>
 public sealed class DecoderTests
 {
-    private static IVideoDecoder Create() =>
-        new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), VideoDecoderOptions.Default);
+    // One thread decodes each picture as it is sent, so what comes out after each packet is exact.
+    private static IVideoDecoder Create(int threads = 1) =>
+        new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), new VideoDecoderOptions { ThreadCount = threads });
 
     // An Annex B stream with a keyframe every ten frames, and the checksum of each frame.
     private static (TestPacket[] Packets, string[] Checksums) Encode(Scratch scratch, string name, string size, int frames, string options)
@@ -112,7 +113,7 @@ public sealed class DecoderTests
         Ffmpeg.Run($"-f lavfi -i testsrc2=size=160x128:rate=25 -frames:v 30 -pix_fmt yuv420p -c:v libx264 -bf 3 {file}");
         using OneMedia.IsoBmff.IsoBmffDemuxer demuxer = OneMedia.IsoBmff.IsoBmffDemuxer.Open(OneMedia.FileMediaSource.Open(file));
         using IVideoDecoder decoder = new H264DecoderFactory().Create(
-            new VideoCodecConfiguration(VideoCodec.H264) { Data = demuxer.Tracks[0].Configuration.Data.ToArray() }, VideoDecoderOptions.Default);
+            new VideoCodecConfiguration(VideoCodec.H264) { Data = demuxer.Tracks[0].Configuration.Data.ToArray() }, new VideoDecoderOptions { ThreadCount = 1 });
         List<TimeSpan> times = [];
         foreach (TestPacket packet in Mp4Tests.Packets(demuxer))
         {
@@ -203,6 +204,65 @@ public sealed class DecoderTests
         Assert.All(corrupt.Take(7), Assert.True);
         Assert.All(corrupt.Skip(7), Assert.False);
         Assert.Equal(checksums.Length - 3, corrupt.Count);
+    }
+
+    // The frames a decoder gives when used as a player uses it, flushed and started again part way.
+    private static List<string> DecodeAll(int threads, TestPacket[] packets, int flushAt)
+    {
+        using IVideoDecoder decoder = Create(threads);
+        List<string> output = [];
+        for (int i = 0; i < packets.Length; i++)
+        {
+            if (i == flushAt)
+            {
+                decoder.Flush();
+                output.Clear();
+                i = 0;
+                flushAt = -1;
+            }
+
+            while (!decoder.TrySend(new VideoPacket(packets[i].Data, packets[i].Timestamp)))
+            {
+                Assert.True(decoder.TryReceive(out VideoFrame? frame));
+                output.Add(Checksum(frame));
+            }
+        }
+
+        decoder.Drain();
+        while (decoder.TryReceive(out VideoFrame? frame))
+        {
+            output.Add(Checksum(frame));
+        }
+
+        return output;
+    }
+
+    private static string Checksum(VideoFrame frame)
+    {
+        using (frame)
+        {
+            Assert.False(frame.IsCorrupt);
+            using MemoryStream bytes = new();
+            ConformanceHarness.Write(frame, bytes);
+            return Convert.ToHexStringLower(System.Security.Cryptography.MD5.HashData(bytes.ToArray()));
+        }
+    }
+
+    [Theory]
+    [InlineData("-bf 3 -g 30 -x264-params ref=4:direct=temporal:weightp=2")]
+    [InlineData("-bf 3 -g 30 -x264-params direct=spatial:b-pyramid=normal")]
+    [InlineData("-profile:v baseline -g 25 -slices 3")]
+    public void EveryThreadCountGivesTheSameFrames(string options)
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, string[] checksums) = Encode(scratch, "t", "320x240", 90, options);
+        foreach (int threads in (int[])[1, 2, 4, 8, 32])
+        {
+            foreach (int flushAt in (int[])[-1, 47])
+            {
+                Assert.Equal(checksums, DecodeAll(threads, packets, flushAt));
+            }
+        }
     }
 
     [Theory]

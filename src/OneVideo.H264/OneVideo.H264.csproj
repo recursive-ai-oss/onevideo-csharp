@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <ProjectReference Include="../OneVideo/OneVideo.csproj" />
+    <!-- The threading of the core package, compiled in: sharing it would otherwise make it public or tie the two versions. -->
+    <Compile Include="../OneVideo/DecodeThreads.cs" Link="DecodeThreads.cs" />
     <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
   </ItemGroup>
 

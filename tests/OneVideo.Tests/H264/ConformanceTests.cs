@@ -119,6 +119,9 @@ public sealed class ConformanceTests
         }
     }
 
+    // ONEVIDEO_THREADS sets the thread count; without it the decoder uses every processor.
     private static IVideoDecoder Create() =>
-        new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), VideoDecoderOptions.Default);
+        new H264DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.H264),
+            new VideoDecoderOptions { ThreadCount = int.TryParse(Environment.GetEnvironmentVariable("ONEVIDEO_THREADS"), out int threads) ? threads : 0 });
 }
