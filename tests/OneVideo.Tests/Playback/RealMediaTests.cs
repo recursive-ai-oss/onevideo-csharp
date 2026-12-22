@@ -146,6 +146,7 @@ public class RealMediaTests
 
         // The same after seeking, both ways.
         worst = 0;
+        double worstAppearing = 0;
         foreach (double target in new[] { seconds * 0.7, seconds * 0.2, seconds * 0.5 })
         {
             rig.Seek(target);
@@ -153,15 +154,26 @@ public class RealMediaTests
             int from = steps.Count;
             rig.Run(1500, () => Watch(hash: false));
             recorded = rig.Backend.CopyRecording(recording);
-            for (int i = from + 30; i < steps.Count; i += 20)
+            for (int i = from + 30; i < steps.Count; i++)
             {
+                bool appears = steps[i].Time != steps[i - 1].Time;
+                if (!appears && (i - from) % 20 != 0)
+                {
+                    continue;
+                }
+
                 double offset = Locate(recording, reference, steps[i].Heard, steps[i].Time) - steps[i].Time.TotalSeconds;
                 Assert.InRange(offset, -0.040, steps[i].Duration.TotalSeconds + 0.040);
                 worst = Math.Max(worst, offset);
+                if (appears)
+                {
+                    Assert.InRange(offset, -0.040, 0.040);
+                    worstAppearing = Math.Max(worstAppearing, Math.Abs(offset));
+                }
             }
         }
 
-        Console.WriteLine($"{name}: after seeks the frame on screen was at most {worst * 1000:F1} ms behind the sound");
+        Console.WriteLine($"{name}: after seeks, worst A/V offset as a frame appears {worstAppearing * 1000:F1} ms; the sound was at most {worst * 1000:F1} ms past the timestamp of the frame still on screen");
     }
 
     /// <summary>The same play-through with decoding on worker threads and time passing as it does.</summary>
