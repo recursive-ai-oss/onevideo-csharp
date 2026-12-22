@@ -347,8 +347,8 @@ public class MediaEventTests
 
         rig.Append(video, TestStream.Init(video: (64, 48)));
         Expect(
-            "buffer updatestart", "durationchange 1p", "resize 1p", "loadedmetadata 1p", "progress 1p",
-            "active addsourcebuffer", "buffer update", "buffer updateend");
+            "buffer updatestart", "durationchange 1p", "active addsourcebuffer", "resize 1p", "loadedmetadata 1p", "progress 1p",
+            "buffer update", "buffer updateend");
 
         rig.Append(video, TestStream.Video(0, 120));
         Assert.Equal(MediaNetworkState.Loading, rig.Player.NetworkState);

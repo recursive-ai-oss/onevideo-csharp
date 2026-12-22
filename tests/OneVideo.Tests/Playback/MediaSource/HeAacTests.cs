@@ -130,14 +130,14 @@ public sealed class HeAacTests
     }
 
     // How far the two are apart, and how much of the reference lies above the AAC-LC core's band.
-    private static double Difference(float[] actual, float[] expected, int from, int to, int shift = 0)
+    private static double Difference(float[] actual, float[] expected, int from, int to)
     {
         double error = 0;
         double power = 0;
         for (int i = from; i < to; i++)
         {
-            error += (actual[i] - expected[i + shift]) * (double)(actual[i] - expected[i + shift]);
-            power += expected[i + shift] * (double)expected[i + shift];
+            error += (actual[i] - expected[i]) * (double)(actual[i] - expected[i]);
+            power += expected[i] * (double)expected[i];
         }
 
         return Math.Sqrt(error / power);
@@ -157,23 +157,23 @@ public sealed class HeAacTests
             float[] actual = Play(type, Repackage(path, format), seed);
             Assert.InRange(actual.Length, expected.Length - 9000, expected.Length + 9000);
             double difference = Difference(actual, expected, 9600, Math.Min(actual.Length, expected.Length) - 9600);
-            int lag = Enumerable.Range(-6000, 12001).MinBy(l => Difference(actual, expected, 48000, 52000, 2 * l));
-            Assert.True(difference < 0.02, $"Seed {seed}: {difference:F4}, lengths {actual.Length} {expected.Length}, best lag {lag}: {Difference(actual, expected, 48000, 90000, 2 * lag):F4}");
+            Assert.True(difference < 0.02, $"Seed {seed}: {difference:F4}");
         }
     }
 
-    // The decoder opens on sound that shows no SBR at all, under the very configuration the HE-AAC that follows has.
+    // The decoder opens on sound that shows no SBR at all, and HE-AAC follows under the very same configuration (an ADTS header
+    // cannot tell them apart), so only hearing the SBR can make the decoder be opened again.
     [Fact]
     public void SbrThatShowsOnlyLaterIsHeard()
     {
         string path = Corpus.Require("aac/al_sbr_e_44_2.mp4");
         float[] expected = FromFile(path);
-        string plain = Path.Combine(Path.GetTempPath(), $"lc-{Guid.NewGuid():N}.m4a");
+        string plain = Path.Combine(Path.GetTempPath(), $"lc-{Guid.NewGuid():N}.aac");
         byte[] lc;
         try
         {
-            Ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=1", "-ac", "2", "-c:a", "aac", plain]);
-            lc = Repackage(plain, "mp4");
+            Ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=1", "-ac", "2", "-c:a", "aac", "-f", "adts", plain]);
+            lc = File.ReadAllBytes(plain);
         }
         finally
         {
@@ -182,7 +182,7 @@ public sealed class HeAacTests
 
         using var source = new MediaSource(new MediaSourceOptions { Types = new MediaTypeSupport(new VideoDecoderRegistry()) });
         source.Attach();
-        SourceBuffer buffer = source.AddSourceBuffer(Session.Aac);
+        SourceBuffer buffer = source.AddSourceBuffer("audio/aac");
         void Append(byte[] bytes)
         {
             buffer.AppendBuffer(bytes);
@@ -203,8 +203,7 @@ public sealed class HeAacTests
         }
 
         double joint = buffer.Buffered[^1].End.TotalSeconds;
-        buffer.TimestampOffset = joint;
-        Append(Repackage(path, "mp4"));
+        Append(Repackage(path, "adts"));
         source.EndOfStream();
         for (FeedStatus status = FeedStatus.Data; status == FeedStatus.Data;)
         {
@@ -212,12 +211,36 @@ public sealed class HeAacTests
             samples.AddRange(block.AsSpan(0, frames * 2));
         }
 
-        // Well into the HE-AAC, with its high band, it is what the file gives.
-        int shift = 2 * (int)Math.Round(joint * 48_000);
-        float[] actual = [.. samples];
-        Assert.True(actual.Length > 10 * 48_000, $"{actual.Length} samples");
-        double difference = Enumerable.Range(-1500, 3001).Min(lag => Difference(actual, expected, 8 * 48_000, (8 * 48_000) + 4000, (2 * lag) - shift));
-        Assert.True(difference < 0.05, $"{difference:F4}");
+        // Well into the HE-AAC, the band above the AAC-LC core's 11 kHz is there as it is in the file. Without SBR it is empty.
+        double wanted = HighBand(expected, 4 * 48_000);
+        double heard = HighBand([.. samples], (int)Math.Round((joint + 4) * 48_000));
+        Assert.True(wanted > 0, "The stream has no high band to tell by.");
+        Assert.InRange(heard / wanted, 0.5, 2);
+    }
+
+    // The power between 12 and 20 kHz over five seconds of the left channel from a frame on: a DFT of windowed blocks.
+    private static double HighBand(float[] stereo, int from)
+    {
+        const int Block = 1024;
+        double power = 0;
+        for (int start = from; start < from + (5 * 48_000); start += Block * 4)
+        {
+            for (int bin = 12_000 * Block / 48_000; bin < 20_000 * Block / 48_000; bin++)
+            {
+                double re = 0;
+                double im = 0;
+                for (int i = 0; i < Block; i++)
+                {
+                    double x = stereo[(start + i) * 2] * (0.5 - (0.5 * Math.Cos(2 * Math.PI * i / Block)));
+                    re += x * Math.Cos(2 * Math.PI * bin * i / Block);
+                    im -= x * Math.Sin(2 * Math.PI * bin * i / Block);
+                }
+
+                power += (re * re) + (im * im);
+            }
+        }
+
+        return power;
     }
 
     [Theory]
@@ -243,8 +266,7 @@ public sealed class HeAacTests
         float[] actual = Feed(session.Source, audio.Tracks[0]);
         int twoSeconds = 2 * 48_000 * 2;
         double difference = Difference(actual, [.. new float[twoSeconds], .. expected], twoSeconds + 19200, (2 * twoSeconds) - 9600);
-        int lag = Enumerable.Range(-3000, 6001).MinBy(l => Difference(actual, [.. new float[twoSeconds], .. expected], twoSeconds + 48000, twoSeconds + 52000, 2 * l));
-        Assert.True(difference < 0.02, $"{difference:F4} best lag {lag}: {Difference(actual, [.. new float[twoSeconds], .. expected], twoSeconds + 19200, (2 * twoSeconds) - 9600, 2 * lag):F4}");
+        Assert.True(difference < 0.02, $"{difference:F4}");
         foreach (int from in (int[])[4800, (2 * twoSeconds) + 9600])
         {
             Assert.InRange(actual.AsSpan(from, 9600).ToArray().Max(), 0.05f, 0.2f);

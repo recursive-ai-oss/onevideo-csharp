@@ -48,6 +48,7 @@ public sealed class MediaSource : IDisposable
     private bool _disposed;
     private bool _attached;
     private int _nextTrackId;
+    private int _activations; // addsourcebuffer events of activeSourceBuffers still to fire
     private MediaTimeRange[] _buffered = [];
     private int _bufferedVersion = -1;
 
@@ -289,6 +290,22 @@ public sealed class MediaSource : IDisposable
         }
 
         Queue(() => Event?.Invoke(MediaSourceEvent.SourceClose));
+    }
+
+    internal void QueueActivation()
+    {
+        _activations++;
+        Queue(RaiseActivations);
+    }
+
+    // A player that gets its metadata calls this first: these events come before loadedmetadata (§5.5.7).
+    internal void RaiseActivations()
+    {
+        while (_activations > 0)
+        {
+            _activations--;
+            ActiveSourceBuffers.Raise(SourceBufferListEvent.AddSourceBuffer);
+        }
     }
 
     internal void Queue(Action task)
