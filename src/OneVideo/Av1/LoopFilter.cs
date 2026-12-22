@@ -271,7 +271,7 @@ internal static class LoopFilter
     }
 
     // The sample filtering process for one position: q0 is at `at`, `step` crosses the edge.
-    private static void Filter<TPixel>(Span<TPixel> s, int at, int step, int plane, int limit, int blimit, int thresh, int filterSize, int bitDepth)
+    internal static void Filter<TPixel>(Span<TPixel> s, int at, int step, int plane, int limit, int blimit, int thresh, int filterSize, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         int q0 = int.CreateTruncating(s[at]);

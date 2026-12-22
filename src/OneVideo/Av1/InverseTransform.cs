@@ -533,9 +533,9 @@ internal static partial class InverseTransform
     }
 
     // By PlaneTxType: the horizontal (row) and vertical (column) transform.
-    private static ReadOnlySpan<byte> RowKind => [0, 0, 1, 1, 0, 1, 1, 1, 1, 2, 2, 0, 2, 1, 2, 1];
+    internal static ReadOnlySpan<byte> RowKind => [0, 0, 1, 1, 0, 1, 1, 1, 1, 2, 2, 0, 2, 1, 2, 1];
 
-    private static ReadOnlySpan<byte> ColumnKind => [0, 1, 0, 1, 1, 0, 1, 1, 1, 2, 0, 2, 1, 2, 1, 2];
+    internal static ReadOnlySpan<byte> ColumnKind => [0, 1, 0, 1, 1, 0, 1, 1, 1, 2, 0, 2, 1, 2, 1, 2];
 
     /// <summary>
     /// The 2D inverse transform (section 7.13.3). <paramref name="dequant"/> is 64 wide; <paramref name="residual"/> receives
