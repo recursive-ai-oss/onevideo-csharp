@@ -32,6 +32,8 @@ internal sealed class StereoDecoder : IDisposable
         }
     }
 
+    public IAudioDecoder Inner => _decoder;
+
     /// <summary>Reads stereo frames; 0 when the decoder has no more.</summary>
     public int Read(Span<float> destination)
     {

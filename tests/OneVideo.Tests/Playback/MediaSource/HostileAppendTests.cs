@@ -15,9 +15,20 @@ public sealed class HostileAppendTests
     [InlineData("video/webm; codecs=\"vp9\"", "vp9-lo", "vp9-hi")]
     [InlineData("audio/mp4; codecs=\"mp4a.40.2\"", "aac-lo", "aac-hi")]
     [InlineData("audio/webm; codecs=\"opus\"", "opus-lo", "opus-hi")]
-    public void DamagedAppendsEndInErrorsOnly(string type, string first, string second)
+    public void DamagedAppendsEndInErrorsOnly(string type, string first, string second) =>
+        Smoke(type, [Data($"{first}-init"), Data($"{first}-1"), Data($"{first}-2"), Data($"{second}-init"), Data($"{second}-2"), Data($"{second}-3")]);
+
+    [Theory]
+    [InlineData("audio/mpeg", "cover.mp3")]
+    [InlineData("audio/aac", "steps.aac")]
+    public void DamagedMpegAudioEndsInErrorsOnly(string type, string file)
     {
-        byte[][] pieces = [Data($"{first}-init"), Data($"{first}-1"), Data($"{first}-2"), Data($"{second}-init"), Data($"{second}-2"), Data($"{second}-3")];
+        byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Playback", "Data", file));
+        Smoke(type, [.. bytes.Chunk((bytes.Length + 4) / 5)]);
+    }
+
+    private static void Smoke(string type, byte[][] pieces)
+    {
         var decoders = new VideoDecoderRegistry();
         decoders.Register(new FakeCodecFactory(VideoCodec.H264));
         decoders.Register(new FakeCodecFactory(VideoCodec.Vp9));

@@ -46,7 +46,10 @@ public sealed class MediaTypeSupportTests
     [InlineData("audio/webm; codecs=\"vp9\"", false)]
     [InlineData("audio/webm; codecs=\"mp4a.40.2\"", false)]
     [InlineData("video/mp4", true)]
-    [InlineData("audio/mpeg", false)]
+    [InlineData("audio/mpeg", true)]
+    [InlineData("audio/mpeg; codecs=\"mp3\"", true)]
+    [InlineData("audio/aac", true)]
+    [InlineData("audio/aac; codecs=\"mp4a.40.2\"", false)]
     [InlineData("video/mp2t; codecs=\"avc1.640028\"", false)]
     [InlineData("application/octet-stream", false)]
     [InlineData("video/mp4; codecs=\"", false)]
@@ -57,6 +60,18 @@ public sealed class MediaTypeSupportTests
         Assert.Equal(supported, types.IsTypeSupported(type));
         string expected = !supported ? "" : type.Contains("codecs", StringComparison.Ordinal) ? "probably" : "maybe";
         Assert.Equal(expected, types.CanPlayType(type));
+    }
+
+    [Theory]
+    [InlineData("audio/ogg", "maybe")]
+    [InlineData("audio/ogg; codecs=\"opus\"", "probably")]
+    [InlineData("audio/ogg; codecs=\"theora\"", "")]
+    [InlineData("audio/wav", "")]
+    public void FileOnlyTypesAreNotMediaSourceTypes(string type, string canPlay)
+    {
+        MediaTypeSupport types = Types(VideoCodec.Vp9);
+        Assert.False(types.IsTypeSupported(type));
+        Assert.Equal(canPlay, types.CanPlayType(type));
     }
 
     [Fact]
