@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/FrameAt/FrameAt.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/OneVideo/OneVideo.csproj" />
     <Project Path="src/OneVideo.H264/OneVideo.H264.csproj" />
