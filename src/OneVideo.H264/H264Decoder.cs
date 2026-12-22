@@ -566,7 +566,9 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         _current = null;
         PictureJob job = _job!;
         _job = null;
-        job.IsReference = _pictureHeader.NalRefIdc != 0;
+        // As the marking decides it: an IDR picture becomes a reference even where a damaged stream says otherwise, and
+        // what is predicted from must have its borders.
+        job.IsReference = _pictureHeader.NalRefIdc != 0 || _pictureHeader.IsIdr;
         job.ConcealSource = _dpb.LatestReference(current.Width, current.Height);
         if (job.ConcealSource is { } source && job.Retained.Add(source))
         {
