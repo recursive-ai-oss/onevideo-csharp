@@ -118,6 +118,9 @@ public sealed class MediaSource : IDisposable
 
     internal EndOfStreamError? Failure { get; private set; }
 
+    /// <summary>Appended data has been parsed since the player last looked.</summary>
+    internal bool Received { get; set; }
+
     /// <summary>The player takes no more tracks once it has metadata.</summary>
     internal bool TracksFixed { get; set; }
 

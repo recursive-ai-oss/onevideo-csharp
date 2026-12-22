@@ -7,7 +7,9 @@ public sealed partial class MediaPlayer
     private static readonly TimeSpan StartAllowance = TimeSpan.FromSeconds(1);
 
     private MediaSource? _mse;
-    private MediaSource? _detached; // its last events are still to be fired
+    private readonly List<MediaSource> _detached = []; // their last events are still to be fired
+    private bool _progressDue;
+    private long? _lastProgress;
     private MediaTimeRange[] _seekable = [];
     private TimeSpan? _startAt;
     private int _sourceVersion;
@@ -21,7 +23,7 @@ public sealed partial class MediaPlayer
     {
         ArgumentNullException.ThrowIfNull(source);
         Close();
-        Raise(MediaPlayerEvent.LoadStart);
+        StartLoad();
         try
         {
             source.Attach();
@@ -33,7 +35,6 @@ public sealed partial class MediaPlayer
         }
 
         _mse = source;
-        _detached = null;
         _sourceVersion = source.Version - 1;
         source.Position = () => _position;
     }
@@ -48,18 +49,25 @@ public sealed partial class MediaPlayer
         {
             _mse = null;
             source.Detach();
-            _detached = source;
+            _detached.Add(source);
         }
 
         _seekable = [];
         _startAt = null;
     }
 
+    private void RunDetachedTasks()
+    {
+        MediaSource[] sources = [.. _detached];
+        _detached.Clear();
+        foreach (MediaSource source in sources)
+        {
+            source.RunTasks();
+        }
+    }
+
     private void UpdateSource()
     {
-        MediaSource? detached = _detached;
-        _detached = null;
-        detached?.RunTasks();
         MediaSource? source = _mse;
         source?.RunTasks();
 
@@ -71,7 +79,12 @@ public sealed partial class MediaPlayer
 
         if (source.Failure is { } failure)
         {
-            FailSource(failure);
+            // The element fails after the buffer's error and updateend and the source's sourceended have fired.
+            if (!source.HasTasks)
+            {
+                FailSource(failure);
+            }
+
             return;
         }
 
@@ -106,8 +119,17 @@ public sealed partial class MediaPlayer
 
             // Data after the end had been reached: decode on from here.
             resync |= source.ReadyState == MediaSourceReadyState.Open && (_video is { Ended: true } || _audio is { Finished: true });
-            Raise(MediaPlayerEvent.Progress);
             Wake();
+        }
+
+        // HTML: progress for data received, at most every 350 ms.
+        _progressDue |= source.Received;
+        source.Received = false;
+        if (_progressDue && (_lastProgress is not { } last || _options.Clock.GetElapsedTime(last) >= ProgressInterval))
+        {
+            _progressDue = false;
+            _lastProgress = _options.Clock.GetTimestamp();
+            Raise(MediaPlayerEvent.Progress);
         }
 
         if (resync)
@@ -169,10 +191,7 @@ public sealed partial class MediaPlayer
         string message = failure == EndOfStreamError.Network ? "The media source reported a network error." : "The media could not be decoded.";
         MediaErrorCode code = loading ? MediaErrorCode.SourceNotSupported
             : failure == EndOfStreamError.Network ? MediaErrorCode.Network : MediaErrorCode.Decode;
-        Error = new MediaError(code, message, null);
-        Seeking = false;
-        SyncOutput();
-        Raise(MediaPlayerEvent.Error);
+        SetError(new MediaError(code, message, null));
     }
 
     // Throws away what was decoded ahead and decodes again from the position, without a seek the page can see.
@@ -203,7 +222,8 @@ public sealed partial class MediaPlayer
     // SourceBuffer monitoring (Media Source Extensions, §3.15.4).
     private void MonitorSource(MediaSource source, ref bool current, ref bool waiting, ref bool atEnd)
     {
-        bool ended = source.ReadyState == MediaSourceReadyState.Ended;
+        // A stream ended by an error has not given the player all of its data.
+        bool ended = source.ReadyState == MediaSourceReadyState.Ended && source.Failure is null;
         if (RangeAt(_ranges, _position) is not { } range)
         {
             // At the very end of an ended stream the last picture is still current.
