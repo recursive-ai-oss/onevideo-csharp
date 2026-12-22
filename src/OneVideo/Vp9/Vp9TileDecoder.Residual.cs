@@ -149,7 +149,7 @@ internal sealed partial class Vp9TileDecoder
             else
             {
                 counts[Vp9Counts.Token + (index * 3) + 2]++;
-                coefficient = ReadLargeCoefficient(ref bools, probabilities[probability + 2], out byte energy);
+                coefficient = ReadLargeCoefficient(ref bools, probabilities[probability + 2], _header.BitDepth, out byte energy);
                 cache[position] = energy;
             }
 
@@ -184,7 +184,7 @@ internal sealed partial class Vp9TileDecoder
     }
 
     // TWO_TOKEN and above.
-    private static int ReadLargeCoefficient(ref Vp9BoolDecoder bools, int probability, out byte energy)
+    private static int ReadLargeCoefficient(ref Vp9BoolDecoder bools, int probability, int bitDepth, out byte energy)
     {
         int token = bools.ReadTree(HighTokenTree, HighTokenProbs.AsSpan(probability * 8, 8));
         energy = Vp9Tables.EnergyClass[token];
@@ -200,10 +200,10 @@ internal sealed partial class Vp9TileDecoder
         ReadOnlySpan<byte> categoryProbabilities = Vp9Tables.CatProbs.Slice(category * 14, 14);
         if (category == 6)
         {
-            for (int e = 0; e < BitDepth - 8; e++)
+            for (int e = 0; e < bitDepth - 8; e++)
             {
                 int high = bools.Read(255) ? 1 : 0;
-                value += high << (5 + BitDepth - e);
+                value += high << (5 + bitDepth - e);
             }
         }
 

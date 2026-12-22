@@ -240,8 +240,8 @@ public sealed class Vp9KernelTests
 
             byte[] expected = [.. start];
             byte[] actual = [.. start];
-            Vp9LoopFilterKernels.FilterScalar(expected, position, Stride, vertical, lines, limit, blimit, thresh, filterSize);
-            Vp9LoopFilterKernels.FilterEdge(actual, position, Stride, vertical, lines, limit, blimit, thresh, filterSize);
+            Vp9LoopFilterKernels.FilterScalar<byte>(expected, position, Stride, vertical, lines, limit, blimit, thresh, filterSize, 8);
+            Vp9LoopFilterKernels.FilterEdge<byte>(actual, position, Stride, vertical, lines, limit, blimit, thresh, filterSize, 8);
             Assert.True(expected.AsSpan().SequenceEqual(actual), $"iteration {iteration}, size {filterSize}, {lines} lines");
             if (expected[position + (6 * (vertical ? 1 : Stride))] != start[position + (6 * (vertical ? 1 : Stride))])
             {

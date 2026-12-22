@@ -18,6 +18,10 @@ internal sealed class Vp9FrameHeader
     public bool FrameIsIntra;
     public int ResetFrameContext;
     public int ColorSpace = 1;
+    public int Profile;
+
+    /// <summary>8, 10 or 12. Intra frames set it; inter frames keep it.</summary>
+    public int BitDepth = 8;
     public bool FullRange;
     public int Width;
     public int Height;
@@ -73,6 +77,8 @@ internal sealed class Vp9FrameHeader
         FrameIsIntra = source.FrameIsIntra;
         ResetFrameContext = source.ResetFrameContext;
         ColorSpace = source.ColorSpace;
+        Profile = source.Profile;
+        BitDepth = source.BitDepth;
         FullRange = source.FullRange;
         Width = source.Width;
         Height = source.Height;
@@ -130,11 +136,12 @@ internal sealed class Vp9FrameHeader
 
         int profile = (int)reader.ReadBits(1);
         profile |= (int)reader.ReadBits(1) << 1;
-        if (profile != 0)
+        if (profile is not (0 or 2))
         {
             throw new UnsupportedVideoException($"VP9 profile {profile}");
         }
 
+        Profile = profile;
         ShowExistingFrame = reader.ReadBit();
         if (ShowExistingFrame)
         {
@@ -152,13 +159,7 @@ internal sealed class Vp9FrameHeader
         {
             ReadSyncCode(ref reader);
 
-            ColorSpace = (int)reader.ReadBits(3);
-            if (ColorSpace == 7)
-            {
-                throw new VideoDataException("VP9 profile 0 cannot carry RGB.");
-            }
-
-            FullRange = reader.ReadBit();
+            ReadColorConfig(ref reader);
             ReadFrameSize(ref reader);
             SkipRenderSize(ref reader);
             RefreshFlags = 0xff;
@@ -181,9 +182,18 @@ internal sealed class Vp9FrameHeader
             {
                 ReadSyncCode(ref reader);
 
-                // Profile 0 implies BT.601 8-bit 4:2:0 here.
-                ColorSpace = 1;
-                FullRange = false;
+                if (Profile == 0)
+                {
+                    // Profile 0 implies BT.601 8-bit 4:2:0 here.
+                    ColorSpace = 1;
+                    FullRange = false;
+                    BitDepth = 8;
+                }
+                else
+                {
+                    ReadColorConfig(ref reader);
+                }
+
                 RefreshFlags = (int)reader.ReadBits(8);
                 ReadFrameSize(ref reader);
                 SkipRenderSize(ref reader);
@@ -338,6 +348,19 @@ internal sealed class Vp9FrameHeader
                 UpdateMv(ref bools, p, Vp9Probabilities.MvHp + i, 1);
             }
         }
+    }
+
+    // color_config (6.2.2), for profiles 0 and 2: always 4:2:0.
+    private void ReadColorConfig(ref BitReader reader)
+    {
+        BitDepth = Profile < 2 ? 8 : reader.ReadBit() ? 12 : 10;
+        ColorSpace = (int)reader.ReadBits(3);
+        if (ColorSpace == 7)
+        {
+            throw new VideoDataException($"VP9 profile {Profile} cannot carry RGB.");
+        }
+
+        FullRange = reader.ReadBit();
     }
 
     private static void ReadSyncCode(ref BitReader reader)

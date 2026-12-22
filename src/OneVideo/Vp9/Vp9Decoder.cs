@@ -42,7 +42,7 @@ internal readonly record struct Vp9Unit(Vp9Stage Stage, Vp9FrameJob Job, int Row
 /// A tile column that cannot be parsed is grey from the damaged superblock row on, at every thread count.
 /// </para>
 /// </remarks>
-internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
+internal sealed partial class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
 {
     private const int MaxDepth = 4;
 
@@ -84,6 +84,9 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
     private readonly List<long> _damagedPackets = new(16);
 
     private bool _draining;
+
+    // Of the packet whose error Receive last threw.
+    private TimeSpan _errorTimestamp;
     private bool _disposed;
 
     public Vp9Decoder(VideoCodecConfiguration configuration, VideoDecoderOptions options)
@@ -139,7 +142,17 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         Vp9OutputEntry output = _freeEntries.Count > 0 ? _freeEntries.Pop() : new Vp9OutputEntry();
         output.Packet = ++_packet;
         output.KeyPacket = _keyPacket;
+        output.Timestamp = packet.Timestamp;
         _outputs.Enqueue(output);
+
+        // First, so that the alpha stream stays whole when the colour one is damaged.
+        if (_alpha is not null || _configuration.HasAlpha || !packet.AlphaData.IsEmpty)
+        {
+            SendAlpha(packet.AlphaData, output.Packet);
+            output.HasAlpha = true;
+            output.AlphaKey = _alphaKey;
+        }
+
         try
         {
             DecodePacket(packet.Data, output);
@@ -174,7 +187,9 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         return true;
     }
 
-    public bool TryReceive([NotNullWhen(true)] out VideoFrame? frame)
+    public bool TryReceive([NotNullWhen(true)] out VideoFrame? frame) => Receive(wait: false, out frame);
+
+    private bool Receive(bool wait, [NotNullWhen(true)] out VideoFrame? frame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         frame = null;
@@ -188,7 +203,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
 
             if (!ready)
             {
-                if (!_draining && !Full)
+                if (!wait && !_draining && !Full)
                 {
                     return false;
                 }
@@ -201,18 +216,25 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
             Exception? error = head.Discard ? null : head.Error;
             bool corrupt = IsCorrupt(head);
             long number = head.Packet;
+            (bool hasAlpha, long alphaKey, bool repeat, TimeSpan timestamp) = (head.HasAlpha, head.AlphaKey, head.Repeat, head.Timestamp);
             Recycle(head);
             if (error is not null)
             {
                 frame?.Dispose();
                 frame = null;
                 _damagedPackets.Add(number);
+                _errorTimestamp = timestamp;
                 ExceptionDispatchInfo.Throw(error);
             }
 
             if (frame is not null)
             {
                 frame.IsCorrupt = corrupt;
+                if (hasAlpha)
+                {
+                    frame = AddAlpha(frame, number, alphaKey, repeat);
+                }
+
                 return true;
             }
         }
@@ -237,6 +259,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         if (!_disposed)
         {
             Reset();
+            _alpha?.Dispose();
             _threads.Dispose();
             _pool.Dispose();
             _disposed = true;
@@ -270,6 +293,8 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         entry.Waits = null;
         entry.Discard = false;
         entry.Pending = 0;
+        entry.HasAlpha = false;
+        entry.Repeat = false;
         _freeEntries.Push(entry);
     }
 
@@ -309,6 +334,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         _lastHeight = 0;
         _lastShown = false;
         _damagedPackets.Clear();
+        ResetAlpha();
         _draining = false;
         _threads.Resume();
     }
@@ -361,6 +387,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
             int slot = header.ExistingSlot;
             VideoFrame existing = _slots[slot] ?? throw new VideoDataException("A request to show a picture that was never decoded.");
             Show(output, existing.ShareBuffer(), _slotJobs[slot], _slotGenerations[slot]);
+            output.Repeat = true;
             return;
         }
 
@@ -436,6 +463,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         if (header.ShowFrame)
         {
             Show(output, frame.ShareBuffer(), null, 0);
+            output.Repeat = false;
         }
 
         lock (_threads.Sync)
@@ -499,7 +527,8 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
     private VideoFrame RentFrame(Vp9FrameHeader header)
     {
         // Whole superblocks: prediction and reconstruction write past the edges of the picture.
-        VideoFrameFormat format = new((header.Width + 63) & ~63, (header.Height + 63) & ~63);
+        VideoFrameFormat format = new(
+            (header.Width + 63) & ~63, (header.Height + 63) & ~63, BitDepth: header.BitDepth, HasAlpha: _alpha is not null);
         // Every sample of the picture is written, a damaged one included.
         VideoFrame frame = _pool.Rent(format);
         frame.SetVisible(new VideoRect(0, 0, header.Width, header.Height));
@@ -516,7 +545,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
             1 or 3 => (ColorPrimaries.Smpte170M, TransferCharacteristics.Smpte170M, MatrixCoefficients.Smpte170M),
             2 => (ColorPrimaries.Bt709, TransferCharacteristics.Bt709, MatrixCoefficients.Bt709),
             4 => (ColorPrimaries.Smpte240M, TransferCharacteristics.Smpte240M, MatrixCoefficients.Smpte240M),
-            5 => (ColorPrimaries.Bt2020, TransferCharacteristics.Bt2020TenBit, MatrixCoefficients.Bt2020NonConstant),
+            5 => (ColorPrimaries.Bt2020, header.BitDepth == 12 ? TransferCharacteristics.Bt2020TwelveBit : TransferCharacteristics.Bt2020TenBit, MatrixCoefficients.Bt2020NonConstant),
             _ => (ColorPrimaries.Unspecified, TransferCharacteristics.Unspecified, MatrixCoefficients.Unspecified),
         };
 
@@ -549,7 +578,7 @@ internal sealed class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
             Vp9Reference reference = job.References[i];
             reference.Width = picture.Visible.Width;
             reference.Height = picture.Visible.Height;
-            reference.Usable = 2L * header.Width >= reference.Width && 2L * header.Height >= reference.Height
+            reference.Usable = picture.Format.BitDepth == header.BitDepth && 2L * header.Width >= reference.Width && 2L * header.Height >= reference.Height
                 && header.Width <= 16L * reference.Width && header.Height <= 16L * reference.Height;
             reference.XScale = reference.Usable ? (int)(((long)reference.Width << 14) / header.Width) : 0;
             reference.YScale = reference.Usable ? (int)(((long)reference.Height << 14) / header.Height) : 0;

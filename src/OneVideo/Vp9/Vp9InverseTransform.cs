@@ -23,7 +23,9 @@ internal sealed class Vp9InverseTransform
 
     private readonly int[] _rows = new int[32 * 32];
 
-    // Whether values are kept to 32 bits, as they are at 8 bits, where no valid stream needs more. The vector code wraps the same.
+    // Whether values are kept to 32 bits, with wrapping. Up to 10 bits a valid stream stores no more than 18 bits in T, so
+    // every result of a rounded product sum fits, and arithmetic modulo 2^32 gives it exactly (8.7.1). The vector code is this.
+    // At 12 bits the sums need 64, and only the scalar code runs.
     private bool _narrow;
 
     /// <summary>The widest vectors the transforms use here, in bits; 0 for the scalar code.</summary>
@@ -38,18 +40,19 @@ internal sealed class Vp9InverseTransform
         int[] coefficients, int rows, bool dcOnly, int log2, int transformType, bool lossless, Span<TPixel> destination, int stride, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        _narrow = bitDepth == 8;
-        if (typeof(TPixel) == typeof(byte) && _narrow && !lossless && Vector128.IsHardwareAccelerated)
+        _narrow = bitDepth <= 10;
+        if (_narrow && !lossless && (typeof(TPixel) == typeof(byte) ? bitDepth == 8 : typeof(TPixel) == typeof(ushort)) && Vector128.IsHardwareAccelerated)
         {
             int size = 1 << log2;
             Span<byte> samples = MemoryMarshal.AsBytes(destination[..(((size - 1) * stride) + size)]);
+            int max = (1 << bitDepth) - 1;
             if (dcOnly && transformType == DctDct)
             {
-                AddConstant(coefficients, log2, samples, stride);
+                AddConstant(coefficients, log2, samples, stride, max);
             }
             else
             {
-                ReconstructVector(coefficients, rows, log2, transformType, samples, stride, Vector512.IsHardwareAccelerated ? 16 : Vector256.IsHardwareAccelerated ? 8 : 4);
+                ReconstructVector(coefficients, rows, log2, transformType, samples, stride, Vector512.IsHardwareAccelerated ? 16 : Vector256.IsHardwareAccelerated ? 8 : 4, bitDepth);
             }
 
             return;
@@ -59,20 +62,26 @@ internal sealed class Vp9InverseTransform
     }
 
     // A block with only the first coefficient: both passes of the DCT spread it evenly.
-    private static void AddConstant(int[] coefficients, int log2, Span<byte> destination, int stride)
+    private static void AddConstant(int[] coefficients, int log2, Span<byte> destination, int stride, int max)
     {
         int cos = Cos64(16);
         int value = ((coefficients[0] * cos) + (1 << 13)) >> 14;
         value = ((value * cos) + (1 << 13)) >> 14;
         coefficients[0] = 0;
         int shift = Math.Min(6, log2 + 2);
-        int residual = Math.Clamp((value + (1 << (shift - 1))) >> shift, -255, 255);
+        int residual = Math.Clamp((value + (1 << (shift - 1))) >> shift, -max, max);
         if (residual == 0)
         {
             return;
         }
 
         int size = 1 << log2;
+        if (max > 255)
+        {
+            AddConstant16(residual, size, MemoryMarshal.Cast<byte, ushort>(destination), stride, max);
+            return;
+        }
+
         Vector128<byte> up = Vector128.Create((byte)Math.Max(residual, 0));
         Vector128<byte> down = Vector128.Create((byte)Math.Max(-residual, 0));
         for (int y = 0; y < size; y++)
@@ -98,26 +107,53 @@ internal sealed class Vp9InverseTransform
         }
     }
 
-    /// <param name="destination">Exactly the rows of the block.</param>
+    private static void AddConstant16(int residual, int size, Span<ushort> destination, int stride, int max)
+    {
+        Vector128<ushort> up = Vector128.Create((ushort)Math.Max(residual, 0));
+        Vector128<ushort> down = Vector128.Create((ushort)Math.Max(-residual, 0));
+        Vector128<ushort> highest = Vector128.Create((ushort)max);
+        for (int y = 0; y < size; y++)
+        {
+            ref ushort row = ref MemoryMarshal.GetReference(destination.Slice(y * stride, size));
+            if (size >= 8)
+            {
+                for (int x = 0; x < size; x += 8)
+                {
+                    Add(Vector128.LoadUnsafe(ref row, (nuint)x), up, down, highest).StoreUnsafe(ref row, (nuint)x);
+                }
+            }
+            else
+            {
+                ref byte bytes = ref Unsafe.As<ushort, byte>(ref row);
+                Vector128<ushort> held = Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref bytes)).AsUInt16();
+                Unsafe.WriteUnaligned(ref bytes, Add(held, up, down, highest).AsUInt64().ToScalar());
+            }
+        }
+
+        static Vector128<ushort> Add(Vector128<ushort> held, Vector128<ushort> up, Vector128<ushort> down, Vector128<ushort> highest) =>
+            Vector128.Min(Vector128.SubtractSaturate(Vector128.AddSaturate(held, up), down), highest);
+    }
+
+    /// <param name="destination">Exactly the rows of the block, as bytes; the stride is in samples.</param>
     /// <param name="lanes">The most columns to transform at once: 4, 8 or 16.</param>
-    internal void ReconstructVector(int[] coefficients, int rows, int log2, int transformType, Span<byte> destination, int stride, int lanes)
+    internal void ReconstructVector(int[] coefficients, int rows, int log2, int transformType, Span<byte> destination, int stride, int lanes, int bitDepth = 8)
     {
         if (log2 >= 4 && lanes >= 16)
         {
-            Passes<TransformLanes16>(coefficients, rows, log2, transformType, destination, stride);
+            Passes<TransformLanes16>(coefficients, rows, log2, transformType, destination, stride, bitDepth);
         }
         else if (log2 >= 3 && lanes >= 8)
         {
-            Passes<TransformLanes8>(coefficients, rows, log2, transformType, destination, stride);
+            Passes<TransformLanes8>(coefficients, rows, log2, transformType, destination, stride, bitDepth);
         }
         else
         {
-            Passes<TransformLanes4>(coefficients, rows, log2, transformType, destination, stride);
+            Passes<TransformLanes4>(coefficients, rows, log2, transformType, destination, stride, bitDepth);
         }
     }
 
     [SkipLocalsInit]
-    private void Passes<TLanes>(int[] coefficients, int rows, int log2, int transformType, Span<byte> destination, int stride)
+    private void Passes<TLanes>(int[] coefficients, int rows, int log2, int transformType, Span<byte> destination, int stride, int bitDepth)
         where TLanes : struct, ITransformLanes<TLanes>
     {
         int size = 1 << log2;
@@ -166,7 +202,14 @@ internal sealed class Vp9InverseTransform
             Transform(t, log2, adstColumns);
             for (int i = 0; i < size; i++)
             {
-                TLanes.AddClipped(t[i], shift, ref destination[(i * stride) + first]);
+                if (bitDepth == 8)
+                {
+                    TLanes.AddClipped(t[i], shift, ref destination[(i * stride) + first]);
+                }
+                else
+                {
+                    TLanes.AddClipped16(t[i], shift, (1 << bitDepth) - 1, ref destination[((i * stride) + first) * 2]);
+                }
             }
         }
 
@@ -213,7 +256,7 @@ internal sealed class Vp9InverseTransform
         int[] coefficients, int rows, int log2, int transformType, bool lossless, Span<TPixel> destination, int stride, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        _narrow = bitDepth == 8;
+        _narrow = bitDepth <= 10;
         int size = 1 << log2;
         Span<int> t = _t.AsSpan(0, size);
         for (int i = 0; i < rows; i++)
