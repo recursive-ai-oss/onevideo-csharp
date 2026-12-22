@@ -5,6 +5,11 @@ using static RecursiveAI.OneVideo.Av1.Av1Constants;
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>The AV1 decoder: OBUs in (section 5.3), shown frames out.</summary>
+/// <remarks>
+/// The calling thread reads the OBUs and frame headers and keeps the reference slots; the rest of each frame is an
+/// <see cref="Av1FrameJob"/>. With more than one thread a few pictures are in flight, and errors in a frame's data arrive
+/// from <see cref="TryReceive"/> instead of <see cref="TrySend"/>. The pictures are the same at every thread count.
+/// </remarks>
 internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Unit>
 {
     private const int ObuSequenceHeader = 1;
@@ -19,6 +24,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     // when threads do.
     private const int QueueCapacity = 4;
     private const int MaxDepth = 8;
+    private const int MaxThreads = 16;
 
     private readonly VideoCodecConfiguration _configuration;
     private readonly VideoDecoderOptions _options;
@@ -63,7 +69,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
         _configuration = configuration;
         _options = options;
         _pool = new VideoFramePool(options.MaxFrameMemory);
-        int threads = options.EffectiveThreadCount;
+        int threads = Math.Min(options.EffectiveThreadCount, MaxThreads);
         _threads = new DecodeThreads<Av1Unit>(this, threads);
         _reconstructors = new TileDecoder?[threads];
         _depth = threads == 1 ? QueueCapacity : Math.Min(MaxDepth, 2 + (threads / 2));

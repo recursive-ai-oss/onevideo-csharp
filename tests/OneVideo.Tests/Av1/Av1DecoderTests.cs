@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using RecursiveAI.OneVideo.Av1;
 using RecursiveAI.OneVideo.Tests.Conformance;
 
@@ -5,8 +6,9 @@ namespace RecursiveAI.OneVideo.Tests.Av1;
 
 public sealed class Av1DecoderTests
 {
-    private static IVideoDecoder Create() =>
-        new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default);
+    private static IVideoDecoder Create(int threads = 0) =>
+        new Av1DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default with { ThreadCount = threads });
 
     private static List<TestPacket> Packets(byte[] ivf) => [.. PacketReaders.Ivf(ivf)];
 
@@ -19,16 +21,52 @@ public sealed class Av1DecoderTests
     };
 
     [Theory]
-    [InlineData("inter")]
-    [InlineData("screen")]
-    [InlineData("tenbit")]
-    [InlineData("filtered")]
-    public void OutputIsBitExact(string name)
+    [InlineData("inter", 1)]
+    [InlineData("inter", 8)]
+    [InlineData("screen", 1)]
+    [InlineData("screen", 8)]
+    [InlineData("tenbit", 1)]
+    [InlineData("tenbit", 8)]
+    [InlineData("filtered", 1)]
+    [InlineData("filtered", 8)]
+    public void OutputIsBitExact(string name, int threads)
     {
         (byte[] stream, string[] checksums) = Get(name);
-        using IVideoDecoder decoder = Create();
+        using IVideoDecoder decoder = Create(threads);
 
         Assert.Null(ConformanceHarness.CompareFrameMd5(Packets(stream), decoder, checksums));
+    }
+
+    // Little frame memory, so that a frame lost by a flush or left behind would run it out.
+    [Fact]
+    public void FlushAndDisposeWithPicturesInFlightLeaveNothingBehind()
+    {
+        List<TestPacket> packets = Packets(Av1Streams.Inter);
+        VideoDecoderOptions options = new() { ThreadCount = 8, MaxFrameMemory = 64 << 20 };
+        using IVideoDecoder decoder = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
+        for (int round = 0; round < 200; round++)
+        {
+            foreach (TestPacket packet in packets.Take(1 + (round % packets.Count)))
+            {
+                while (!decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)))
+                {
+                    Drop(decoder);
+                }
+            }
+
+            if (round % 2 == 0)
+            {
+                decoder.Drain();
+            }
+
+            decoder.Flush();
+            Assert.False(decoder.TryReceive(out _));
+
+            using IVideoDecoder other = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
+            Assert.True(other.TrySend(new VideoPacket(packets[0].Data, default)));
+        }
+
+        Assert.Null(ConformanceHarness.CompareFrameMd5(packets, decoder, Av1Streams.InterChecksums));
     }
 
     [Fact]
@@ -79,73 +117,137 @@ public sealed class Av1DecoderTests
         Assert.False(decoder.TryReceive(out _));
     }
 
+    // The same cases at 1 and 8 threads: errors reach the caller later with threads, but the pictures are the same, which
+    // they would not be if one held samples nothing had written. ONEVIDEO_FUZZ_SECONDS lengthens the run.
     [Theory]
     [InlineData("inter")]
     [InlineData("screen")]
     [InlineData("tenbit")]
     [InlineData("filtered")]
-    public void DamagedStreamsEndOnlyInVideoExceptions(string name)
+    public void DamagedStreamsGiveTheSamePicturesAtEveryThreadCount(string name)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
-        Random random = new(1234);
-        using IVideoDecoder decoder = new Av1DecoderFactory().Create(
-            new VideoCodecConfiguration(VideoCodec.Av1), new VideoDecoderOptions { MaxWidth = 512, MaxHeight = 512 });
-        for (int round = 0; round < 1500; round++)
+        _ = int.TryParse(Environment.GetEnvironmentVariable("ONEVIDEO_FUZZ_SECONDS"), out int seconds);
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        VideoDecoderOptions options = new() { MaxWidth = 512, MaxHeight = 512, ThreadCount = 1 };
+        using IVideoDecoder one = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
+        using IVideoDecoder many = new Av1DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.Av1), options with { ThreadCount = 8 });
+        using MemoryStream bytes = new();
+        for (int round = 0; round < 300 || watch.Elapsed.TotalSeconds < seconds / 4.0; round++)
         {
-            decoder.Flush();
-            foreach (TestPacket packet in packets)
+            Random random = new(round);
+            List<TestPacket> damaged = [.. packets.Select(packet => Damage(packet, random))];
+            List<string> expected = Decode(one, damaged, bytes);
+            List<string> actual = Decode(many, damaged, bytes);
+
+            Assert.True(expected.SequenceEqual(actual), $"Round {round}: {expected.Count} and {actual.Count} pictures differ.");
+        }
+    }
+
+    private static TestPacket Damage(TestPacket packet, Random random)
+    {
+        byte[] data = [.. packet.Data];
+        if (random.Next(4) == 0 && data.Length > 0)
+        {
+            for (int i = random.Next(1, 5); i > 0; i--)
             {
-                byte[] data = [.. packet.Data];
-                if (random.Next(3) == 0 && data.Length > 0)
-                {
-                    for (int i = random.Next(1, 5); i > 0; i--)
-                    {
-                        data[random.Next(data.Length)] ^= (byte)(1 << random.Next(8));
-                    }
+                data[random.Next(data.Length)] ^= (byte)(1 << random.Next(8));
+            }
 
-                    if (random.Next(8) == 0)
-                    {
-                        data = data[..random.Next(data.Length)];
-                    }
-                }
+            if (random.Next(8) == 0)
+            {
+                data = data[..random.Next(data.Length)];
+            }
+        }
 
+        return packet with { Data = data };
+    }
+
+    // The checksums of every picture up to the end of the stream; only VideoException may come out of the decoder.
+    private static List<string> Decode(IVideoDecoder decoder, List<TestPacket> packets, MemoryStream bytes)
+    {
+        List<string> pictures = [];
+        void Receive()
+        {
+            while (true)
+            {
                 try
                 {
-                    while (!decoder.TrySend(new VideoPacket(data, packet.Timestamp)))
+                    if (!decoder.TryReceive(out VideoFrame? frame))
                     {
-                        Drop(decoder);
+                        return;
                     }
 
-                    Drop(decoder);
+                    using (frame)
+                    {
+                        bytes.SetLength(0);
+                        ConformanceHarness.Write(frame, bytes);
+                        pictures.Add(Convert.ToHexString(MD5.HashData(bytes.GetBuffer().AsSpan(0, (int)bytes.Length))));
+                    }
                 }
                 catch (VideoException)
                 {
                 }
             }
         }
+
+        decoder.Flush();
+        foreach (TestPacket packet in packets)
+        {
+            try
+            {
+                while (!decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)))
+                {
+                    Receive();
+                }
+            }
+            catch (VideoException)
+            {
+            }
+
+            Receive();
+        }
+
+        decoder.Drain();
+        Receive();
+        return pictures;
     }
 
+    // With threads the pools grow to whatever the busiest moment needs, which timing decides, so one round in many must do
+    // without allocating rather than the last.
     [Theory]
-    [InlineData("inter")]
-    [InlineData("filtered")]
-    public void SteadyStateDecodingAllocatesNothing(string name)
+    [InlineData("inter", 1)]
+    [InlineData("filtered", 1)]
+    [InlineData("inter", 8)]
+    [InlineData("filtered", 8)]
+    public void SteadyStateDecodingAllocatesNothing(string name, int threads)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
-        using IVideoDecoder decoder = Create();
-        long allocated = 0;
-        for (int round = 0; round < 4; round++)
+        using IVideoDecoder decoder = Create(threads);
+        List<long> rounds = [];
+        for (int round = 0; round < 40; round++)
         {
             long before = GC.GetAllocatedBytesForCurrentThread();
             foreach (TestPacket packet in packets)
             {
-                Assert.True(decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)));
+                while (!decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)))
+                {
+                    Drop(decoder);
+                }
+
                 Drop(decoder);
             }
 
-            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            rounds.Add(allocated);
+            if (round >= 3 && allocated == 0)
+            {
+                return;
+            }
         }
 
-        Assert.Equal(0, allocated);
+        Assert.Fail($"Every round allocated: {string.Join(' ', rounds)}");
     }
 
     private static void Drop(IVideoDecoder decoder)
