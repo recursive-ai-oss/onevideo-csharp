@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+
 namespace RecursiveAI.OneVideo.H264;
 
 /// <summary>
@@ -19,38 +22,20 @@ internal static unsafe class IntraPrediction
     /// <summary>Intra_4x4 and Intra_8x8 sample prediction (clauses 8.3.1.2 and 8.3.2.2); n is 4 or 8.</summary>
     public static void PredictNxN(byte* d, int stride, int n, int mode, Neighbors available)
     {
-        // Both arrays have p[-1, -1] at 0, then p[0.., -1] and p[-1, 0..].
         Span<int> top = stackalloc int[17];
         Span<int> left = stackalloc int[9];
-        top.Clear();
-        left.Clear();
+        GatherNeighbors(d, stride, n, available, top, left);
+        FillFromLines(d, stride, n, mode, top, left, available);
+    }
+
+    /// <summary>The reference for <see cref="PredictNxN"/>: every sample by its own formula.</summary>
+    public static void PredictNxNScalar(byte* d, int stride, int n, int mode, Neighbors available)
+    {
+        Span<int> top = stackalloc int[17];
+        Span<int> left = stackalloc int[9];
+        GatherNeighbors(d, stride, n, available, top, left);
         bool hasTop = (available & Neighbors.Top) != 0;
         bool hasLeft = (available & Neighbors.Left) != 0;
-        bool hasCorner = (available & Neighbors.TopLeft) != 0;
-        if (hasTop)
-        {
-            bool hasRight = (available & Neighbors.TopRight) != 0;
-            for (int x = 0; x < 2 * n; x++)
-            {
-                top[x + 1] = x < n || hasRight ? d[x - stride] : d[n - 1 - stride];
-            }
-        }
-        else
-        {
-            top[1..].Fill(128);
-        }
-
-        for (int y = 0; y < n; y++)
-        {
-            left[y + 1] = hasLeft ? d[(y * stride) - 1] : 128;
-        }
-
-        top[0] = left[0] = hasCorner ? d[-stride - 1] : 128;
-        if (n == 8)
-        {
-            FilterReference(top, left, hasTop, hasLeft, hasCorner);
-        }
-
         int log2 = n == 4 ? 2 : 3;
         for (int y = 0; y < n; y++)
         {
@@ -134,6 +119,174 @@ internal static unsafe class IntraPrediction
                 }
 
                 row[x] = (byte)value;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The neighbouring samples, filtered for 8x8 blocks. Both arrays have p[-1, -1] at 0; then <c>top</c> has p[0.., -1] and
+    /// <c>left</c> has p[-1, 0..].
+    /// </summary>
+    private static void GatherNeighbors(byte* d, int stride, int n, Neighbors available, Span<int> top, Span<int> left)
+    {
+        top.Clear();
+        left.Clear();
+        bool hasTop = (available & Neighbors.Top) != 0;
+        bool hasLeft = (available & Neighbors.Left) != 0;
+        bool hasCorner = (available & Neighbors.TopLeft) != 0;
+        if (hasTop)
+        {
+            bool hasRight = (available & Neighbors.TopRight) != 0;
+            for (int x = 0; x < 2 * n; x++)
+            {
+                top[x + 1] = x < n || hasRight ? d[x - stride] : d[n - 1 - stride];
+            }
+        }
+        else
+        {
+            top[1..].Fill(128);
+        }
+
+        for (int y = 0; y < n; y++)
+        {
+            left[y + 1] = hasLeft ? d[(y * stride) - 1] : 128;
+        }
+
+        top[0] = left[0] = hasCorner ? d[-stride - 1] : 128;
+        if (n == 8)
+        {
+            FilterReference(top, left, hasTop, hasLeft, hasCorner);
+        }
+    }
+
+    /// <summary>
+    /// Every sample of a directional mode is a 2 or 3 tap filter at some position of the edge that runs up the left side,
+    /// through the corner and along the top. So the edge is filtered once and the rows are copied from it.
+    /// </summary>
+    private static void FillFromLines(byte* d, int stride, int n, int mode, ReadOnlySpan<int> top, ReadOnlySpan<int> left, Neighbors available)
+    {
+        // edge[n] is the corner, edge[n + 1 + x] is p[x, -1] and edge[n - 1 - y] is p[-1, y]; one repeated sample pads each end.
+        int* edge = stackalloc int[(3 * 8) + 3];
+        edge++;
+        edge[n] = top[0];
+        for (int x = 0; x < 2 * n; x++)
+        {
+            edge[n + 1 + x] = top[x + 1];
+        }
+
+        for (int y = 0; y < n; y++)
+        {
+            edge[n - 1 - y] = left[y + 1];
+        }
+
+        edge[-1] = edge[0];
+        edge[(3 * n) + 1] = edge[3 * n];
+
+        // two[k] averages edge[k] and edge[k + 1]; three[k] is the 1-2-1 filter centred on edge[k].
+        byte* two = stackalloc byte[(3 * 8) + 1];
+        byte* three = stackalloc byte[(3 * 8) + 1];
+        for (int k = 0; k <= 3 * n; k++)
+        {
+            two[k] = (byte)((edge[k] + edge[k + 1] + 1) >> 1);
+            three[k] = (byte)((edge[k - 1] + (2 * edge[k]) + edge[k + 1] + 2) >> 2);
+        }
+
+        switch (mode)
+        {
+            case 0: // Vertical
+                byte* above = stackalloc byte[8];
+                for (int x = 0; x < n; x++)
+                {
+                    above[x] = (byte)edge[n + 1 + x];
+                }
+
+                for (int y = 0; y < n; y++)
+                {
+                    CopyRow(above, d + (y * stride), n);
+                }
+
+                break;
+            case 1: // Horizontal
+                for (int y = 0; y < n; y++)
+                {
+                    FillRow(d + (y * stride), n, (byte)edge[n - 1 - y]);
+                }
+
+                break;
+            case 3: // Diagonal down left
+                for (int y = 0; y < n; y++)
+                {
+                    CopyRow(three + n + 2 + y, d + (y * stride), n);
+                }
+
+                break;
+            case 4: // Diagonal down right
+                for (int y = 0; y < n; y++)
+                {
+                    CopyRow(three + n - y, d + (y * stride), n);
+                }
+
+                break;
+            case 5: // Vertical right
+                for (int y = 0; y < n; y++)
+                {
+                    byte* row = d + (y * stride);
+                    byte* line = (y & 1) == 0 ? two : three;
+                    for (int x = 0; x < n; x++)
+                    {
+                        row[x] = x < y >> 1 ? three[n + 1 + (2 * x) - y] : line[n + x - (y >> 1)];
+                    }
+                }
+
+                break;
+            case 6: // Horizontal down
+                for (int y = 0; y < n; y++)
+                {
+                    byte* row = d + (y * stride);
+                    for (int x = 0; x < n; x++)
+                    {
+                        int z = (2 * y) - x;
+                        int i = y - (x >> 1);
+                        row[x] = z < 0 ? three[n - 1 - z] : (z & 1) == 0 ? two[n - i - 1] : three[n - i];
+                    }
+                }
+
+                break;
+            case 7: // Vertical left
+                for (int y = 0; y < n; y++)
+                {
+                    CopyRow((y & 1) == 0 ? two + n + 1 + (y >> 1) : three + n + 2 + (y >> 1), d + (y * stride), n);
+                }
+
+                break;
+            case 8: // Horizontal up
+                for (int y = 0; y < n; y++)
+                {
+                    byte* row = d + (y * stride);
+                    for (int x = 0; x < n; x++)
+                    {
+                        int z = x + (2 * y);
+                        int i = y + (x >> 1);
+                        row[x] = z > (2 * n) - 3 ? (byte)edge[0]
+                            : z == (2 * n) - 3 ? three[0]
+                            : (z & 1) == 0 ? two[n - i - 2] : three[n - i - 2];
+                    }
+                }
+
+                break;
+            default: // DC
+            {
+                bool hasTop = (available & Neighbors.Top) != 0;
+                bool hasLeft = (available & Neighbors.Left) != 0;
+                int sum = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    sum += (hasTop ? edge[n + 1 + i] : 0) + (hasLeft ? edge[n - 1 - i] : 0);
+                }
+
+                int shift = (n == 4 ? 1 : 2) + (hasTop ? 1 : 0) + (hasLeft ? 1 : 0);
+                Fill(d, stride, n, n, (byte)(hasTop || hasLeft ? (sum + (1 << (shift - 1))) >> shift : 128));
+                break;
             }
         }
     }
@@ -263,11 +416,45 @@ internal static unsafe class IntraPrediction
         }
     }
 
+    /// <summary>A row of 4, 8 or 16 samples of one value.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FillRow(byte* row, int width, byte value)
+    {
+        ulong repeated = value * 0x0101010101010101UL;
+        if (width == 4)
+        {
+            Unsafe.WriteUnaligned(row, (uint)repeated);
+            return;
+        }
+
+        Unsafe.WriteUnaligned(row, repeated);
+        if (width == 16)
+        {
+            Unsafe.WriteUnaligned(row + 8, repeated);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopyRow(byte* from, byte* to, int width)
+    {
+        if (width == 4)
+        {
+            Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<uint>(from));
+            return;
+        }
+
+        Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<ulong>(from));
+        if (width == 16)
+        {
+            Unsafe.WriteUnaligned(to + 8, Unsafe.ReadUnaligned<ulong>(from + 8));
+        }
+    }
+
     private static void Fill(byte* d, int stride, int width, int height, byte value)
     {
         for (int y = 0; y < height; y++)
         {
-            new Span<byte>(d + (y * stride), width).Fill(value);
+            FillRow(d + (y * stride), width, value);
         }
     }
 
@@ -281,7 +468,7 @@ internal static unsafe class IntraPrediction
 
         for (int y = 0; y < height; y++)
         {
-            new ReadOnlySpan<byte>(d - stride, width).CopyTo(new Span<byte>(d + (y * stride), width));
+            CopyRow(d - stride, d + (y * stride), width);
         }
     }
 
@@ -290,7 +477,7 @@ internal static unsafe class IntraPrediction
         for (int y = 0; y < height; y++)
         {
             byte* row = d + (y * stride);
-            new Span<byte>(row, width).Fill(available ? row[-1] : (byte)128);
+            FillRow(row, width, available ? row[-1] : (byte)128);
         }
     }
 
@@ -315,11 +502,49 @@ internal static unsafe class IntraPrediction
         int a = 16 * (d[((size - 1) * stride) - 1] + d[size - 1 - stride]);
         int b = ((factor * h) + 32) >> 6;
         int c = ((factor * v) + 32) >> 6;
+        if (Vector128.IsHardwareAccelerated)
+        {
+            PlaneVector(d, stride, size, a, b, c);
+        }
+        else
+        {
+            PlaneScalar(d, stride, size, a, b, c);
+        }
+    }
+
+    public static void PlaneScalar(byte* d, int stride, int size, int a, int b, int c)
+    {
+        int half = size / 2;
         for (int y = 0; y < size; y++)
         {
             for (int x = 0; x < size; x++)
             {
                 d[(y * stride) + x] = (byte)Math.Clamp((a + (b * (x - half + 1)) + (c * (y - half + 1)) + 16) >> 5, 0, 255);
+            }
+        }
+    }
+
+    /// <summary>Eight samples at a time; the sums of any picture stay well within 16 bits.</summary>
+    public static void PlaneVector(byte* d, int stride, int size, int a, int b, int c)
+    {
+        int half = size / 2;
+        Vector128<short> column = Vector128<short>.Indices - Vector128.Create((short)(half - 1));
+        Vector128<short> row = Vector128.Create((short)(a + 16 - (c * (half - 1)))) + (column * (short)b);
+        Vector128<short> step = Vector128.Create((short)c);
+        Vector128<short> far = Vector128.Create((short)(8 * b));
+        Vector128<short> max = Vector128.Create((short)255);
+        for (int y = 0; y < size; y++, d += stride, row += step)
+        {
+            Vector128<short> left = Vector128.Min(Vector128.Max(row >> 5, Vector128<short>.Zero), max);
+            Vector128<short> right = size == 16 ? Vector128.Min(Vector128.Max((row + far) >> 5, Vector128<short>.Zero), max) : left;
+            Vector128<byte> bytes = Vector128.Narrow(left.AsUInt16(), right.AsUInt16());
+            if (size == 16)
+            {
+                bytes.Store(d);
+            }
+            else
+            {
+                Unsafe.WriteUnaligned(d, bytes.AsUInt64().ToScalar());
             }
         }
     }

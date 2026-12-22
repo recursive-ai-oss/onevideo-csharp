@@ -308,4 +308,54 @@ public sealed unsafe class KernelTests
 
         Assert.True(filtered > 1000, $"Only {filtered} edges changed any sample.");
     }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void DirectionalIntraPredictionMatchesScalar(int size)
+    {
+        Random random = new(6);
+        byte[] destination = new byte[Size];
+        for (int round = 0; round < 64; round++)
+        {
+            Fill(destination, random, round);
+            for (int mode = 0; mode < 9; mode++)
+            {
+                for (int available = 0; available < 16; available++)
+                {
+                    IntraPrediction.Neighbors neighbors = (IntraPrediction.Neighbors)available;
+                    Compare(
+                        destination,
+                        destination,
+                        (_, d) => IntraPrediction.PredictNxNScalar(d, Stride, size, mode, neighbors),
+                        (_, d) => IntraPrediction.PredictNxN(d, Stride, size, mode, neighbors),
+                        $"mode {mode}, neighbours {neighbors}, round {round}");
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    public void PlanePredictionMatchesScalar(int size)
+    {
+        Random random = new(7);
+        byte[] destination = new byte[Size];
+
+        // The largest gradients that 8-bit neighbours give, and everything between.
+        int slope = size == 16 ? 717 : 1355;
+        for (int round = 0; round < 2000; round++)
+        {
+            int a = round % 4 == 0 ? 0 : round % 4 == 1 ? 8160 : random.Next(8161);
+            int b = round % 3 == 0 ? slope : round % 3 == 1 ? -slope : random.Next(-slope, slope + 1);
+            int c = round % 5 == 0 ? slope : round % 5 == 1 ? -slope : random.Next(-slope, slope + 1);
+            Compare(
+                destination,
+                destination,
+                (_, d) => IntraPrediction.PlaneScalar(d, Stride, size, a, b, c),
+                (_, d) => IntraPrediction.PlaneVector(d, Stride, size, a, b, c),
+                $"{a} {b} {c}");
+        }
+    }
 }
