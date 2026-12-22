@@ -5,8 +5,8 @@ namespace RecursiveAI.OneVideo.Tests.Playback.Media;
 
 /// <summary>
 /// Sessions as an adaptive player makes them, with segments ffmpeg wrote: two qualities each of video and sound, in fragmented
-/// MP4 (H.264, AAC) and WebM (VP9, Opus). The video decoder is a stand-in that draws each packet's time; the sound is decoded
-/// by OneAudio.
+/// MP4 (H.264, AAC) and WebM (VP9, Opus). Video is decoded by this library's decoders and, to say which frame is which, by a
+/// stand-in that draws each packet's time; sound is decoded by OneAudio.
 /// </summary>
 public sealed class RecordedSessionTests
 {
@@ -24,20 +24,25 @@ public sealed class RecordedSessionTests
         [.. Enumerable.Range(1, 9).Select(i => $"{codec}-{quality}-{i}")
             .Where(n => File.Exists(Path.Combine(AppContext.BaseDirectory, "Playback", "MediaSource", "Data", n)))];
 
-    private static VideoDecoderRegistry Decoders()
+    private static VideoDecoderRegistry Decoders(bool real = false)
     {
         var decoders = new VideoDecoderRegistry();
-        decoders.Register(new FakeCodecFactory(VideoCodec.H264));
-        decoders.Register(new FakeCodecFactory(VideoCodec.Vp9));
+        decoders.Register(real ? new RecursiveAI.OneVideo.H264.H264DecoderFactory() : new FakeCodecFactory(VideoCodec.H264));
+        decoders.Register(real ? new RecursiveAI.OneVideo.Vp9.Vp9DecoderFactory() : new FakeCodecFactory(VideoCodec.Vp9));
         return decoders;
     }
 
     [Theory]
-    [InlineData("h264", "aac")]
-    [InlineData("vp9", "opus")]
-    public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec)
+    [InlineData("h264", "aac", false)]
+    [InlineData("vp9", "opus", false)]
+    [InlineData("h264", "aac", true)]
+    [InlineData("vp9", "opus", true)]
+    public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec, bool realDecoder)
     {
-        VideoDecoderRegistry decoders = Decoders();
+        VideoDecoderRegistry decoders = Decoders(realDecoder);
+        int Number(VideoFrame picture) => realDecoder
+            ? (int)Math.Round(picture.Timestamp.TotalSeconds * 30)
+            : (int)TestPatternDecoderFactory.ReadFrameNumber(picture);
         var clock = new ManualClock();
         var backend = new OneAudio.Devices.ManualBackend(recordFrames: 48_000 * 30);
         using var player = new MediaPlayer(new MediaPlayerOptions { Decoders = decoders, AudioBackend = backend, Clock = clock, DecodeOnCallerThread = true });
@@ -115,12 +120,14 @@ public sealed class RecordedSessionTests
             {
                 using (frame)
                 {
-                    frames.Add((int)TestPatternDecoderFactory.ReadFrameNumber(frame));
+                    frames.Add(Number(frame));
+                    Assert.False(frame.IsCorrupt);
                     widths.Add(frame.Visible.Width);
                 }
             }
         }
 
+        Assert.Equal(0, player.Quality.Corrupt);
         Assert.True(player.Ended, $"Not ended: at {player.CurrentTime} {player.ReadyState} {source.ReadyState}, video {string.Join(" ", video.Buffered)}, audio {string.Join(" ", audio.Buffered)}, left {videoQueue.Count} {audioQueue.Count}, last frame {frames.LastOrDefault()}");
         Assert.Equal(Enumerable.Range(0, 120), frames.Distinct());
         Assert.Equal([64, 128, 64, 128], widths.Where((w, i) => i == 0 || widths[i - 1] != w));
@@ -145,7 +152,7 @@ public sealed class RecordedSessionTests
             Assert.True(player.TryGetFrame(out VideoFrame? frame));
             using (frame)
             {
-                Assert.Equal((int)Math.Floor((time * 30) + 0.001), (int)TestPatternDecoderFactory.ReadFrameNumber(frame));
+                Assert.Equal((int)Math.Floor((time * 30) + 0.001), Number(frame));
             }
         }
 
