@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using RecursiveAI.OneVideo.Av1.PostFilter;
 
 namespace RecursiveAI.OneVideo.Av1;
@@ -62,20 +64,21 @@ internal struct Av1BlockRecord
     public Av1WarpParameters Warp;
 }
 
-[System.Runtime.CompilerServices.InlineArray(6)]
+[InlineArray(6)]
 internal struct Av1WarpParameters
 {
     private int _element;
 }
 
 /// <summary>
-/// One superblock row of one tile as parsing leaves it: its blocks in decoding order and, in a chain of chunks, their colour
-/// maps and the dequantized coefficients of their transform blocks. Writer and reader go to the next chunk before a
-/// reservation when fewer than <see cref="Av1ChunkPool.Reserve"/> places are left.
+/// One superblock row of one tile as parsing leaves it, a stream in a chain of chunks: for each block in decoding order its
+/// <see cref="Av1BlockRecord"/>, its colour maps and the dequantized coefficients of its transform blocks. Writer and reader go
+/// to the next chunk before a reservation when fewer than <see cref="Av1ChunkPool.Reserve"/> places are left.
 /// </summary>
 internal sealed class Av1Segment
 {
-    public Av1BlockRecord[] Blocks = new Av1BlockRecord[64];
+    public static readonly int RecordLength = (Unsafe.SizeOf<Av1BlockRecord>() + 3) / 4;
+
     public int BlockCount;
     public int[][] Chunks = new int[4][];
     public int ChunkCount;
@@ -83,14 +86,12 @@ internal sealed class Av1Segment
     /// <summary>The places used in the last chunk.</summary>
     public int Used;
 
-    public ref Av1BlockRecord Add()
+    public void Add(in Av1BlockRecord record, Av1ChunkPool pool)
     {
-        if (BlockCount == Blocks.Length)
-        {
-            Array.Resize(ref Blocks, Blocks.Length * 2);
-        }
-
-        return ref Blocks[BlockCount++];
+        int[] chunk = ReserveSpace(pool);
+        Unsafe.WriteUnaligned(ref MemoryMarshal.AsBytes(chunk.AsSpan(Used, RecordLength))[0], record);
+        Used += RecordLength;
+        BlockCount++;
     }
 
     /// <summary>The chunk to write into, from <see cref="Used"/>.</summary>
@@ -148,6 +149,15 @@ internal struct Av1SegmentReader
         }
 
         return _segment.Chunks[_chunk];
+    }
+
+    public Av1BlockRecord ReadRecord()
+    {
+        int[] chunk = ReserveSpace();
+        Av1BlockRecord record = Unsafe.ReadUnaligned<Av1BlockRecord>(
+            ref MemoryMarshal.AsBytes(chunk.AsSpan(Position, Av1Segment.RecordLength))[0]);
+        Position += Av1Segment.RecordLength;
+        return record;
     }
 }
 

@@ -140,7 +140,7 @@ internal sealed partial class TileDecoder
         int stride = _frame.Stride;
         for (int i = 0; i < segment.BlockCount; i++)
         {
-            ref Av1BlockRecord record = ref segment.Blocks[i];
+            Av1BlockRecord record = _reader.ReadRecord();
             int r = record.MiRow;
             int c = record.MiCol;
             if (((r | c) & _sbMask) == 0)
@@ -195,7 +195,7 @@ internal sealed partial class TileDecoder
         _localValid = _motionMode == LocalWarp
             && WarpMotion.Estimate(_candList, _numSamples, _miRow, _miCol, _bw4, _bh4, _b.Mv0, _localWarpParams)
             && WarpMotion.SetupShear(_localWarpParams, out _, out _, out _, out _);
-        ref Av1BlockRecord record = ref _segment.Add();
+        Av1BlockRecord record = default;
         record.MiRow = (ushort)_miRow;
         record.MiCol = (ushort)_miCol;
         record.MiSize = (byte)_miSize;
@@ -218,6 +218,7 @@ internal sealed partial class TileDecoder
         record.CflAlphaV = (short)_cflAlphaV;
         record.LocalValid = _localValid;
         _localWarpParams.CopyTo((Span<int>)record.Warp);
+        _segment.Add(record, _chunks);
         if (_b.PaletteSizeY != 0)
         {
             WriteColorMap(_colorMapY);
