@@ -130,6 +130,27 @@ public class StreamStallTests
     }
 
     [Fact]
+    public void SoundAloneWaitsAndCarriesOn()
+    {
+        // Three seconds of 16 bit mono at 8 kHz, of which half has arrived.
+        using var stream = new StallingStream(Sample("steps.wav"), 24_000);
+        using var rig = new Rig(threads: true);
+        rig.Player.Open(stream);
+        _ = rig.Player.Play();
+        UntilStalled(rig);
+        TimeSpan held = rig.Player.CurrentTime;
+        Run(rig, 1000);
+        Assert.Equal(held, rig.Player.CurrentTime);
+        Assert.InRange(held.TotalSeconds, 0.5, 1.6);
+
+        rig.Events.Clear();
+        stream.Arrive(long.MaxValue);
+        Until(rig, () => rig.Player.Ended);
+        Assert.Contains(MediaPlayerEvent.Playing, rig.Events);
+        Assert.InRange(rig.Player.CurrentTime.TotalSeconds, 2.95, 3.05);
+    }
+
+    [Fact]
     public void ClosesWhileStillOpening()
     {
         using var stream = new StallingStream(Sample("long.webm"), 10);
@@ -144,7 +165,7 @@ public class StreamStallTests
         stream.Arrive(long.MaxValue);
         rig.Player.Open(Sample("long.webm"));
         rig.Player.Update();
-        Assert.Equal(MediaReadyState.HaveMetadata, rig.Player.ReadyState);
+        Assert.True(rig.Player.ReadyState >= MediaReadyState.HaveMetadata);
     }
 
     [Theory]

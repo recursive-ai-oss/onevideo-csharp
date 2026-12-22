@@ -39,6 +39,9 @@ internal sealed class StreamSource : IMediaSource
         }
     }
 
+    /// <summary>A read is under way, however long it has taken.</summary>
+    public bool Reading => Interlocked.Read(ref _readSince) != 0;
+
     public long Length
     {
         get

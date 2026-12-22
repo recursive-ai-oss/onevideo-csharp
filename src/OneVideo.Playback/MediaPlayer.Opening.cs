@@ -30,7 +30,7 @@ public sealed partial class MediaPlayer
 
             // Audio reads through its own demuxer.
             FileAudioFeed? audio = audioTrack is null ? null
-                : new FileAudioFeed(() => MediaFile.Open(source, options: options), audioTrack.Index);
+                : new FileAudioFeed(() => MediaFile.Open(source, options: options), audioTrack.Index, source);
             return new Loaded(video, audio, duration);
         }
         catch

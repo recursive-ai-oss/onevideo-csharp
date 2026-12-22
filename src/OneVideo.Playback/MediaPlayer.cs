@@ -676,8 +676,9 @@ public sealed partial class MediaPlayer : IDisposable
             _position += elapsed * _rate;
         }
 
-        // While the stream owes us data, time does not run past what has been decoded.
-        if (_stream is { Blocked: true } && _video is { Ended: false, DecodedEnd: { } decoded } && _position > decoded)
+        // While the stream owes us data, time does not run past what has been decoded. Any read under way counts, so that
+        // the position has not run on by the time one is known to be blocked.
+        if (_stream is { Reading: true } && _video is { Ended: false, DecodedEnd: { } decoded } && _position > decoded)
         {
             _position = decoded > before ? decoded : before;
         }
