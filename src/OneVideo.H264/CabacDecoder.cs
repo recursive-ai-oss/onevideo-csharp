@@ -1,24 +1,63 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace RecursiveAI.OneVideo.H264;
 
+/// <summary>
+/// The registers of the arithmetic decoding engine. <c>Value</c> holds codIOffset followed by <c>Bits</c> bits already fetched
+/// but not yet shifted in, so that a renormalisation is a subtraction from <c>Bits</c>. A struct of its own, so that a loop
+/// over many bins can keep a copy in registers.
+/// </summary>
+internal struct CabacEngine
+{
+    public ulong Value;
+    public uint Range;
+    public int Bits;
+}
+
 /// <summary>The arithmetic decoding engine (clause 9.3.3.2) and its context variables.</summary>
-/// <remarks>
-/// <c>_value</c> holds codIOffset followed by <c>_bits</c> bits already fetched but not yet shifted in, so that a
-/// renormalisation is a subtraction from <c>_bits</c>.
-/// </remarks>
 internal sealed class CabacDecoder
 {
     private const int Contexts = 460;
+
+    // rangeTabLPS by qCodIRangeIdx then packed state (pStateIdx and valMPS).
+    private static readonly byte[] Lps = CreateLps();
+
+    // The next packed state: at 128 + state after a most probable symbol, at 127 - state after a least probable one.
+    private static readonly byte[] Next = CreateNext();
 
     private readonly byte[] _states = new byte[Contexts];
     private byte[] _data = [];
     private int _end;
     private int _next;
-    private ulong _value;
-    private int _bits;
-    private uint _range;
+
+    /// <summary>The engine. A caller that copies it out must store the copy back before anything else decodes.</summary>
+    public CabacEngine Engine;
+
+    private static byte[] CreateLps()
+    {
+        byte[] table = new byte[4 * 128];
+        for (int i = 0; i < table.Length; i++)
+        {
+            table[i] = Tables.RangeLps[(((i & 127) >> 1) * 4) + (i >> 7)];
+        }
+
+        return table;
+    }
+
+    private static byte[] CreateNext()
+    {
+        byte[] table = new byte[256];
+        for (int state = 0; state < 128; state++)
+        {
+            (int index, int mps) = (state >> 1, state & 1);
+            table[128 + state] = (byte)((Tables.TransitionMps[index] << 1) | mps);
+            table[127 - state] = (byte)((Tables.TransitionLps[index] << 1) | (index == 0 ? mps ^ 1 : mps));
+        }
+
+        return table;
+    }
 
     /// <summary>Initialisation of the context variables (clause 9.3.1.1).</summary>
     public void InitContexts(SliceType type, int cabacInitIdc, int qp)
@@ -37,17 +76,14 @@ internal sealed class CabacDecoder
         _data = data;
         _end = length;
         _next = offset;
-        _value = 0;
-        _bits = -9;
-        _range = 510;
-        Refill();
+        Engine = new CabacEngine { Range = 510, Bits = -9 };
+        Refill(ref Engine.Value, ref Engine.Bits);
     }
 
     /// <summary>The offset of the first byte after the arithmetic code word, once a terminate bin has ended it.</summary>
-    public int BytePosition => _next - (_bits >> 3);
+    public int BytePosition => _next - (Engine.Bits >> 3);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Refill()
+    private uint NextWord()
     {
         // Reading beyond the data supplies zeros; a slice that keeps doing so has lost its end.
         uint word = 0;
@@ -69,80 +105,90 @@ internal sealed class CabacDecoder
         }
 
         _next += 4;
-        _value = (_value << 32) | word;
-        _bits += 32;
+        return word;
     }
 
-    /// <summary>DecodeDecision (clause 9.3.3.2.1).</summary>
+    // Takes the two fields it changes rather than the engine, so that a local copy of the engine stays in registers.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Decision(int context)
+    private void Refill(ref ulong value, ref int bits)
     {
-        int state = _states[context];
-        int index = state >> 1;
-        int bin = state & 1;
-        uint lps = Tables.RangeLps[(index * 4) + (int)((_range >> 6) & 3)];
-        uint range = _range - lps;
-        ulong scaled = (ulong)range << _bits;
-        if (_value >= scaled)
-        {
-            _value -= scaled;
-            range = lps;
-            _states[context] = (byte)((Tables.TransitionLps[index] << 1) | (index == 0 ? bin ^ 1 : bin));
-            bin ^= 1;
-        }
-        else
-        {
-            _states[context] = (byte)((Tables.TransitionMps[index] << 1) | bin);
-        }
+        value = (value << 32) | NextWord();
+        bits += 32;
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Renormalize(ref ulong value, ref uint range, ref int bits)
+    {
         // RenormD (clause 9.3.3.2.2).
         int shift = BitOperations.LeadingZeroCount(range) - 23;
-        _range = range << shift;
-        _bits -= shift;
-        if (_bits < 0)
+        range <<= shift;
+        bits -= shift;
+        if (bits < 0)
         {
-            Refill();
+            Refill(ref value, ref bits);
         }
-
-        return bin;
     }
 
-    /// <summary>DecodeBypass (clause 9.3.3.2.3).</summary>
+    /// <summary>
+    /// DecodeDecision (clause 9.3.3.2.1) on registers the caller holds, so that a loop over many bins can keep them in locals:
+    /// the three parts of a <see cref="CabacEngine"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Bypass()
+    public int Decision(ref ulong value, ref uint range, ref int bits, int context)
     {
-        if (--_bits < 0)
+        ref byte entry = ref _states[context];
+        int state = entry;
+        uint r = range;
+
+        // Both tables are indexed by a packed state below 128, which is all that either ever holds.
+        uint lps = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Lps), (nint)(((r & 0xc0) << 1) + (uint)state));
+        r -= lps;
+        ulong scaled = (ulong)r << bits;
+
+        // All ones for the least probable symbol, without a branch on a bin that is hard to predict.
+        int mask = (int)((long)(scaled - value - 1) >> 63);
+        value -= scaled & (ulong)(long)mask;
+        r ^= (r ^ lps) & (uint)mask;
+        state ^= mask;
+        entry = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Next), 128 + state);
+        range = r;
+        Renormalize(ref value, ref range, ref bits);
+        return state & 1;
+    }
+
+    public int Decision(int context) => Decision(ref Engine.Value, ref Engine.Range, ref Engine.Bits, context);
+
+    /// <summary>DecodeBypass (clause 9.3.3.2.3), on registers the caller holds.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Bypass(ref ulong value, uint range, ref int bits)
+    {
+        if (--bits < 0)
         {
-            Refill();
+            Refill(ref value, ref bits);
         }
 
-        ulong scaled = (ulong)_range << _bits;
-        if (_value >= scaled)
+        ulong scaled = (ulong)range << bits;
+        if (value >= scaled)
         {
-            _value -= scaled;
+            value -= scaled;
             return 1;
         }
 
         return 0;
     }
 
+    public int Bypass() => Bypass(ref Engine.Value, Engine.Range, ref Engine.Bits);
+
     /// <summary>DecodeTerminate (clause 9.3.3.2.4).</summary>
     public int Terminate()
     {
-        _range -= 2;
-        if (_value >= (ulong)_range << _bits)
+        Engine.Range -= 2;
+        if (Engine.Value >= (ulong)Engine.Range << Engine.Bits)
         {
             return 1;
         }
 
-        int shift = BitOperations.LeadingZeroCount(_range) - 23;
-        _range <<= shift;
-        _bits -= shift;
-        if (_bits < 0)
-        {
-            Refill();
-        }
-
+        Renormalize(ref Engine.Value, ref Engine.Range, ref Engine.Bits);
         return 0;
     }
 

@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics;
+
 namespace RecursiveAI.OneVideo.H264;
 
 /// <summary>
@@ -14,6 +16,18 @@ internal static unsafe class Transforms
     /// <param name="qp">qP.</param>
     /// <param name="hasDc">True when c[0] is an already scaled DC value from a DC transform.</param>
     public static void Add4x4(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, bool hasDc)
+    {
+        if (Vector128.IsHardwareAccelerated)
+        {
+            TransformKernels.Add4x4(d, stride, c, scale, qp, hasDc);
+        }
+        else
+        {
+            Add4x4Scalar(d, stride, c, scale, qp, hasDc);
+        }
+    }
+
+    public static void Add4x4Scalar(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, bool hasDc)
     {
         Span<int> t = stackalloc int[16];
         int shift = qp / 6;
@@ -57,6 +71,18 @@ internal static unsafe class Transforms
 
     /// <summary>Scaling (clause 8.5.13.1) and the 8x8 transform (8.5.13.2), added to the prediction.</summary>
     public static void Add8x8(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp)
+    {
+        if (Vector128.IsHardwareAccelerated)
+        {
+            TransformKernels.Add8x8(d, stride, c, scale, qp);
+        }
+        else
+        {
+            Add8x8Scalar(d, stride, c, scale, qp);
+        }
+    }
+
+    public static void Add8x8Scalar(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp)
     {
         Span<int> t = stackalloc int[64];
         int shift = qp / 6;

@@ -496,7 +496,7 @@ internal sealed class H264Decoder : IVideoDecoder
 
         _current = null;
         Conceal(current);
-        Deblocker.FilterPicture(_state, current, _slices.ChromaQpOffsetCb, _slices.ChromaQpOffsetCr);
+        Deblocker.FilterRows(_state, current, _state.HeightInMbs, _slices.ChromaQpOffsetCb, _slices.ChromaQpOffsetCr);
         if (_pictureHeader.NalRefIdc != 0)
         {
             current.PadBorders();

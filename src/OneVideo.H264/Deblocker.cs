@@ -1,11 +1,19 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+
 namespace RecursiveAI.OneVideo.H264;
 
 /// <summary>The deblocking filter of clause 8.7, applied macroblock by macroblock in decoding order.</summary>
 internal static unsafe class Deblocker
 {
-    public static void FilterPicture(PictureState state, DecodedPicture picture, int chromaQpOffsetCb, int chromaQpOffsetCr)
+    /// <summary>
+    /// Filters the macroblock rows not yet filtered, up to but not including <paramref name="end"/>. A row may only be filtered
+    /// once the row below it has been predicted, which reads its unfiltered samples.
+    /// </summary>
+    public static void FilterRows(PictureState state, DecodedPicture picture, int end, int chromaQpOffsetCb, int chromaQpOffsetCr)
     {
-        for (int y = 0; y < state.HeightInMbs; y++)
+        for (int y = state.DeblockedRows; y < end; y++, state.DeblockedRows++)
         {
             for (int x = 0; x < state.WidthInMbs; x++)
             {
@@ -25,6 +33,9 @@ internal static unsafe class Deblocker
         }
 
         int luma = NonZeroMask(state, address);
+
+        // With no coefficients and one motion throughout, an inter macroblock has bS 0 on every internal edge.
+        bool smooth = luma == 0 && (q.Flags & MbFlags.Intra) == 0 && MovesAsOne(picture, address);
         Span<byte> strength = stackalloc byte[4];
         byte* y = picture.Y + (mby * 16 * picture.StrideY) + (mbx * 16);
         int chromaOffset = (mby * 8 * picture.StrideC) + (mbx * 8);
@@ -38,7 +49,7 @@ internal static unsafe class Deblocker
                 && !(slice.DisableDeblocking == 2 && state.Info[neighbor].Slice != q.Slice);
             for (int edge = 0; edge < 4; edge++)
             {
-                if (edge == 0 ? !filterFirst : (edge & 1) != 0 && (q.Flags & MbFlags.Transform8x8) != 0)
+                if (edge == 0 ? !filterFirst : smooth || ((edge & 1) != 0 && (q.Flags & MbFlags.Transform8x8) != 0))
                 {
                     continue;
                 }
@@ -72,17 +83,15 @@ internal static unsafe class Deblocker
                 int qpP = (p.Flags & MbFlags.Pcm) != 0 ? 0 : p.Qp;
                 int qpQ = (q.Flags & MbFlags.Pcm) != 0 ? 0 : q.Qp;
                 int across = vertical ? 1 : picture.StrideY;
-                int along = vertical ? picture.StrideY : 1;
-                FilterEdge(y + (edge * 4 * across), across, along, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false);
+                FilterEdge(y + (edge * 4 * across), across, picture.StrideY, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false);
 
                 if ((edge & 1) == 0)
                 {
                     across = vertical ? 1 : picture.StrideC;
-                    along = vertical ? picture.StrideC : 1;
                     int cb = (Tables.ChromaQp(qpP, offsetCb) + Tables.ChromaQp(qpQ, offsetCb) + 1) >> 1;
                     int cr = (Tables.ChromaQp(qpP, offsetCr) + Tables.ChromaQp(qpQ, offsetCr) + 1) >> 1;
-                    FilterEdge(picture.U + chromaOffset + (edge * 2 * across), across, along, strength, cb, slice, chroma: true);
-                    FilterEdge(picture.V + chromaOffset + (edge * 2 * across), across, along, strength, cr, slice, chroma: true);
+                    FilterEdge(picture.U + chromaOffset + (edge * 2 * across), across, picture.StrideC, strength, cb, slice, chroma: true);
+                    FilterEdge(picture.V + chromaOffset + (edge * 2 * across), across, picture.StrideC, strength, cr, slice, chroma: true);
                 }
             }
         }
@@ -91,26 +100,43 @@ internal static unsafe class Deblocker
     /// <summary>One bit per 4x4 luma block: whether it, or the 8x8 transform block holding it, has coefficients.</summary>
     private static int NonZeroMask(PictureState state, int address)
     {
-        ReadOnlySpan<byte> counts = state.NonZero.AsSpan(address * PictureState.BlocksPerMb, 16);
-        int mask = 0;
-        for (int i = 0; i < 16; i++)
-        {
-            mask |= counts[i] != 0 ? 1 << i : 0;
-        }
+        Vector128<byte> counts = Vector128.LoadUnsafe(ref state.NonZero[address * PictureState.BlocksPerMb]);
+        int mask = (int)(~Vector128.Equals(counts, Vector128<byte>.Zero).ExtractMostSignificantBits() & 0xffff);
 
         if ((state.Info[address].Flags & MbFlags.Transform8x8) != 0)
         {
-            ReadOnlySpan<int> quadrants = [0x0033, 0x00cc, 0x3300, 0xcc00];
-            foreach (int quadrant in quadrants)
-            {
-                if ((mask & quadrant) != 0)
-                {
-                    mask |= quadrant;
-                }
-            }
+            // Each 8x8 transform block spreads to the four 4x4 blocks it covers.
+            mask |= (mask >> 1) & 0x5555;
+            mask |= (mask >> 4) & 0x0f0f;
+            mask &= 0x0505;
+            mask |= (mask << 1) | (mask << 4) | (mask << 5);
         }
 
         return mask;
+    }
+
+    /// <summary>Whether all sixteen blocks of a macroblock share their reference pictures and vectors.</summary>
+    private static bool MovesAsOne(DecodedPicture picture, int address)
+    {
+        for (int list = 0; list < 2; list++)
+        {
+            ReadOnlySpan<int> ids = picture.RefId[list].AsSpan(address * 4, 4);
+            if (ids[1] != ids[0] || ids[2] != ids[0] || ids[3] != ids[0])
+            {
+                return false;
+            }
+
+            ref uint vectors = ref Unsafe.As<Mv, uint>(ref MemoryMarshal.GetReference(picture.Motion[list].AsSpan(address * 16, 16)));
+            Vector128<uint> first = Vector128.Create(vectors);
+            Vector128<uint> differences = (Vector128.LoadUnsafe(ref vectors) ^ first) | (Vector128.LoadUnsafe(ref vectors, 4) ^ first)
+                | (Vector128.LoadUnsafe(ref vectors, 8) ^ first) | (Vector128.LoadUnsafe(ref vectors, 12) ^ first);
+            if (differences != Vector128<uint>.Zero)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The motion conditions for bS equal to 1.</summary>
@@ -129,24 +155,24 @@ internal static unsafe class Deblocker
             return true;
         }
 
+        // Vectors are compared with the one that predicts from the same picture; when both lists name the same picture,
+        // the edge is filtered only if neither pairing matches. A list that is not used has a zero vector.
         int p = (mbP * 16) + blockP;
         int q = (mbQ * 16) + blockQ;
-        Mv a0 = p0 >= 0 ? picture.Motion[0][p] : default;
-        Mv a1 = p1 >= 0 ? picture.Motion[1][p] : default;
-        Mv b0 = q0 >= 0 ? picture.Motion[0][q] : default;
-        Mv b1 = q1 >= 0 ? picture.Motion[1][q] : default;
-
-        // Vectors are compared with the one that predicts from the same picture; when both lists name the same picture,
-        // the edge is filtered only if neither pairing matches.
-        bool straightDiffers = !straight || Far(a0, b0) || Far(a1, b1);
-        bool crossedDiffers = !crossed || Far(a0, b1) || Far(a1, b0);
-        return straightDiffers && crossedDiffers;
+        Mv a0 = picture.Motion[0][p];
+        Mv a1 = picture.Motion[1][p];
+        Mv b0 = picture.Motion[0][q];
+        Mv b1 = picture.Motion[1][q];
+        return (!straight || Far(a0, b0) || Far(a1, b1)) && (!crossed || Far(a0, b1) || Far(a1, b0));
     }
 
-    private static bool Far(Mv a, Mv b) => Math.Abs(a.X - b.X) >= 4 || Math.Abs(a.Y - b.Y) >= 4;
+    /// <summary>Whether two vectors differ by a whole sample or more in either component.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Far(Mv a, Mv b) => ((uint)(a.X - b.X + 3) > 6) | ((uint)(a.Y - b.Y + 3) > 6);
 
     /// <summary>Clause 8.7.2 along one 16 (luma) or 8 (chroma) sample edge. <c>q</c> is the first sample after the edge.</summary>
-    private static void FilterEdge(byte* q, int across, int along, ReadOnlySpan<byte> strength, int qp, SliceParameters slice, bool chroma)
+    [SkipLocalsInit]
+    internal static void FilterEdge(byte* q, int across, int stride, ReadOnlySpan<byte> strength, int qp, SliceParameters slice, bool chroma)
     {
         int indexA = Math.Clamp(qp + slice.AlphaOffset, 0, 51);
         int alpha = Tables.Alpha[indexA];
@@ -156,6 +182,34 @@ internal static unsafe class Deblocker
             return;
         }
 
+        if (!Vector128.IsHardwareAccelerated)
+        {
+            FilterEdgeScalar(q, across, across == 1 ? stride : 1, strength, alpha, beta, indexA, chroma);
+            return;
+        }
+
+        // t'C0 of every sample along the edge, -1 where it is left alone.
+        short* tc0 = stackalloc short[16];
+        bool intra = strength[0] == 4;
+        if (!intra)
+        {
+            int run = chroma ? 2 : 4;
+            for (int i = 0; i < 4; i++)
+            {
+                short value = (short)(strength[i] == 0 ? -1 : Tables.Tc0[((strength[i] - 1) * 52) + indexA]);
+                for (int j = 0; j < run; j++)
+                {
+                    tc0[(i * run) + j] = value;
+                }
+            }
+        }
+
+        DeblockKernels.Filter(q, across, stride, tc0, intra, alpha, beta, chroma);
+    }
+
+    /// <summary>The reference for <see cref="DeblockKernels"/>: one sample along the edge at a time.</summary>
+    public static void FilterEdgeScalar(byte* q, int across, int along, ReadOnlySpan<byte> strength, int alpha, int beta, int indexA, bool chroma)
+    {
         int length = chroma ? 8 : 16;
         for (int i = 0; i < length; i++, q += along)
         {

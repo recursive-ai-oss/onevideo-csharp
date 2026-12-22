@@ -1,6 +1,13 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+
 namespace RecursiveAI.OneVideo.H264;
 
-/// <summary>Fractional sample interpolation (clause 8.4.2.2) and weighted sample prediction (clause 8.4.2.3).</summary>
+/// <summary>
+/// Fractional sample interpolation (clause 8.4.2.2) and weighted sample prediction (clause 8.4.2.3). The <c>Scalar</c> methods
+/// follow the specification and are the reference for the vector kernels in <see cref="InterKernels"/>, which the others
+/// choose by block width. Widths are 2 (chroma only), 4, 8 or 16.
+/// </summary>
 internal static unsafe class InterPrediction
 {
     private static int Tap(int a, int b, int c, int d, int e, int f) => a - (5 * b) + (20 * c) + (20 * d) - (5 * e) + f;
@@ -15,7 +22,36 @@ internal static unsafe class InterPrediction
     {
         if (fx == 0 && fy == 0)
         {
-            Copy(s, sourceStride, d, stride, width, height);
+            InterKernels.Copy(s, sourceStride, d, stride, width, height);
+        }
+        else if (!Vector128.IsHardwareAccelerated)
+        {
+            LumaScalar(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+        else if (width == 16 && Vector256.IsHardwareAccelerated)
+        {
+            InterKernels.Luma<Shorts16>(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+        else if (width >= 8)
+        {
+            InterKernels.Luma<Shorts128<Eight>>(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+        else
+        {
+            InterKernels.Luma<Shorts128<Four>>(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+    }
+
+    [SkipLocalsInit]
+    public static void LumaScalar(byte* s, int sourceStride, byte* d, int stride, int width, int height, int fx, int fy)
+    {
+        if (fx == 0 && fy == 0)
+        {
+            for (int y = 0; y < height; y++, s += sourceStride, d += stride)
+            {
+                new ReadOnlySpan<byte>(s, width).CopyTo(new Span<byte>(d, width));
+            }
+
             return;
         }
 
@@ -100,16 +136,32 @@ internal static unsafe class InterPrediction
     private static int Vertical(byte* s, int stride) =>
         Clip((Tap(s[-2 * stride], s[-stride], s[0], s[stride], s[2 * stride], s[3 * stride]) + 16) >> 5);
 
-    private static void Copy(byte* s, int sourceStride, byte* d, int stride, int width, int height)
+    /// <summary>A chroma block in eighth sample units; one sample after it in each direction must be readable.</summary>
+    public static void Chroma(byte* s, int sourceStride, byte* d, int stride, int width, int height, int fx, int fy)
     {
-        for (int y = 0; y < height; y++, s += sourceStride, d += stride)
+        if (fx == 0 && fy == 0)
         {
-            new ReadOnlySpan<byte>(s, width).CopyTo(new Span<byte>(d, width));
+            InterKernels.Copy(s, sourceStride, d, stride, width, height);
+        }
+        else if (!Vector128.IsHardwareAccelerated)
+        {
+            ChromaScalar(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+        else if (width == 8)
+        {
+            InterKernels.Chroma<Shorts128<Eight>>(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+        else if (width == 4)
+        {
+            InterKernels.Chroma<Shorts128<Four>>(s, sourceStride, d, stride, width, height, fx, fy);
+        }
+        else
+        {
+            InterKernels.Chroma<Shorts128<Two>>(s, sourceStride, d, stride, width, height, fx, fy);
         }
     }
 
-    /// <summary>A chroma block in eighth sample units; one sample after it in each direction must be readable.</summary>
-    public static void Chroma(byte* s, int sourceStride, byte* d, int stride, int width, int height, int fx, int fy)
+    public static void ChromaScalar(byte* s, int sourceStride, byte* d, int stride, int width, int height, int fx, int fy)
     {
         int a = (8 - fx) * (8 - fy);
         int b = fx * (8 - fy);
@@ -128,6 +180,18 @@ internal static unsafe class InterPrediction
     /// <summary>The default bi-prediction: the rounded mean of <c>d</c> and <c>other</c>.</summary>
     public static void Average(byte* d, int stride, byte* other, int otherStride, int width, int height)
     {
+        if (Vector128.IsHardwareAccelerated)
+        {
+            InterKernels.Average(d, stride, other, otherStride, width, height);
+        }
+        else
+        {
+            AverageScalar(d, stride, other, otherStride, width, height);
+        }
+    }
+
+    public static void AverageScalar(byte* d, int stride, byte* other, int otherStride, int width, int height)
+    {
         for (int y = 0; y < height; y++, d += stride, other += otherStride)
         {
             for (int x = 0; x < width; x++)
@@ -139,6 +203,31 @@ internal static unsafe class InterPrediction
 
     /// <summary>Explicit weighting of a single prediction.</summary>
     public static void Weight(byte* d, int stride, int width, int height, int logDenominator, int weight, int offset)
+    {
+        // A weight and a sample fit 16 bits together with the rounding, whatever the stream declares.
+        if (!Vector128.IsHardwareAccelerated || !InterKernels.FitsShort(logDenominator, weight, 0))
+        {
+            WeightScalar(d, stride, width, height, logDenominator, weight, offset);
+        }
+        else if (width == 16 && Vector256.IsHardwareAccelerated)
+        {
+            InterKernels.Weight<Shorts16>(d, stride, width, height, logDenominator, weight, offset);
+        }
+        else if (width >= 8)
+        {
+            InterKernels.Weight<Shorts128<Eight>>(d, stride, width, height, logDenominator, weight, offset);
+        }
+        else if (width == 4)
+        {
+            InterKernels.Weight<Shorts128<Four>>(d, stride, width, height, logDenominator, weight, offset);
+        }
+        else
+        {
+            InterKernels.Weight<Shorts128<Two>>(d, stride, width, height, logDenominator, weight, offset);
+        }
+    }
+
+    public static void WeightScalar(byte* d, int stride, int width, int height, int logDenominator, int weight, int offset)
     {
         int round = logDenominator >= 1 ? 1 << (logDenominator - 1) : 0;
         for (int y = 0; y < height; y++, d += stride)
@@ -152,6 +241,30 @@ internal static unsafe class InterPrediction
 
     /// <summary>Weighted bi-prediction into <c>d</c>; <c>offset</c> is already (o0 + o1 + 1) &gt;&gt; 1.</summary>
     public static void WeightBoth(byte* d, int stride, byte* other, int otherStride, int width, int height, int logDenominator, int weight0, int weight1, int offset)
+    {
+        if (!Vector128.IsHardwareAccelerated || !InterKernels.FitsShort(logDenominator, weight0, weight1))
+        {
+            WeightBothScalar(d, stride, other, otherStride, width, height, logDenominator, weight0, weight1, offset);
+        }
+        else if (width == 16 && Vector256.IsHardwareAccelerated)
+        {
+            InterKernels.WeightBoth<Shorts16>(d, stride, other, otherStride, width, height, logDenominator, weight0, weight1, offset);
+        }
+        else if (width >= 8)
+        {
+            InterKernels.WeightBoth<Shorts128<Eight>>(d, stride, other, otherStride, width, height, logDenominator, weight0, weight1, offset);
+        }
+        else if (width == 4)
+        {
+            InterKernels.WeightBoth<Shorts128<Four>>(d, stride, other, otherStride, width, height, logDenominator, weight0, weight1, offset);
+        }
+        else
+        {
+            InterKernels.WeightBoth<Shorts128<Two>>(d, stride, other, otherStride, width, height, logDenominator, weight0, weight1, offset);
+        }
+    }
+
+    public static void WeightBothScalar(byte* d, int stride, byte* other, int otherStride, int width, int height, int logDenominator, int weight0, int weight1, int offset)
     {
         for (int y = 0; y < height; y++, d += stride, other += otherStride)
         {
