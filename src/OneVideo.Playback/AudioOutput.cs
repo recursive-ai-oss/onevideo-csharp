@@ -14,6 +14,9 @@ internal sealed class AudioOutput : IDisposable
     private volatile bool _playing;
     private long _lastPlayed = -1;
     private long _lastStamp;
+    private long _abandoned; // device frames that went down with a lost stream
+    private long _inFlight; // as last seen on a working device
+    private long _losses;
 
     public AudioOutput(AudioPipeline pipeline, IAudioDeviceBackend? backend, TimeProvider clock)
     {
@@ -25,9 +28,6 @@ internal sealed class AudioOutput : IDisposable
     public AudioOutputDevice Device { get; }
 
     public bool Started { get; private set; }
-
-    /// <summary>There was a device to play on and it is gone, or there never was one.</summary>
-    public bool Lost => Started && Device.State == DeviceState.NoDevice;
 
     public bool Playing
     {
@@ -48,13 +48,44 @@ internal sealed class AudioOutput : IDisposable
         }
     }
 
+    /// <summary>
+    /// Looks at the device, and returns true when there was one to play on and it is gone, or there never was one. To be
+    /// called all the while, lost or not, so that nothing which happens to the device goes unseen.
+    /// </summary>
+    public bool CheckLost()
+    {
+        DeviceCounters counters = Device.Counters;
+
+        // What was written to a stream that was then lost is never played, yet stays counted as written. Left in, it
+        // would pass for sound still queued, and the clock would fall that much further behind with every loss.
+        long unplayed = counters.FramesWritten - counters.FramesPlayed;
+        if (counters.BufferFrames == 0)
+        {
+            _abandoned = unplayed; // no stream is open: none of it ever will be
+            _inFlight = 0;
+        }
+        else if (counters.DeviceLosses != _losses)
+        {
+            // Lost and reopened between two looks: about as much went as was in flight before.
+            _abandoned += _inFlight;
+            _inFlight = 0;
+        }
+        else
+        {
+            _inFlight = Math.Max(0, unplayed - _abandoned);
+        }
+
+        _losses = counters.DeviceLosses;
+        return Started && Device.State == DeviceState.NoDevice;
+    }
+
     /// <summary>The media time now being heard, or null while it is not moving.</summary>
     public TimeSpan? Position()
     {
         DeviceCounters counters = Device.Counters;
         long rendered = Volatile.Read(ref _rendered);
         int deviceRate = Device.DeviceFormat.SampleRate;
-        long queued = Math.Max(0, counters.FramesWritten - counters.FramesPlayed) * AudioPipeline.OutputRate / deviceRate;
+        long queued = Math.Max(0, counters.FramesWritten - counters.FramesPlayed - _abandoned) * AudioPipeline.OutputRate / deviceRate;
         long heard = rendered - queued;
 
         // The device reports once a period; move on with the clock in between.

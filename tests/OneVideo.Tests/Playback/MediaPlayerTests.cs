@@ -359,6 +359,42 @@ public class MediaPlayerTests
         Assert.InRange(rig.Player.CurrentTime.TotalSeconds - (rig.Frame() / 30.0), 0, 0.04);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LostDevicesDoNotSetTheClockBack(bool gap)
+    {
+        const int Lag = 960;
+        using var rig = new Rig(lagFrames: Lag);
+        float last = 0;
+        rig.Backend.Sink = block => last = block[^1];
+        rig.Open(new FakeVideoFeed(900), new FakeAudioFeed(48_000, 30), seconds: 30);
+        rig.Player.Play();
+        rig.Run(1000);
+        for (int loss = 1; loss <= 3; loss++)
+        {
+            rig.Backend.FailOpens(gap ? int.MaxValue : 0);
+            rig.Backend.SimulateLoss();
+            if (gap)
+            {
+                rig.Run(100);
+                rig.Backend.FailOpens(0);
+            }
+
+            var waiting = System.Diagnostics.Stopwatch.StartNew();
+            while (rig.Player.AudioOutput!.Counters.Reopens < loss && waiting.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Thread.Sleep(10);
+            }
+
+            rig.Run(1000);
+
+            // The feed's samples say what time they are from; the device plays them Lag frames after taking them.
+            double heard = (last * 100.0) - (Lag / 48_000.0);
+            Assert.InRange(rig.Player.CurrentTime.TotalSeconds - heard, -0.008, 0.008);
+        }
+    }
+
     [Fact]
     public void VolumeAndMuteScaleTheSound()
     {

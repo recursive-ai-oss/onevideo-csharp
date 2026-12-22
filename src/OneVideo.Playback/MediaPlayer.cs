@@ -675,7 +675,7 @@ public sealed partial class MediaPlayer : IDisposable
         long now = _options.Clock.GetTimestamp();
         TimeSpan elapsed = _options.Clock.GetElapsedTime(_stamp, now);
         _stamp = now;
-        bool lost = _output?.Lost ?? false;
+        bool lost = _output?.CheckLost() ?? false;
         if (_deviceLost && !lost)
         {
             // The device is back: start its sound again from where the picture got to.
