@@ -188,6 +188,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
     private long _openedAt;
     private long _discard;
     private long _silence;
+    private CursorDemuxer? _packets;
     private int _blockedAt = -1;
 
     public SourceAudioFeed(MediaSource source, TrackBuffer track)
@@ -216,7 +217,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
         if (_decoder is null)
         {
             FeedStatus status = Open();
-            if (status != FeedStatus.Data || _silence > 0)
+            if (status != FeedStatus.Data || _silence > 0 || _decoder is null)
             {
                 return status;
             }
@@ -239,6 +240,12 @@ internal sealed class SourceAudioFeed : IAudioFeed
             }
 
             frames = _decoder!.Read(destination[..(room * Channels)]);
+
+            // A last packet may hold more than its stated duration (the end of an MP4 track); the rest is not played.
+            if (_packets is { Over: true } over)
+            {
+                frames = (int)Math.Clamp(Frames(over.End) - _position, 0, frames);
+            }
         }
         catch (Exception e) when (e is AudioFormatException and not UnsupportedAudioFormatException or InvalidDataException)
         {
@@ -347,6 +354,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
         {
             IAudioDecoder decoder = (_source.Options.AudioDecoder ?? OpenDecoder)(packets, packets.Track);
             _decoder = new StereoDecoder(decoder);
+            _packets = packets;
         }
         catch (Exception e) when (e is AudioFormatException and not UnsupportedAudioFormatException or InvalidDataException)
         {
@@ -385,6 +393,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
             _buffer = buffer;
             _next = first;
             MediaTrack track = first.Config.Track;
+            Format = first.Config.Container;
 
             // Placement and trimming are done by presentation time, so the container's own are taken away.
             Track = track with { Edit = default, DurationIsPartial = true };
@@ -393,7 +402,13 @@ internal sealed class SourceAudioFeed : IAudioFeed
 
         public MediaTrack Track { get; }
 
-        public MediaFormatId Format => MediaFormatId.IsoBmff;
+        /// <summary>Where the last packet given ends.</summary>
+        public long End { get; private set; }
+
+        /// <summary>No packet followed the last one.</summary>
+        public bool Over { get; private set; }
+
+        public MediaFormatId Format { get; }
 
         public IReadOnlyList<MediaTrack> Tracks { get; }
 
@@ -419,6 +434,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
                     int index = _previous is null ? -1 : _buffer.IndexOf(_previous);
                     if (index < 0 || index + 1 >= _buffer.Count || !Follows(_previous!, _buffer[index + 1]))
                     {
+                        Over = true;
                         return false;
                     }
 
@@ -431,6 +447,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
                 }
 
                 _previous = frame;
+                End = frame.End;
                 if (frame.Length > _data.Length)
                 {
                     _data = new byte[Math.Max(frame.Length, _data.Length * 2)];

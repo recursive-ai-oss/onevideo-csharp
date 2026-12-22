@@ -455,6 +455,11 @@ public sealed partial class MediaPlayer : IDisposable
                 _audio.PadUntil = _video is null ? TimeSpan.Zero : TimeSpan.FromTicks(-1);
                 _audio.Seek(TimeSpan.Zero, _rate == 0 ? 1 : _rate);
                 _output = new AudioOutput(_audio, _options.AudioBackend, _options.Clock);
+                if (!Paused)
+                {
+                    // Play() came before there was sound to start: a media source loads later.
+                    _output.Start();
+                }
             }
         }
         finally

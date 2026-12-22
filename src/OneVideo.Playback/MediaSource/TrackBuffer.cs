@@ -1,26 +1,37 @@
 using System.Buffers;
 using RecursiveAI.OneMedia;
+using RecursiveAI.OneMedia.Codecs.Aac;
 
 namespace RecursiveAI.OneVideo.Playback;
 
 /// <summary>The setup of the frames that follow one initialization segment; frames that share it need no new decoder.</summary>
 internal sealed class TrackConfig
 {
-    public TrackConfig(MediaTrack track)
+    public TrackConfig(MediaTrack track, MediaFormatId container)
     {
+        Container = container;
         Track = track;
         Video = track.Kind == TrackKind.Video ? MediaTracks.VideoConfiguration(track) : null;
     }
 
     public MediaTrack Track { get; }
 
+    /// <summary>The byte stream it came from, which says how the setup bytes are written.</summary>
+    public MediaFormatId Container { get; }
+
     public VideoCodecConfiguration? Video { get; }
 
     public bool Matches(MediaTrack other) =>
         other.Codec == Track.Codec
-        && other.Configuration.Data.Span.SequenceEqual(Track.Configuration.Data.Span)
+        && DecoderSetup(other).Span.SequenceEqual(DecoderSetup(Track).Span)
         && Nullable.Equals(other.Video, Track.Video)
         && Nullable.Equals(other.Audio, Track.Audio);
+
+    // An MP4 AAC track's configuration (esds) also carries bit rates, which differ between qualities that decode as one stream.
+    private static ReadOnlyMemory<byte> DecoderSetup(MediaTrack track) =>
+        track.Codec == CodecId.Aac && EsDescriptor.TryParse(track.Configuration.Data, out EsDescriptor? es) && es is { DecoderSpecificInfo.IsEmpty: false }
+            ? es.DecoderSpecificInfo
+            : track.Configuration.Data;
 }
 
 /// <summary>A coded frame. Times are in ticks of <see cref="TimeSpan"/> on the presentation timeline.</summary>

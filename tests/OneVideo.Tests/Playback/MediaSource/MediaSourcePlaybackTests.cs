@@ -56,6 +56,18 @@ public sealed class MediaSourcePlaybackTests
     }
 
     [Fact]
+    public void PlayBeforeTheMetadataStartsTheSound()
+    {
+        using var rig = new SourceRig(recordSeconds: 5);
+        rig.Player.Play();
+        rig.AddBoth(TestStream.Video(0, 60), TestStream.Audio(0, 100));
+        rig.Source.EndOfStream();
+        rig.Run(2500);
+        Assert.True(rig.Player.Ended);
+        Assert.InRange(rig.Recording().Count(s => s != 0), 90_000, 96_100);
+    }
+
+    [Fact]
     public void WaitsAtTheEndOfTheDataAndAtAGapAndCarriesOnWhenItArrives()
     {
         using var rig = new SourceRig(recordSeconds: 20);

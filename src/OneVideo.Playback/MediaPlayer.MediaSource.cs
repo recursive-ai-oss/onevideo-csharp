@@ -224,7 +224,7 @@ public sealed partial class MediaPlayer
         waiting = !ended && range.End.Ticks - _position.Ticks < EnoughAhead && (Duration is not { } duration || range.End < duration - Slack);
     }
 
-    // Time does not run past the data there is.
+    // Time does not run past the data there is while more may come; an ended stream stops where its decoding does.
     private TimeSpan WithinBuffered(TimeSpan from, TimeSpan to) =>
-        _mse is not null && RangeAt(_ranges, from) is { } range && to > range.End && range.End >= from ? range.End : to;
+        _mse is { ReadyState: not MediaSourceReadyState.Ended } && RangeAt(_ranges, from) is { } range && to > range.End && range.End >= from ? range.End : to;
 }

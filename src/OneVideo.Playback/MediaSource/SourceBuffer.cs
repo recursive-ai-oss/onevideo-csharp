@@ -141,6 +141,8 @@ public sealed partial class SourceBuffer
 
     internal bool Initialized => _firstInitReceived;
 
+    private MediaFormatId Container => _webm ? MediaFormatId.Matroska : MediaFormatId.IsoBmff;
+
     private long Bytes
     {
         get
@@ -336,16 +338,7 @@ public sealed partial class SourceBuffer
 
     private ISegmentStream CreateParser(bool webm) => _source.Options.Parser is { } create
         ? create(webm, _source.Options.Limits)
-        : DefaultParser(webm, _source.Options.Limits);
-
-    static partial void CreateOneMediaParser(bool webm, MediaLimits limits, ref ISegmentStream? parser);
-
-    private static ISegmentStream DefaultParser(bool webm, MediaLimits limits)
-    {
-        ISegmentStream? parser = null;
-        CreateOneMediaParser(webm, limits, ref parser);
-        return parser ?? throw MediaSourceException.NotSupported("This build has no segment parser.");
-    }
+        : new OneMediaSegmentStream(webm, _source.Options.Limits);
 
     // §5.5.1 segment parser loop and §5.5.5 buffer append.
     private void RunAppend()
@@ -503,7 +496,7 @@ public sealed partial class SourceBuffer
             {
                 foreach (MediaTrack track in tracks)
                 {
-                    Tracks.Add(new TrackBuffer { Kind = track.Kind, TrackIndex = track.Index, TrackId = track.Id, Config = new TrackConfig(track) });
+                    Tracks.Add(new TrackBuffer { Kind = track.Kind, TrackIndex = track.Index, TrackId = track.Id, Config = new TrackConfig(track, Container) });
                 }
             }
             else
@@ -529,9 +522,9 @@ public sealed partial class SourceBuffer
                     TrackBuffer buffer = Tracks[i];
                     buffer.TrackIndex = matched[i].Index;
                     buffer.TrackId = matched[i].Id;
-                    if (!buffer.Config.Matches(matched[i]))
+                    if (buffer.Config.Container != Container || !buffer.Config.Matches(matched[i]))
                     {
-                        buffer.Config = new TrackConfig(matched[i]);
+                        buffer.Config = new TrackConfig(matched[i], Container);
                     }
                 }
             }
