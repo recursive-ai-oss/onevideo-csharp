@@ -3,20 +3,25 @@ using static RecursiveAI.OneVideo.Vp9.Vp9Constants;
 namespace RecursiveAI.OneVideo.Vp9;
 
 /// <summary>
-/// Decodes tiles: the block syntax of VP9 specification 6.4 with the probability contexts of 9.3, reconstructing each block as
-/// it is read. One instance per concurrently decoded tile.
+/// Parses one tile column: the block syntax of VP9 specification 6.4 with the probability contexts of 9.3. What
+/// reconstruction needs goes into the job's mode information and segments. One instance per concurrently parsed tile column.
 /// </summary>
-internal sealed partial class Vp9TileDecoder(Vp9FrameState frame)
+internal sealed partial class Vp9TileDecoder(Vp9ParseState state, Vp9TokenPool tokens)
 {
-    private readonly Vp9FrameState _frame = frame;
-    private readonly Vp9FrameHeader _header = frame.Header;
+    private readonly Vp9ParseState _state = state;
+    private readonly Vp9TokenPool _tokenPool = tokens;
+    private Vp9FrameJob _frame = null!;
+    private Vp9FrameHeader _header = null!;
+    private Vp9Segment _segment = null!;
     private Vp9BoolDecoder _bools;
+    private int _tileColumn;
+    private int _superblockRow;
     private int _columnStart;
     private int _columnEnd;
 
-    private byte[][] _leftNonzero = [[], [], []];
-    private byte[] _leftPartition = [];
-    private byte[] _leftSegmentPredicted = [];
+    private readonly byte[][] _leftNonzero = [new byte[16], new byte[8], new byte[8]];
+    private readonly byte[] _leftPartition = new byte[8];
+    private readonly byte[] _leftSegmentPredicted = new byte[8];
 
     // The block being decoded.
     private Vp9ModeInfo _block;
@@ -26,35 +31,68 @@ internal sealed partial class Vp9TileDecoder(Vp9FrameState frame)
     private bool _availableAbove;
     private bool _availableLeft;
     private bool _isInter;
-    private int _uvMode;
+    private bool _coded;
     private bool _hasCoefficients;
 
     public Vp9Counts Counts { get; } = new();
 
-    public void Decode(byte[] data, int start, int length, int rowStart, int rowEnd, int columnStart, int columnEnd)
+    /// <summary>Gets ready to parse a tile column of a frame.</summary>
+    public void Start(Vp9FrameJob job, int tileColumn)
     {
-        _bools = new Vp9BoolDecoder(data, start, length);
-        _columnStart = columnStart;
-        _columnEnd = columnEnd;
-        int rows = (_frame.MiRows + 7) & ~7;
-        if (_leftPartition.Length < rows)
+        _frame = job;
+        _header = job.Header;
+        _tileColumn = tileColumn;
+        _columnStart = TileOffset(tileColumn, job.MiColumns, job.Header.TileColumnsLog2);
+        _columnEnd = TileOffset(tileColumn + 1, job.MiColumns, job.Header.TileColumnsLog2);
+        Counts.Clear();
+    }
+
+    public static int TileOffset(int tile, int blocks, int log2) => Math.Min(((tile * ((blocks + 7) >> 3)) >> log2) << 3, blocks);
+
+    /// <summary>Parses one superblock row. Rows are parsed in order.</summary>
+    public void ParseRow(int superblockRow)
+    {
+        int row = superblockRow * 8;
+        _superblockRow = superblockRow;
+        _segment = _frame.Segment(superblockRow, _tileColumn);
+        _segment.Clear(_tokenPool);
+        int tileRowsLog2 = _header.TileRowsLog2;
+        for (int tileRow = 0; tileRow < 1 << tileRowsLog2; tileRow++)
         {
-            _leftNonzero = [new byte[rows * 2], new byte[rows * 2], new byte[rows * 2]];
-            _leftPartition = new byte[rows];
-            _leftSegmentPredicted = new byte[rows];
+            if (row == TileOffset(tileRow, _frame.MiRows, tileRowsLog2) && row < TileOffset(tileRow + 1, _frame.MiRows, tileRowsLog2))
+            {
+                int tile = (tileRow * _frame.TileColumns) + _tileColumn;
+                _bools = new Vp9BoolDecoder(_frame.Data, _frame.TileStarts[tile], _frame.TileSizes[tile]);
+            }
         }
 
-        for (int row = rowStart; row < rowEnd; row += 8)
+        Array.Clear(_leftNonzero[0]);
+        Array.Clear(_leftNonzero[1]);
+        Array.Clear(_leftNonzero[2]);
+        Array.Clear(_leftPartition);
+        Array.Clear(_leftSegmentPredicted);
+        for (int column = _columnStart; column < _columnEnd; column += 8)
         {
-            Array.Clear(_leftNonzero[0]);
-            Array.Clear(_leftNonzero[1]);
-            Array.Clear(_leftNonzero[2]);
-            Array.Clear(_leftPartition);
-            Array.Clear(_leftSegmentPredicted);
-            for (int column = columnStart; column < columnEnd; column += 8)
+            DecodePartition(row, column, Block64x64);
+        }
+    }
+
+    /// <summary>For a row that cannot be parsed: blank blocks, so that reconstruction and the loop filter leave no old samples.</summary>
+    public void BlankRow(int superblockRow)
+    {
+        int row = superblockRow * 8;
+        Vp9Segment segment = _frame.Segment(superblockRow, _tileColumn);
+        segment.Clear(_tokenPool);
+        Vp9ModeInfo blank = new() { Size = Block64x64, Skip = true, Blank = true, Ref0 = IntraFrame, Ref1 = NoFrame };
+        for (int column = _columnStart; column < _columnEnd; column += 8)
+        {
+            int width = Math.Min(8, _frame.MiColumns - column);
+            for (int y = row; y < Math.Min(row + 8, _frame.MiRows); y++)
             {
-                DecodePartition(row, column, Block64x64);
+                _frame.Info.AsSpan((y * _frame.MiColumns) + column, width).Fill(blank);
             }
+
+            segment.AddBlock(row | (column << 14));
         }
     }
 
@@ -102,8 +140,8 @@ internal sealed partial class Vp9TileDecoder(Vp9FrameState frame)
 
         if (size == Block8x8 || partition != PartitionSplit)
         {
-            _frame.AbovePartition.AsSpan(column, blocks).Fill((byte)(15 >> Vp9Tables.BWidthLog2[subSize]));
-            _leftPartition.AsSpan(row, blocks).Fill((byte)(15 >> Vp9Tables.BHeightLog2[subSize]));
+            _state.AbovePartition.AsSpan(column, blocks).Fill((byte)(15 >> Vp9Tables.BWidthLog2[subSize]));
+            _leftPartition.AsSpan(row & 7, blocks).Fill((byte)(15 >> Vp9Tables.BHeightLog2[subSize]));
         }
     }
 
@@ -114,15 +152,15 @@ internal sealed partial class Vp9TileDecoder(Vp9FrameState frame)
         int left = 0;
         for (int i = 0; i < Vp9Tables.Num8x8Wide[size]; i++)
         {
-            above |= _frame.AbovePartition[column + i];
-            left |= _leftPartition[row + i];
+            above |= _state.AbovePartition[column + i];
+            left |= _leftPartition[(row & 7) + i];
         }
 
         int bit = 1 << (3 - log2);
         int context = (log2 * 4) + ((left & bit) != 0 ? 2 : 0) + ((above & bit) != 0 ? 1 : 0);
         ReadOnlySpan<byte> probabilities = _header.FrameIsIntra
             ? Vp9Tables.KfPartitionProbs.Slice(context * 3, 3)
-            : _frame.Probabilities.Data.AsSpan(Vp9Probabilities.Partition + (context * 3), 3);
+            : _state.Probabilities.Data.AsSpan(Vp9Probabilities.Partition + (context * 3), 3);
 
         int partition = hasRows && hasColumns ? _bools.ReadTree(PartitionTree, probabilities)
             : hasColumns ? (_bools.Read(probabilities[1]) ? PartitionSplit : PartitionHorizontal)
@@ -152,6 +190,13 @@ internal sealed partial class Vp9TileDecoder(Vp9FrameState frame)
             ReadInterFrameModeInfo();
         }
 
+        if (_isInter)
+        {
+            NoteReferences();
+        }
+
+        _coded = !_block.Skip;
+        _segment.AddBlock(row | (column << 14) | (_coded ? Vp9Segment.Coded : 0));
         Residual();
         if (_isInter && size >= Block8x8 && !_hasCoefficients)
         {
@@ -163,6 +208,32 @@ internal sealed partial class Vp9TileDecoder(Vp9FrameState frame)
         for (int y = 0; y < height; y++)
         {
             _frame.Info.AsSpan(((row + y) * _frame.MiColumns) + column, width).Fill(_block);
+        }
+    }
+
+    // Checks the references of an inter block, and notes how far down in each the block reads.
+    private void NoteReferences()
+    {
+        int lists = _block.Ref1 > IntraFrame ? 2 : 1;
+        for (int list = 0; list < lists; list++)
+        {
+            int index = (list == 0 ? _block.Ref0 : _block.Ref1) - LastFrame;
+            Vp9Reference reference = _frame.References[index];
+            if (!reference.Usable)
+            {
+                throw new VideoDataException("A reference picture too different in size to predict from.");
+            }
+
+            Vp9SubMvs mvs = list == 0 ? _block.Mvs0 : _block.Mvs1;
+            int down = Math.Max(0, Math.Max(Math.Max((int)mvs[0].Row, mvs[1].Row), Math.Max((int)mvs[2].Row, mvs[3].Row)));
+
+            // A bound, with the filter taps and rounding: waiting a little longer than needed costs nothing.
+            long bottom = (_miRow * 8) + Math.Max(8, Vp9Tables.Num8x8High[_size] * 8) + (down >> 3) + 16;
+            bottom = ((bottom * reference.YScale) >> 14) + 16;
+            int rows = bottom >= reference.Height ? (reference.Height + 63) >> 6 : (int)((bottom + 16) >> 6) + 1;
+            rows = Math.Min(rows, (reference.Height + 63) >> 6);
+            ref int noted = ref _frame.ReferenceRow(_superblockRow, _tileColumn, index);
+            noted = Math.Max(noted, rows);
         }
     }
 

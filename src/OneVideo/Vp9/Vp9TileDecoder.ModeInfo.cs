@@ -35,7 +35,7 @@ internal sealed partial class Vp9TileDecoder
             }
         }
 
-        _uvMode = _bools.ReadTree(IntraModeTree, Vp9Tables.KfUvModeProbs.Slice(_block.YMode * 9, 9));
+        _block.UvMode = (byte)_bools.ReadTree(IntraModeTree, Vp9Tables.KfUvModeProbs.Slice(_block.YMode * 9, 9));
     }
 
     private void SetSubModes(int x, int y, int wide, int high, int mode)
@@ -79,7 +79,7 @@ internal sealed partial class Vp9TileDecoder
         }
 
         int context = (_availableAbove && Above.Skip ? 1 : 0) + (_availableLeft && Left.Skip ? 1 : 0);
-        bool skip = _bools.Read(_frame.Probabilities.Data[Vp9Probabilities.Skip + context]);
+        bool skip = _bools.Read(_state.Probabilities.Data[Vp9Probabilities.Skip + context]);
         Counts.Data[Vp9Counts.Skip + (context * 2) + (skip ? 1 : 0)]++;
         _block.Skip = skip;
     }
@@ -118,7 +118,7 @@ internal sealed partial class Vp9TileDecoder
         int context = above + left > maxSize ? 1 : 0;
         ReadOnlySpan<sbyte> tree = maxSize == Tx32x32 ? TxSize32Tree : maxSize == Tx16x16 ? TxSize16Tree : TxSize8Tree;
         int row = (maxSize * 2) + context;
-        int size = _bools.ReadTree(tree, _frame.Probabilities.Data.AsSpan(Vp9Probabilities.Tx + (row * 3), 3));
+        int size = _bools.ReadTree(tree, _state.Probabilities.Data.AsSpan(Vp9Probabilities.Tx + (row * 3), 3));
         Counts.Data[Vp9Counts.Tx + (row * 4) + size]++;
         _block.TxSize = (byte)size;
     }
@@ -160,7 +160,7 @@ internal sealed partial class Vp9TileDecoder
         {
             for (int x = 0; x < width; x++)
             {
-                predicted = Math.Min(predicted, _frame.PreviousSegmentIds[((_miRow + y) * _frame.MiColumns) + _miColumn + x]);
+                predicted = Math.Min(predicted, _state.PreviousSegmentIds[((_miRow + y) * _frame.MiColumns) + _miColumn + x]);
             }
         }
 
@@ -170,12 +170,12 @@ internal sealed partial class Vp9TileDecoder
             return;
         }
 
-        int context = _leftSegmentPredicted[_miRow] + _frame.AboveSegmentPredicted[_miColumn];
+        int context = _leftSegmentPredicted[_miRow & 7] + _state.AboveSegmentPredicted[_miColumn];
         bool usePrediction = _bools.Read(_header.SegmentPredictionProbs[context]);
         _block.SegmentId = (byte)(usePrediction ? predicted : ReadSegmentId());
         byte flag = usePrediction ? (byte)1 : (byte)0;
-        _frame.AboveSegmentPredicted.AsSpan(_miColumn, Vp9Tables.Num8x8Wide[_size]).Fill(flag);
-        _leftSegmentPredicted.AsSpan(_miRow, Vp9Tables.Num8x8High[_size]).Fill(flag);
+        _state.AboveSegmentPredicted.AsSpan(_miColumn, Vp9Tables.Num8x8Wide[_size]).Fill(flag);
+        _leftSegmentPredicted.AsSpan(_miRow & 7, Vp9Tables.Num8x8High[_size]).Fill(flag);
     }
 
     private void ReadIsInter()
@@ -191,7 +191,7 @@ internal sealed partial class Vp9TileDecoder
         int context = _availableAbove && _availableLeft ? (leftIntra && aboveIntra ? 3 : leftIntra || aboveIntra ? 1 : 0)
             : _availableAbove || _availableLeft ? 2 * (aboveIntra || leftIntra ? 1 : 0)
             : 0;
-        _isInter = _bools.Read(_frame.Probabilities.Data[Vp9Probabilities.IsInter + context]);
+        _isInter = _bools.Read(_state.Probabilities.Data[Vp9Probabilities.IsInter + context]);
         Counts.Data[Vp9Counts.IsInter + (context * 2) + (_isInter ? 1 : 0)]++;
     }
 
@@ -221,13 +221,13 @@ internal sealed partial class Vp9TileDecoder
         }
 
         int context = _block.YMode;
-        _uvMode = _bools.ReadTree(IntraModeTree, _frame.Probabilities.Data.AsSpan(Vp9Probabilities.UvMode + (context * 9), 9));
-        Counts.Data[Vp9Counts.UvMode + (context * 10) + _uvMode]++;
+        _block.UvMode = (byte)_bools.ReadTree(IntraModeTree, _state.Probabilities.Data.AsSpan(Vp9Probabilities.UvMode + (context * 9), 9));
+        Counts.Data[Vp9Counts.UvMode + (context * 10) + _block.UvMode]++;
     }
 
     private int ReadIntraMode(int context)
     {
-        int mode = _bools.ReadTree(IntraModeTree, _frame.Probabilities.Data.AsSpan(Vp9Probabilities.YMode + (context * 9), 9));
+        int mode = _bools.ReadTree(IntraModeTree, _state.Probabilities.Data.AsSpan(Vp9Probabilities.YMode + (context * 9), 9));
         Counts.Data[Vp9Counts.YMode + (context * 10) + mode]++;
         return mode;
     }

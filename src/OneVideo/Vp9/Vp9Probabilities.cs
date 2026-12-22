@@ -97,6 +97,14 @@ internal sealed class Vp9Counts
     public int[] Data { get; } = new int[Length];
 
     public void Clear() => Array.Clear(Data);
+
+    public void Add(Vp9Counts other)
+    {
+        for (int i = 0; i < Data.Length; i++)
+        {
+            Data[i] += other.Data[i];
+        }
+    }
 }
 
 /// <summary>The backward probability updates of VP9 specification 8.4.</summary>
