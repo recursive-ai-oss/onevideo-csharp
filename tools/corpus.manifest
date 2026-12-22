@@ -15,6 +15,7 @@
 #     reproduced with ffmpeg, so its layout is unconfirmed.
 #   h264: no per-frame checksums. Each zip holds the reference decoded frames as one raw file; compare them whole
 #     or frame by frame (cropped frame size, output order). See h264-streams.tsv.
+#   vp9/vp90-2-{bbb,sintel,tos}_*: realistic tiled streams up to 1080p, published without checksums.
 #   vp9-unsupported: profiles 1 and 3, for testing that they are rejected.
 #
 # set	path	size	sha256	url
