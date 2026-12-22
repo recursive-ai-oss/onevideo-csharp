@@ -97,7 +97,8 @@ internal sealed unsafe partial class SliceDecoder
             }
         }
 
-        int chroma = info.Cbp >> 4;
+        // A damaged 4:0:0 stream can still name chroma in an Intra_16x16 type; nothing is there to read.
+        int chroma = _monochrome ? 0 : info.Cbp >> 4;
         if (chroma == 0)
         {
             return;

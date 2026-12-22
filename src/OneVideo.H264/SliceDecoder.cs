@@ -126,6 +126,9 @@ internal sealed unsafe partial class SliceDecoder
     }
 
     private int _next;
+
+    // The macroblock last begun. Looking ahead in an MBAFF pair moves the current address without beginning one.
+    private int _started;
     private bool _pending;
     private int _skips;
     private bool _afterSkips;
@@ -445,6 +448,7 @@ internal sealed unsafe partial class SliceDecoder
             throw new VideoDataException("A macroblock is coded twice.");
         }
 
+        _started = address;
         info = default;
         info.Slice = _sliceIndex;
         info.Flags = field ? MbFlags.Field : MbFlags.None;

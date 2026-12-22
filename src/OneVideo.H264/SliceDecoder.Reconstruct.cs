@@ -230,5 +230,5 @@ internal sealed unsafe partial class SliceDecoder
     public void ClearResidual() => _coefficients.AsSpan().Clear();
 
     /// <summary>The macroblock being decoded, for concealment after an error.</summary>
-    public int CurrentAddress => _address;
+    public int CurrentAddress => _started;
 }
