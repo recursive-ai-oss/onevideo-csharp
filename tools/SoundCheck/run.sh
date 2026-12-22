@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks playback through a real Linux sound path without any sound hardware: a private PipeWire with only a
-# null sink, ALSA's default pointed at it, and SoundCheck playing into it. Takes real time (about five minutes).
+# null sink, ALSA's default pointed at it, and SoundCheck playing into it. Takes real time (about seven minutes).
 #
 #   run.sh <media directory> <output directory> [scenario...]
 #

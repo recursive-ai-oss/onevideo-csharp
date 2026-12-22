@@ -190,8 +190,8 @@ foreach ((string action, double argument, double seconds) in steps)
             _ = Shell.Start($"kill -STOP {Environment.ProcessId}; sleep {argument}; kill -CONT {Environment.ProcessId}");
             break;
         // The server's commands run on their own, so that the player goes on being driven while they take effect.
+        // A recorder is left running until the end for the same reason: ending one takes long enough to drop frames.
         case "unplug":
-            recorders[^1].Dispose();
             _ = Shell.Start("pactl unload-module module-null-sink && echo '         sink removed'");
             break;
         case "plug":
@@ -199,7 +199,6 @@ foreach ((string action, double argument, double seconds) in steps)
             Record(delay: 0.2);
             break;
         case "kill-server":
-            recorders[^1].Dispose();
             _ = Shell.Start("kill -KILL $(cat \"$SOUNDCHECK_SERVER_PIDS\") && echo '         server killed'");
             break;
         case "restart-server":
