@@ -358,4 +358,37 @@ public sealed unsafe class KernelTests
                 $"{a} {b} {c}");
         }
     }
+
+    [Fact]
+    public void EdgeExtensionRepeatsTheNearestSample()
+    {
+        const int Width = 24;
+        const int Height = 20;
+        byte[] plane = new byte[Width * Height];
+        new Random(8).NextBytes(plane);
+        byte[] block = new byte[21 * 21];
+        int[] positions = [-1000, -30, -21, -20, -3, -1, 0, 1, 3, 4, 17, 19, 22, 23, 24, 25, 1000];
+        fixed (byte* p = plane)
+        fixed (byte* b = block)
+        {
+            foreach (int left in positions)
+            {
+                foreach (int top in positions)
+                {
+                    foreach (int columns in (int[])[3, 9, 21])
+                    {
+                        SliceDecoder.Extend(p, Width, Width, Height, left, top, columns, columns, b, 21);
+                        for (int y = 0; y < columns; y++)
+                        {
+                            for (int x = 0; x < columns; x++)
+                            {
+                                byte expected = plane[(Math.Clamp(top + y, 0, Height - 1) * Width) + Math.Clamp(left + x, 0, Width - 1)];
+                                Assert.True(expected == block[(y * 21) + x], $"{columns} at {left},{top}: sample {x},{y}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

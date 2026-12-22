@@ -664,15 +664,21 @@ internal sealed unsafe partial class SliceDecoder
     }
 
     /// <summary>Copies a rectangle that may lie partly or wholly outside a plane, repeating the plane's edges.</summary>
-    private static void Extend(byte* plane, int stride, int width, int height, int left, int top, int columns, int rows, byte* to, int toStride)
+    internal static void Extend(byte* plane, int stride, int width, int height, int left, int top, int columns, int rows, byte* to, int toStride)
     {
-        for (int y = 0; y < rows; y++)
+        // Each row is the first sample repeated, a run copied from the plane, then the last sample repeated.
+        int before = Math.Clamp(-left, 0, columns);
+        int inside = Math.Clamp(width - left, before, columns) - before;
+        for (int y = 0; y < rows; y++, to += toStride)
         {
             byte* from = plane + (Math.Clamp(top + y, 0, height - 1) * stride);
-            for (int x = 0; x < columns; x++)
+            new Span<byte>(to, before).Fill(from[0]);
+            if (inside > 0)
             {
-                to[(y * toStride) + x] = from[Math.Clamp(left + x, 0, width - 1)];
+                new ReadOnlySpan<byte>(from + left + before, inside).CopyTo(new Span<byte>(to + before, inside));
             }
+
+            new Span<byte>(to + before + inside, columns - before - inside).Fill(from[width - 1]);
         }
     }
 }
