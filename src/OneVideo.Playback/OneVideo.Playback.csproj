@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>RecursiveAI.OneVideo.Playback</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo.Playback</RootNamespace>
+    <PackageId>RecursiveAI.OneVideo.Playback</PackageId>
+    <Description>Video playback and Media Source buffering for OneVideo.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OneVideo/OneVideo.csproj" />
+    <PackageReference Include="RecursiveAI.OneMedia" />
+    <PackageReference Include="RecursiveAI.OneMedia.Audio" />
+    <PackageReference Include="RecursiveAI.OneAudio" />
+    <PackageReference Include="RecursiveAI.OneAudio.Devices" />
+    <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>RecursiveAI.OneVideo.H264</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo.H264</RootNamespace>
+    <PackageId>RecursiveAI.OneVideo.H264</PackageId>
+    <Description>H.264 decoder for OneVideo.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OneVideo/OneVideo.csproj" />
+    <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
+  </ItemGroup>
+
+</Project>

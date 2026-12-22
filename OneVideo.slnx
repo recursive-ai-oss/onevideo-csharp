@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OneVideo/OneVideo.csproj" />
+    <Project Path="src/OneVideo.H264/OneVideo.H264.csproj" />
+    <Project Path="src/OneVideo.Playback/OneVideo.Playback.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OneVideo.Tests/OneVideo.Tests.csproj" />
+  </Folder>
+</Solution>

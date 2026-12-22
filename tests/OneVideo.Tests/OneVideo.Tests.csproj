@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>RecursiveAI.OneVideo.Tests</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo.Tests</RootNamespace>
+    <IsTestProject>true</IsTestProject>
+    <!-- CA5351: conformance suites publish MD5 checksums. -->
+    <NoWarn>$(NoWarn);xUnit1051;CA5351</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="RecursiveAI.OneMedia" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+    <ProjectReference Include="../../src/OneVideo.H264/OneVideo.H264.csproj" />
+    <ProjectReference Include="../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
+  </ItemGroup>
+
+</Project>
