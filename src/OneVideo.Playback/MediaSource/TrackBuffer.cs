@@ -1,0 +1,424 @@
+using System.Buffers;
+using RecursiveAI.OneMedia;
+using RecursiveAI.OneMedia.Codecs.Aac;
+
+namespace RecursiveAI.OneVideo.Playback;
+
+/// <summary>The setup of the frames that follow one initialization segment; frames that share it need no new decoder.</summary>
+internal sealed class TrackConfig
+{
+    public TrackConfig(MediaTrack track, MediaFormatId container)
+    {
+        Container = container;
+        Track = track;
+        Video = track.Kind == TrackKind.Video ? MediaTracks.VideoConfiguration(track) : null;
+    }
+
+    public MediaTrack Track { get; }
+
+    /// <summary>The byte stream it came from, which says how the setup bytes are written.</summary>
+    public MediaFormatId Container { get; }
+
+    public VideoCodecConfiguration? Video { get; }
+
+    public bool Matches(MediaTrack other) =>
+        other.Codec == Track.Codec
+        && DecoderSetup(other).Span.SequenceEqual(DecoderSetup(Track).Span)
+        && Nullable.Equals(other.Video, Track.Video)
+        && Nullable.Equals(other.Audio, Track.Audio);
+
+    // An MP4 AAC track's configuration (esds) also carries bit rates, which differ between qualities that decode as one stream.
+    private static ReadOnlyMemory<byte> DecoderSetup(MediaTrack track) =>
+        track.Codec == CodecId.Aac && EsDescriptor.TryParse(track.Configuration.Data, out EsDescriptor? es) && es is { DecoderSpecificInfo.IsEmpty: false }
+            ? es.DecoderSpecificInfo
+            : track.Configuration.Data;
+}
+
+/// <summary>A coded frame. Times are in ticks of <see cref="TimeSpan"/> on the presentation timeline.</summary>
+internal sealed class CodedFrame
+{
+    private const int Overhead = 128;
+
+    public long Pts;
+    public long Dts;
+    public long End;
+    public bool IsKey;
+    public bool IsDisposable;
+    public byte[] Data = [];
+    public int Length;
+    public MediaTime DiscardPadding;
+    public TrackConfig Config = null!;
+    public bool Removed;
+
+    public long Cost => Data.Length + Overhead;
+
+    public void Release()
+    {
+        Removed = true;
+        if (Data.Length > 0)
+        {
+            ArrayPool<byte>.Shared.Return(Data);
+            Data = [];
+            Length = 0;
+        }
+    }
+}
+
+/// <summary>
+/// One track's coded frames. They are kept in decode order, random access points placed by presentation time, so presentation
+/// times are out of order only by as much as the codec reorders them. The media source's lock guards it.
+/// </summary>
+internal sealed class TrackBuffer
+{
+    private const long MinimumGap = 10 * TimeSpan.TicksPerMillisecond;
+    private const long MaximumGap = 250 * TimeSpan.TicksPerMillisecond;
+
+    private readonly List<CodedFrame> _frames = [];
+    private readonly List<MediaTimeRange> _ranges = [];
+    private bool _rangesStale;
+    private long _reorder = TimeSpan.TicksPerSecond;
+    private long _maxDuration;
+
+    public required TrackKind Kind { get; init; }
+
+    public int TrackIndex { get; set; }
+
+    public long TrackId { get; set; }
+
+    public required TrackConfig Config { get; set; }
+
+    // The coded frame processing state of the current coded frame group.
+    public long? LastDts;
+    public long? LastDuration;
+    public long? HighestEnd;
+    public bool NeedRandomAccessPoint = true;
+    public CodedFrame? LastAppended;
+
+    public long Bytes { get; private set; }
+
+    public int Count => _frames.Count;
+
+    public CodedFrame this[int index] => _frames[index];
+
+    /// <summary>Gaps up to this long are played through and not reported as unbuffered.</summary>
+    public long GapTolerance => Math.Clamp(2 * _maxDuration, MinimumGap, MaximumGap);
+
+    public void ResetGroup()
+    {
+        LastDts = LastDuration = HighestEnd = null;
+        NeedRandomAccessPoint = true;
+        LastAppended = null;
+    }
+
+    /// <summary>The first index from which every frame at or after <paramref name="pts"/> is found.</summary>
+    public int LowerBound(long pts)
+    {
+        long key = pts <= long.MinValue + _reorder ? long.MinValue : pts - _reorder;
+        int low = 0;
+        int high = _frames.Count;
+        while (low < high)
+        {
+            int middle = (low + high) >>> 1;
+            if (_frames[middle].Pts < key)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    private long Past(long pts) => pts >= long.MaxValue - (2 * _reorder) ? long.MaxValue : pts + (2 * _reorder);
+
+    public int IndexOf(CodedFrame frame)
+    {
+        if (!frame.Removed)
+        {
+            for (int i = LowerBound(frame.Pts); i < _frames.Count; i++)
+            {
+                if (_frames[i] == frame)
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    public void Add(CodedFrame frame)
+    {
+        // How far behind what came before this frame is presented bounds the searches.
+        if (HighestEnd is { } highest && highest - frame.Pts > _reorder)
+        {
+            _reorder = highest - frame.Pts;
+        }
+
+        _maxDuration = Math.Max(_maxDuration, frame.End - frame.Pts);
+        int at;
+        if (!frame.IsKey && LastAppended is { Removed: false } previous && IndexOf(previous) is int found and >= 0)
+        {
+            at = found + 1;
+        }
+        else
+        {
+            at = _frames.Count;
+            if (at > 0 && _frames[at - 1].Pts > frame.Pts)
+            {
+                for (at = LowerBound(frame.Pts); at < _frames.Count && !(_frames[at].IsKey && _frames[at].Pts > frame.Pts); at++)
+                {
+                }
+            }
+        }
+
+        _frames.Insert(at, frame);
+        LastAppended = frame;
+        Bytes += frame.Cost;
+        _rangesStale = true;
+    }
+
+    /// <summary>
+    /// Removes the frames presented in [<paramref name="from"/>, <paramref name="to"/>) and those that may depend on them: all
+    /// that follow in decode order up to the next random access point.
+    /// </summary>
+    /// <returns>A removed frame whose decode time is <see cref="LastDts"/>, as its presentation time; else null.</returns>
+    public long? Remove(long from, long to)
+    {
+        if (to <= from)
+        {
+            return null;
+        }
+
+        long? last = null;
+        int write = LowerBound(from);
+        int read = write;
+        int stop = LowerBound(Past(to));
+        bool removing = false;
+        for (; read < _frames.Count; read++)
+        {
+            CodedFrame frame = _frames[read];
+            if (frame.Pts >= from && frame.Pts < to)
+            {
+                removing = true;
+            }
+            else if (frame.IsKey)
+            {
+                removing = false;
+            }
+
+            if (removing)
+            {
+                if (LastDts == frame.Dts)
+                {
+                    last = frame.Pts;
+                }
+
+                Bytes -= frame.Cost;
+                frame.Release();
+                _rangesStale = true;
+            }
+            else
+            {
+                _frames[write++] = frame;
+                if (read >= stop)
+                {
+                    read++;
+                    break;
+                }
+            }
+        }
+
+        if (read > write)
+        {
+            _frames.RemoveRange(write, read - write);
+        }
+
+        return last;
+    }
+
+    public void Clear()
+    {
+        foreach (CodedFrame frame in _frames)
+        {
+            frame.Release();
+        }
+
+        _frames.Clear();
+        Bytes = 0;
+        _rangesStale = true;
+        ResetGroup();
+    }
+
+    /// <summary>The frame covering <paramref name="time"/>, or else the next one to start within <paramref name="tolerance"/>; -1 if neither.</summary>
+    public int Find(long time, long tolerance)
+    {
+        int next = -1;
+        long limit = time >= long.MaxValue - tolerance ? long.MaxValue : time + tolerance;
+        int stop = LowerBound(Past(limit));
+        for (int i = LowerBound(time - _maxDuration); i < _frames.Count && i <= stop; i++)
+        {
+            CodedFrame frame = _frames[i];
+            if (frame.Pts <= time && frame.End > time)
+            {
+                return i;
+            }
+
+            if (frame.Pts > time && frame.Pts <= limit && (next < 0 || frame.Pts < _frames[next].Pts))
+            {
+                next = i;
+            }
+        }
+
+        return next;
+    }
+
+    /// <summary>The first random access point presented at or after <paramref name="time"/>, or null.</summary>
+    public long? RandomAccessPointFrom(long time)
+    {
+        for (int i = LowerBound(time); i < _frames.Count; i++)
+        {
+            if (_frames[i].IsKey && _frames[i].Pts >= time)
+            {
+                return _frames[i].Pts;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The highest presentation time and end time of any frame; zero when empty.</summary>
+    public (long Pts, long End) Highest
+    {
+        get
+        {
+            long pts = 0;
+            long end = 0;
+            if (_frames.Count > 0)
+            {
+                for (int i = LowerBound(_frames[^1].Pts - _reorder); i < _frames.Count; i++)
+                {
+                    pts = Math.Max(pts, _frames[i].Pts);
+                    end = Math.Max(end, _frames[i].End);
+                }
+            }
+
+            return (pts, end);
+        }
+    }
+
+    /// <summary>The stretches of time the frames cover.</summary>
+    public IReadOnlyList<MediaTimeRange> Ranges
+    {
+        get
+        {
+            if (_rangesStale)
+            {
+                _rangesStale = false;
+                _ranges.Clear();
+                long gap = GapTolerance;
+                foreach (CodedFrame frame in _frames)
+                {
+                    TimeRanges.Add(_ranges, frame.Pts, frame.End, gap);
+                }
+            }
+
+            return _ranges;
+        }
+    }
+}
+
+/// <summary>Operations on sorted lists of ranges that do not overlap.</summary>
+internal static class TimeRanges
+{
+    /// <summary>Adds [start, end), joining ranges closer than <paramref name="gap"/>. Quick when it is near the end of the list.</summary>
+    public static void Add(List<MediaTimeRange> ranges, long start, long end, long gap)
+    {
+        int i = ranges.Count;
+        while (i > 0 && ranges[i - 1].Start.Ticks - gap > end)
+        {
+            i--;
+        }
+
+        int first = i;
+        while (first > 0 && ranges[first - 1].End.Ticks >= start - gap)
+        {
+            first--;
+            start = Math.Min(start, ranges[first].Start.Ticks);
+            end = Math.Max(end, ranges[first].End.Ticks);
+        }
+
+        var range = new MediaTimeRange(new TimeSpan(start), new TimeSpan(end));
+        if (first == i)
+        {
+            ranges.Insert(i, range);
+        }
+        else
+        {
+            ranges[first] = range;
+            ranges.RemoveRange(first + 1, i - first - 1);
+        }
+    }
+
+    public static List<MediaTimeRange> Intersect(IReadOnlyList<MediaTimeRange> a, IReadOnlyList<MediaTimeRange> b)
+    {
+        var result = new List<MediaTimeRange>();
+        for (int i = 0, j = 0; i < a.Count && j < b.Count;)
+        {
+            TimeSpan start = a[i].Start > b[j].Start ? a[i].Start : b[j].Start;
+            TimeSpan end = a[i].End < b[j].End ? a[i].End : b[j].End;
+            if (start < end)
+            {
+                result.Add(new MediaTimeRange(start, end));
+            }
+
+            if (a[i].End < b[j].End)
+            {
+                i++;
+            }
+            else
+            {
+                j++;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>The spec's intersection of several sets of ranges; when ended, each last range reaches the highest end.</summary>
+    public static MediaTimeRange[] Buffered(IReadOnlyList<IReadOnlyList<MediaTimeRange>> sets, bool ended)
+    {
+        TimeSpan highest = TimeSpan.Zero;
+        foreach (IReadOnlyList<MediaTimeRange> set in sets)
+        {
+            if (set.Count > 0 && set[^1].End > highest)
+            {
+                highest = set[^1].End;
+            }
+        }
+
+        if (highest == TimeSpan.Zero)
+        {
+            return [];
+        }
+
+        List<MediaTimeRange> result = [new(TimeSpan.Zero, highest)];
+        foreach (IReadOnlyList<MediaTimeRange> set in sets)
+        {
+            IReadOnlyList<MediaTimeRange> ranges = set;
+            if (ended && set.Count > 0)
+            {
+                var extended = set.ToList();
+                extended[^1] = extended[^1] with { End = highest };
+                ranges = extended;
+            }
+
+            result = Intersect(result, ranges);
+        }
+
+        return [.. result];
+    }
+}

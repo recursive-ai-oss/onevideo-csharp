@@ -284,6 +284,30 @@ public class MediaPlayerTests
     }
 
     [Fact]
+    public void LoadAndLoopEventsFollowHtml()
+    {
+        using var rig = new Rig(audio: false);
+        rig.Open(new FakeVideoFeed(30), seconds: 1);
+        rig.Player.PlaybackRate = 2;
+        rig.Seek(0.5);
+        rig.Events.Clear();
+
+        // A looping element seeks back from its end even while paused.
+        rig.Player.Loop = true;
+        rig.Seek(1);
+        rig.Player.Update();
+        Assert.Equal(0, rig.Frame());
+        Assert.DoesNotContain(Event.Ended, rig.Events);
+
+        rig.Seek(0.5);
+        rig.Events.Clear();
+        rig.Player.Close();
+        rig.Player.Update();
+        Assert.Equal([Event.Abort, Event.Emptied, Event.TimeUpdate, Event.RateChange], rig.Events);
+        Assert.Equal(1, rig.Player.PlaybackRate);
+    }
+
+    [Fact]
     public void AudioOnlyPlaysToItsEnd()
     {
         using var rig = new Rig();
