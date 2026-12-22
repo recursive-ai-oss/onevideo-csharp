@@ -7,6 +7,7 @@ internal sealed unsafe partial class SliceDecoder
     {
         int strideY = _strideY;
         int strideC = _strideC;
+        int wide = _wide;
         byte* luma = _dstY;
         byte* chromaU = _dstU;
         byte* chromaV = _dstV;
@@ -47,7 +48,7 @@ internal sealed unsafe partial class SliceDecoder
 
         if ((info.Flags & MbFlags.Intra16x16) != 0)
         {
-            IntraPrediction.Predict16x16(luma, strideY, _intra16Mode, Edges(left, top, topLeft, false));
+            Predict16x16(luma, strideY, _intra16Mode, Edges(left, top, topLeft, false));
             Transforms.LumaDc(_lumaDc, scale[0], qp);
             for (int raster = 0; raster < 16; raster++)
             {
@@ -55,7 +56,7 @@ internal sealed unsafe partial class SliceDecoder
                 block[0] = _lumaDc[raster];
                 if (block[0] != 0 || counts[raster] != 0)
                 {
-                    Transforms.Add4x4(luma + ((raster >> 2) * 4 * strideY) + ((raster & 3) * 4), strideY, block, scale, qp, hasDc: true);
+                    Transforms.Add4x4(luma + ((raster >> 2) * 4 * strideY) + (((raster & 3) * 4) << wide), strideY, block, scale, qp, hasDc: true, _max);
                 }
             }
         }
@@ -70,15 +71,15 @@ internal sealed unsafe partial class SliceDecoder
 
                 // The block above to the right is usable if it has been decoded: BlockRaster is its own inverse.
                 bool right = y == 0 ? (x < 3 ? top : topRight) : x < 3 && Tables.BlockRaster[raster - 3] < index;
-                byte* d = luma + (y * 4 * strideY) + (x * 4);
-                IntraPrediction.PredictNxN(d, strideY, 4, _state.IntraModes[(_address * 16) + raster], Edges(
+                byte* d = luma + (y * 4 * strideY) + ((x * 4) << wide);
+                PredictNxN(d, strideY, 4, _state.IntraModes[(_address * 16) + raster], Edges(
                     x > 0 || ((leftLines >> (4 * y)) & 15) == 15,
                     y > 0 || top,
                     x > 0 ? y > 0 || top : y > 0 ? (leftLines & (1 << ((4 * y) - 1))) != 0 : topLeft,
                     right));
                 if (counts[raster] != 0)
                 {
-                    Transforms.Add4x4(d, strideY, _coefficients.AsSpan(raster * 16, 16), scale, qp, hasDc: false);
+                    Transforms.Add4x4(d, strideY, _coefficients.AsSpan(raster * 16, 16), scale, qp, hasDc: false, _max);
                 }
             }
         }
@@ -92,11 +93,11 @@ internal sealed unsafe partial class SliceDecoder
             {
                 int x = quadrant & 1;
                 int y = quadrant >> 1;
-                byte* d = luma + (y * 8 * strideY) + (x * 8);
+                byte* d = luma + (y * 8 * strideY) + ((x * 8) << wide);
                 if (intra8)
                 {
                     bool right = quadrant switch { 0 => top, 1 => topRight, 2 => true, _ => false };
-                    IntraPrediction.PredictNxN(d, strideY, 8, _state.IntraModes[(_address * 16) + (y * 8) + (x * 2)], Edges(
+                    PredictNxN(d, strideY, 8, _state.IntraModes[(_address * 16) + (y * 8) + (x * 2)], Edges(
                         x > 0 || ((leftLines >> (8 * y)) & 255) == 255,
                         y > 0 || top,
                         x > 0 ? y > 0 || top : y > 0 ? (leftLines & (1 << 7)) != 0 : topLeft,
@@ -110,7 +111,7 @@ internal sealed unsafe partial class SliceDecoder
 
                 if (is8x8)
                 {
-                    Transforms.Add8x8(d, strideY, _coefficients.AsSpan(quadrant * 64, 64), scale8, qp);
+                    Transforms.Add8x8(d, strideY, _coefficients.AsSpan(quadrant * 64, 64), scale8, qp, _max);
                     continue;
                 }
 
@@ -119,7 +120,7 @@ internal sealed unsafe partial class SliceDecoder
                     int raster = QuadrantBlock(quadrant, part);
                     if (counts[raster] != 0)
                     {
-                        Transforms.Add4x4(luma + ((raster >> 2) * 4 * strideY) + ((raster & 3) * 4), strideY, _coefficients.AsSpan(raster * 16, 16), scale, qp, hasDc: false);
+                        Transforms.Add4x4(luma + ((raster >> 2) * 4 * strideY) + (((raster & 3) * 4) << wide), strideY, _coefficients.AsSpan(raster * 16, 16), scale, qp, hasDc: false, _max);
                     }
                 }
             }
@@ -134,7 +135,7 @@ internal sealed unsafe partial class SliceDecoder
                 IntraPrediction.Neighbors edges = Edges(chromaLines == 0xff, top, topLeft, false)
                     | ((chromaLines & 0x0f) == 0x0f ? IntraPrediction.Neighbors.LeftUpper : 0)
                     | ((chromaLines & 0xf0) == 0xf0 ? IntraPrediction.Neighbors.LeftLower : 0);
-                IntraPrediction.PredictChroma(plane, strideC, info.ChromaMode, edges);
+                PredictChroma(plane, strideC, info.ChromaMode, edges);
             }
 
             if (chroma == 0)
@@ -142,7 +143,7 @@ internal sealed unsafe partial class SliceDecoder
                 continue;
             }
 
-            int qpc = Tables.ChromaQp(qp, component == 0 ? _chromaQpOffsetCb : _chromaQpOffsetCr);
+            int qpc = Tables.ChromaQp(qp - _qpOffset, component == 0 ? _chromaQpOffsetCb : _chromaQpOffsetCr, _qpOffset) + _qpOffset;
             ReadOnlySpan<int> chromaScale = _levelScale4x4.AsSpan(((((intra ? 0 : 3) + 1 + component) * 6) + (qpc % 6)) * 16, 16);
             Span<int> dc = _chromaDc.AsSpan(component * 4, 4);
             Transforms.ChromaDc(dc, chromaScale[0], qpc);
@@ -152,24 +153,61 @@ internal sealed unsafe partial class SliceDecoder
                 block[0] = dc[i];
                 if (block[0] != 0 || counts[16 + (component * 4) + i] != 0)
                 {
-                    Transforms.Add4x4(plane + ((i >> 1) * 4 * strideC) + ((i & 1) * 4), strideC, block, chromaScale, qpc, hasDc: true);
+                    Transforms.Add4x4(plane + ((i >> 1) * 4 * strideC) + (((i & 1) * 4) << wide), strideC, block, chromaScale, qpc, hasDc: true, _max);
                 }
             }
         }
 
         if (apart)
         {
-            CopyBlock(luma, _dstY, _strideY, 16);
+            CopyBlock(luma, _dstY, _strideY, 16 << wide, 16);
             if (!_monochrome)
             {
-                CopyBlock(chromaU, _dstU, _strideC, 8);
-                CopyBlock(chromaV, _dstV, _strideC, 8);
+                CopyBlock(chromaU, _dstU, _strideC, 8 << wide, 8);
+                CopyBlock(chromaV, _dstV, _strideC, 8 << wide, 8);
             }
         }
     }
 
-    private const int ScratchStride = 32;
-    private const int ScratchOrigin = ScratchStride + 8;
+    private void PredictNxN(byte* d, int stride, int n, int mode, IntraPrediction.Neighbors available)
+    {
+        if (_wide == 0)
+        {
+            IntraPrediction.PredictNxN(d, stride, n, mode, available);
+        }
+        else
+        {
+            IntraPrediction.PredictNxN((ushort*)d, stride >> 1, n, mode, available, _bitDepth);
+        }
+    }
+
+    private void Predict16x16(byte* d, int stride, int mode, IntraPrediction.Neighbors available)
+    {
+        if (_wide == 0)
+        {
+            IntraPrediction.Predict16x16(d, stride, mode, available);
+        }
+        else
+        {
+            IntraPrediction.Predict16x16((ushort*)d, stride >> 1, mode, available, _bitDepth);
+        }
+    }
+
+    private void PredictChroma(byte* d, int stride, int mode, IntraPrediction.Neighbors available)
+    {
+        if (_wide == 0)
+        {
+            IntraPrediction.PredictChroma(d, stride, mode, available);
+        }
+        else
+        {
+            IntraPrediction.PredictChroma((ushort*)d, stride >> 1, mode, available, _bitDepth);
+        }
+    }
+
+    // Bytes; a line has room for 8 samples before a block and 24 from its start, at either sample size.
+    private const int ScratchStride = 64;
+    private const int ScratchOrigin = ScratchStride + 16;
     private const int ScratchSize = 18 * ScratchStride;
 
     // The first line of a macroblock in a plane, and the step from one of its lines to the next.
@@ -180,20 +218,21 @@ internal sealed unsafe partial class SliceDecoder
         bool field = IsField(address);
         step = field ? 2 * stride : stride;
         int line = field ? ((gridY >> 1) * 2 * size) + (gridY & 1) : gridY * size;
-        return plane + (line * stride) + (address % width * size);
+        return plane + (line * stride) + ((address % width * size) << _wide);
     }
 
     // Copies the samples of Table 6-4 around a block of one plane of the current MBAFF macroblock.
     private void GatherPairNeighbors(byte* to, byte* plane, int stride, int size, out int leftLines)
     {
         leftLines = 0;
+        int bytes = 1 << _wide;
         for (int y = -1; y < size; y++)
         {
             int mb = Locate(-1, y, size, out int row);
             if (UsableForIntra(mb))
             {
                 byte* from = MacroblockLines(plane, stride, size, mb, out int step);
-                to[(y * ScratchStride) - 1] = from[(row * step) + size - 1];
+                new ReadOnlySpan<byte>(from + (row * step) + ((size - 1) << _wide), bytes).CopyTo(new Span<byte>(to + (y * ScratchStride) - bytes, bytes));
                 leftLines |= y < 0 ? 0 : 1 << y;
             }
         }
@@ -205,16 +244,16 @@ internal sealed unsafe partial class SliceDecoder
             if (UsableForIntra(mb))
             {
                 byte* from = MacroblockLines(plane, stride, size, mb, out int step);
-                new ReadOnlySpan<byte>(from + (row * step) + (x % size), 8).CopyTo(new Span<byte>(to - ScratchStride + x, 8));
+                new ReadOnlySpan<byte>(from + (row * step) + ((x % size) << _wide), 8 << _wide).CopyTo(new Span<byte>(to - ScratchStride + (x << _wide), 8 << _wide));
             }
         }
     }
 
-    private static void CopyBlock(byte* from, byte* to, int stride, int size)
+    private static void CopyBlock(byte* from, byte* to, int stride, int width, int height)
     {
-        for (int y = 0; y < size; y++, from += ScratchStride, to += stride)
+        for (int y = 0; y < height; y++, from += ScratchStride, to += stride)
         {
-            new ReadOnlySpan<byte>(from, size).CopyTo(new Span<byte>(to, size));
+            new ReadOnlySpan<byte>(from, width).CopyTo(new Span<byte>(to, width));
         }
     }
 

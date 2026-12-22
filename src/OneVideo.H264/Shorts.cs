@@ -37,6 +37,9 @@ internal unsafe interface IShorts<TSelf>
     /// <summary>Arithmetic shift.</summary>
     static abstract TSelf operator >>(TSelf a, int count);
 
+    /// <summary>Logical shift, for sums read as unsigned.</summary>
+    static abstract TSelf ShiftRightLogical(TSelf a, int count);
+
     static abstract TSelf AddSaturate(TSelf a, TSelf b);
 
     static abstract TSelf Min(TSelf a, TSelf b);
@@ -123,6 +126,8 @@ internal readonly unsafe struct Shorts128<TWidth>(Vector128<short> value) : ISho
     public static Shorts128<TWidth> operator <<(Shorts128<TWidth> a, int count) => new(a._v << count);
 
     public static Shorts128<TWidth> operator >>(Shorts128<TWidth> a, int count) => new(a._v >> count);
+
+    public static Shorts128<TWidth> ShiftRightLogical(Shorts128<TWidth> a, int count) => new(Vector128.ShiftRightLogical(a._v.AsUInt16(), count).AsInt16());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Shorts128<TWidth> AddSaturate(Shorts128<TWidth> a, Shorts128<TWidth> b)
@@ -218,6 +223,8 @@ internal readonly unsafe struct Shorts16(Vector256<short> value) : IShorts<Short
     public static Shorts16 operator <<(Shorts16 a, int count) => new(a._v << count);
 
     public static Shorts16 operator >>(Shorts16 a, int count) => new(a._v >> count);
+
+    public static Shorts16 ShiftRightLogical(Shorts16 a, int count) => new(Vector256.ShiftRightLogical(a._v.AsUInt16(), count).AsInt16());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Shorts16 AddSaturate(Shorts16 a, Shorts16 b)

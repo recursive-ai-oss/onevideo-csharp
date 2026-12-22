@@ -282,7 +282,7 @@ internal sealed unsafe partial class SliceDecoder
     {
         if (!_isCabac)
         {
-            return _bits.Se(-26, 25, "mb_qp_delta");
+            return _bits.Se(-26 - (_qpOffset / 2), 25 + (_qpOffset / 2), "mb_qp_delta");
         }
 
         if (_cabac.Decision(60 + (_lastQpDelta != 0 ? 1 : 0)) == 0)
@@ -295,7 +295,7 @@ internal sealed unsafe partial class SliceDecoder
         while (_cabac.Decision(context) != 0)
         {
             context = 63;
-            if (++code > 52)
+            if (++code > 52 + _qpOffset)
             {
                 throw new VideoDataException("mb_qp_delta is out of range.");
             }

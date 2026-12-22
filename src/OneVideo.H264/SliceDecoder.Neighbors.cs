@@ -182,8 +182,8 @@ internal sealed unsafe partial class SliceDecoder
         _strideY = field ? 2 * lumaStride : lumaStride;
         _strideC = field ? 2 * chromaStride : chromaStride;
         int line = (_mbY * 16 * _strideY) + (_parity * lumaStride);
-        int chromaLine = (_mbY * 8 * _strideC) + (_parity * chromaStride) + (x * 8);
-        _dstY = _picture.Y + line + (x * 16);
+        int chromaLine = (_mbY * 8 * _strideC) + (_parity * chromaStride) + ((x * 8) << _wide);
+        _dstY = _picture.Y + line + ((x * 16) << _wide);
         _dstU = _picture.U + chromaLine;
         _dstV = _picture.V + chromaLine;
 

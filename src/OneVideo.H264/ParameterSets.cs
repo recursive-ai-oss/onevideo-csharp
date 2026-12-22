@@ -253,9 +253,17 @@ internal sealed class Sps
             throw new UnsupportedVideoException(ChromaFormatIdc == 2 ? "H.264 4:2:2 chroma" : "H.264 4:4:4 chroma");
         }
 
-        if (BitDepthLuma != 8 || BitDepthChroma != 8)
+        // Monochrome has no chroma samples, whatever depth it declares for them.
+        int deepest = ChromaFormatIdc == 0 ? BitDepthLuma : Math.Max(BitDepthLuma, BitDepthChroma);
+        if (deepest > 10)
         {
-            throw new UnsupportedVideoException($"H.264 {Math.Max(BitDepthLuma, BitDepthChroma)}-bit video (High 10 and above)");
+            throw new UnsupportedVideoException($"H.264 {deepest}-bit video (above High 10)");
+        }
+
+        // A decoded frame has one depth for all its planes.
+        if (ChromaFormatIdc != 0 && BitDepthLuma != BitDepthChroma)
+        {
+            throw new UnsupportedVideoException("H.264 luma and chroma of different bit depths");
         }
 
         if (TransformBypass)

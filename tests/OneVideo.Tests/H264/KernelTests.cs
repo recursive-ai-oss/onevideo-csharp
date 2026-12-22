@@ -297,7 +297,7 @@ public sealed unsafe class KernelTests
                     {
                         for (int part = 0; part < (chroma ? 1 : 2); part++)
                         {
-                            DeblockKernels.Segment<Shorts128<Eight>>(n + Origin + (8 * part), Stride, tc0 + (8 * part), intra, alpha, beta, chroma);
+                            DeblockKernels.Segment<Shorts128<Eight>, byte>(n + Origin + (8 * part), Stride, tc0 + (8 * part), intra, alpha, beta, chroma, 255);
                         }
                     }
 

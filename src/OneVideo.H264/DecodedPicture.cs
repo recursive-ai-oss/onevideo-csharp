@@ -27,8 +27,15 @@ internal sealed unsafe class DecodedPicture
     public byte* Y;
     public byte* U;
     public byte* V;
+    /// <summary>In bytes, as are the plane pointers' offsets.</summary>
     public int StrideY;
     public int StrideC;
+
+    /// <summary>Bits per sample of both luma and chroma; above 8 each takes 16, and <see cref="Shift"/> is 1.</summary>
+    public int BitDepth = 8;
+
+    public int Shift;
+
     public int Width;
     public int Height;
 
@@ -118,20 +125,23 @@ internal sealed unsafe class DecodedPicture
         Width = frame.Format.Width;
         Height = frame.Format.Height;
         VideoPlaneLayout luma = frame.GetLayout(VideoPlane.Y);
-        StrideY = luma.Stride;
-        Y = Pointer(frame.GetPlane(VideoPlane.Y)) + luma.Origin;
+        BitDepth = frame.Format.BitDepth;
+        Shift = BitDepth > 8 ? 1 : 0;
+        StrideY = luma.Stride << Shift;
+        Y = Pointer(frame, VideoPlane.Y) + (luma.Origin << Shift);
         StrideC = 0;
         U = V = null;
         if (frame.Format.Subsampling != ChromaSubsampling.Monochrome)
         {
             VideoPlaneLayout chroma = frame.GetLayout(VideoPlane.U);
-            StrideC = chroma.Stride;
-            U = Pointer(frame.GetPlane(VideoPlane.U)) + chroma.Origin;
-            V = Pointer(frame.GetPlane(VideoPlane.V)) + chroma.Origin;
+            StrideC = chroma.Stride << Shift;
+            U = Pointer(frame, VideoPlane.U) + (chroma.Origin << Shift);
+            V = Pointer(frame, VideoPlane.V) + (chroma.Origin << Shift);
         }
     }
 
-    private static byte* Pointer(Span<byte> plane) => (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(plane));
+    private static byte* Pointer(VideoFrame frame, VideoPlane plane) => (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(
+        frame.Format.BytesPerSample == 1 ? frame.GetPlane(plane) : MemoryMarshal.AsBytes(frame.GetPlane16(plane))));
 
     public void Release()
     {
@@ -178,11 +188,11 @@ internal sealed unsafe class DecodedPicture
     {
         if (end > _padded)
         {
-            Pad(Y, StrideY, Width, Height, Border, _padded, end);
+            Pad(Y, StrideY, Width, Height, Border, Shift, _padded, end);
             if (U != null)
             {
-                Pad(U, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
-                Pad(V, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+                Pad(U, StrideC, Width / 2, Height / 2, Border / 2, Shift, _padded / 2, end / 2);
+                Pad(V, StrideC, Width / 2, Height / 2, Border / 2, Shift, _padded / 2, end / 2);
             }
 
             _padded = end;
@@ -192,35 +202,47 @@ internal sealed unsafe class DecodedPicture
     /// <summary>The left and right borders of one field's lines, so that the other field can predict from it.</summary>
     public void PadFieldSides(int parity)
     {
-        PadSides(Y + (parity * StrideY), 2 * StrideY, Width, Height / 2, Border);
+        PadSides(Y + (parity * StrideY), 2 * StrideY, Width, Height / 2, Border, Shift);
         if (U != null)
         {
-            PadSides(U + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
-            PadSides(V + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
+            PadSides(U + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2, Shift);
+            PadSides(V + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2, Shift);
         }
     }
 
-    private static void PadSides(byte* plane, int stride, int width, int height, int border)
+    // Strides are in bytes, widths and borders in samples.
+    private static void PadSides(byte* plane, int stride, int width, int height, int border, int shift)
     {
         for (int y = 0; y < height; y++)
         {
-            byte* row = plane + (y * stride);
-            new Span<byte>(row - border, border).Fill(row[0]);
-            new Span<byte>(row + width, border).Fill(row[width - 1]);
+            PadLine(plane + (y * stride), width, border, shift);
         }
     }
 
-    private static void Pad(byte* plane, int stride, int width, int height, int border, int from, int to)
+    private static void PadLine(byte* row, int width, int border, int shift)
     {
-        for (int y = from; y < to; y++)
+        if (shift == 0)
         {
-            byte* row = plane + (y * stride);
             new Span<byte>(row - border, border).Fill(row[0]);
             new Span<byte>(row + width, border).Fill(row[width - 1]);
         }
+        else
+        {
+            ushort* samples = (ushort*)row;
+            new Span<ushort>(samples - border, border).Fill(samples[0]);
+            new Span<ushort>(samples + width, border).Fill(samples[width - 1]);
+        }
+    }
 
-        int length = width + (2 * border);
-        byte* first = plane - border;
+    private static void Pad(byte* plane, int stride, int width, int height, int border, int shift, int from, int to)
+    {
+        for (int y = from; y < to; y++)
+        {
+            PadLine(plane + (y * stride), width, border, shift);
+        }
+
+        int length = (width + (2 * border)) << shift;
+        byte* first = plane - (border << shift);
         byte* last = first + ((height - 1) * stride);
         for (int y = 1; y <= border; y++)
         {
