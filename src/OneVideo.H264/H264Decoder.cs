@@ -39,7 +39,6 @@ internal sealed class H264Decoder : IVideoDecoder
     private DecodedPicture? _current;
     private DecodedPicture? _missing;
     private Sps? _activeSps;
-    private Pps? _activePps;
     private int _lastFirstMb;
     private int _nextId;
     private TimeSpan _timestamp;
@@ -267,15 +266,17 @@ internal sealed class H264Decoder : IVideoDecoder
         }
     }
 
+    // Streams repeat their parameter sets; only a changed one is parsed again.
     private void ReadSps(RbspReader r)
     {
         ReadOnlySpan<byte> bytes = r.Data.AsSpan(0, r.Length);
-        Sps sps = Sps.Parse(ref r);
-        if (!bytes.SequenceEqual(_spsBytes[sps.Id]))
+        RbspReader probe = r;
+        probe.Skip(24); // profile_idc, constraint flags, level_idc
+        int id = probe.Ue(31, "seq_parameter_set_id");
+        if (!bytes.SequenceEqual(_spsBytes[id]))
         {
-            // Streams repeat their parameter sets; only a changed one is replaced.
-            _spsBytes[sps.Id] = bytes.ToArray();
-            _sps[sps.Id] = sps;
+            _sps[id] = Sps.Parse(ref r);
+            _spsBytes[id] = bytes.ToArray();
         }
     }
 
@@ -404,8 +405,13 @@ internal sealed class H264Decoder : IVideoDecoder
         }
 
         _activeSps = sps;
-        _activePps = pps;
         _dpb.Configure(sps);
+        if (header.IsIdr)
+        {
+            // Nothing earlier is a reference any more, whatever a damaged stream's IDR slices go on to ask for.
+            _dpb.UnmarkAll();
+        }
+
         bool complete = _dpb.FillFrameNumGap(header, sps, _newMissingFrame);
 
         DecodedPicture picture = NewPicture(clear: false);
@@ -421,10 +427,20 @@ internal sealed class H264Decoder : IVideoDecoder
         frame.Timestamp = _timestamp;
         frame.Duration = _duration;
 
+        _state.Reset(sps.WidthInMbs, sps.HeightInMbs);
+        try
+        {
+            _slices.StartPicture(_state, picture, sps, pps);
+        }
+        catch (VideoException)
+        {
+            _dpb.Recycle(picture);
+            throw;
+        }
+
+        // Only now: a picture is current once the slice decoder is ready for its slices.
         _current = picture;
         _lastFirstMb = -1;
-        _state.Reset(sps.WidthInMbs, sps.HeightInMbs);
-        _slices.StartPicture(_state, picture, sps, pps);
     }
 
     /// <summary>A picture of the active size, outside the buffer. Cleared, it serves as a stand-in for a missing frame.</summary>

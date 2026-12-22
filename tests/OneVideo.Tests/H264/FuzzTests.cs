@@ -1,0 +1,174 @@
+using System.Diagnostics;
+using RecursiveAI.OneVideo.H264;
+using RecursiveAI.OneVideo.Tests.Conformance;
+
+namespace RecursiveAI.OneVideo.Tests.H264;
+
+/// <summary>
+/// Mutated conformance streams must end in typed errors or concealed frames. ONEVIDEO_FUZZ_SECONDS lengthens the run and
+/// ONEVIDEO_FUZZ_SEED moves it; a failure names the seed of its case.
+/// </summary>
+public sealed class FuzzTests
+{
+    private static readonly string[] Seeds =
+    [
+        "AUD_MW_E", "BA1_FT_C", "BA3_SVA_C", "BAMQ1_JVC_C", "CABA3_TOSHIBA_E", "CABREF3_Sand_D", "CAMP_MOT_MBAFF_L30", "CAPCM1_Sand_E",
+        "CAPM3_Sony_D", "CAWP1_TOSHIBA_E", "CAPCMNL1_Sand_E", "CVFC1_Sony_C", "CVPCMNL1_SVA_C", "CVSEFDFT3_Sony_E", "CVWP5_TOSHIBA_E",
+        "FRExt1_Panasonic_D", "FRExt3_Panasonic_E", "FRExt_MMCO4_Sony_B", "HCHP1_HHI_B", "HPCALQ_BRCM_B", "HPCV_BRCM_A", "MIDR_MW_D",
+        "MPS_MW_A", "MR1_BT_A", "MR2_TANDBERG_E", "MR3_TANDBERG_B", "MR5_TANDBERG_C", "MV1_BRCM_D", "NRF_MW_E", "SVA_NL2_E", "freh1_b",
+        "CACQP3_Sony_D", "cabac_mot_frm0_full", "cavlc_mot_frm0_full_B",
+    ];
+
+    private const int UnitsPerCase = 60;
+
+    [Fact]
+    public void MutatedStreamsNeverEscapeTheTypedErrors()
+    {
+        string? root = Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS");
+        Assert.SkipWhen(string.IsNullOrEmpty(root), "ONEVIDEO_CORPUS is not set.");
+        List<TestPacket[]> streams = [];
+        foreach (string name in Seeds)
+        {
+            string directory = Path.Combine(root!, "h264", name);
+            string? file = Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                    .FirstOrDefault(f => Path.GetExtension(f).ToLowerInvariant() is ".264" or ".h264" or ".jsv" or ".jvt" or ".avc" or ".26l")
+                : null;
+            if (file is not null)
+            {
+                streams.Add([.. PacketReaders.AnnexB(File.ReadAllBytes(file)).Take(UnitsPerCase)]);
+            }
+        }
+
+        Assert.NotEmpty(streams);
+        int seconds = Setting("ONEVIDEO_FUZZ_SECONDS");
+        int seed = Setting("ONEVIDEO_FUZZ_SEED");
+        Stopwatch clock = Stopwatch.StartNew();
+        int cases = seconds > 0 ? int.MaxValue : 400;
+        VideoDecoderOptions options = new() { MaxWidth = 1920, MaxHeight = 1088, MaxFrameMemory = 1 << 27 };
+        for (int i = 0; i < cases && (seconds == 0 || clock.Elapsed.TotalSeconds < seconds); i++)
+        {
+            int current = seed + i;
+            try
+            {
+                Run(streams[current % streams.Count], new Random(current), options);
+            }
+            catch (Exception error) when (error is not VideoException)
+            {
+                Assert.Fail($"seed {current} ({Seeds[current % streams.Count]}): {error}");
+            }
+        }
+    }
+
+    private static int Setting(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : 0;
+
+    private static void Run(TestPacket[] stream, Random random, VideoDecoderOptions options)
+    {
+        using IVideoDecoder decoder = new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), options);
+        int rate = random.Next(1, 40);
+        foreach (TestPacket packet in stream)
+        {
+            byte[] data = packet.Data;
+            if (random.Next(100) < rate)
+            {
+                data = Mutate(data, stream, random);
+            }
+
+            if (random.Next(200) == 0)
+            {
+                decoder.Flush();
+            }
+
+            try
+            {
+                while (!decoder.TrySend(new VideoPacket(data, packet.Timestamp)))
+                {
+                    Receive(decoder);
+                }
+            }
+            catch (VideoException)
+            {
+                // The packet is consumed and the decoder stays usable.
+            }
+
+            Receive(decoder);
+        }
+
+        decoder.Drain();
+        Receive(decoder);
+    }
+
+    private static void Receive(IVideoDecoder decoder)
+    {
+        while (decoder.TryReceive(out VideoFrame? frame))
+        {
+            using (frame)
+            {
+                // Reading the whole visible area faults if a frame or its visible rectangle is inconsistent.
+                ConformanceHarness.Write(frame, Stream.Null);
+            }
+        }
+    }
+
+    private static byte[] Mutate(byte[] data, TestPacket[] stream, Random random)
+    {
+        if (data.Length == 0)
+        {
+            return data;
+        }
+
+        byte[] copy = [.. data];
+        switch (random.Next(8))
+        {
+            case 0: // Bit flips anywhere.
+                for (int i = random.Next(1, 8); i > 0; i--)
+                {
+                    copy[random.Next(copy.Length)] ^= (byte)(1 << random.Next(8));
+                }
+
+                return copy;
+            case 1: // Bit flips in the headers.
+                for (int i = random.Next(1, 4); i > 0; i--)
+                {
+                    copy[random.Next(Math.Min(copy.Length, 24))] ^= (byte)(1 << random.Next(8));
+                }
+
+                return copy;
+            case 2: // Truncation.
+                return copy[..random.Next(copy.Length)];
+            case 3: // Loss.
+                return [];
+            case 4: // Another access unit's bytes, out of order.
+                return stream[random.Next(stream.Length)].Data;
+            case 5: // A splice.
+                byte[] other = stream[random.Next(stream.Length)].Data;
+                return [.. copy[..random.Next(copy.Length)], .. other[random.Next(other.Length)..]];
+            case 6: // A run of junk, or of zeros.
+            {
+                int at = random.Next(copy.Length);
+                Span<byte> run = copy.AsSpan(at, random.Next(copy.Length - at));
+                if (random.Next(2) == 0)
+                {
+                    random.NextBytes(run);
+                }
+                else
+                {
+                    run.Fill(random.Next(2) == 0 ? (byte)0 : (byte)255);
+                }
+
+                return copy;
+            }
+
+            default: // Bit flips in every NAL unit's header.
+                for (int i = 3; i + 4 < copy.Length; i++)
+                {
+                    if (copy[i - 3] == 0 && copy[i - 2] == 0 && copy[i - 1] == 1)
+                    {
+                        copy[i + random.Next(Math.Min(6, copy.Length - i))] ^= (byte)(1 << random.Next(8));
+                    }
+                }
+
+                return copy;
+        }
+    }
+}

@@ -318,6 +318,7 @@ internal sealed class Pps
     public bool Transform8x8Mode;
     private byte[] _rbsp = [];
     private int _tailPosition = -1;
+    private (Sps Sps, ScalingMatrices Scaling, int ChromaQpOffsetCr)? _resolved;
 
     public static Pps Parse(ref RbspReader r)
     {
@@ -368,6 +369,12 @@ internal sealed class Pps
             return sps.Scaling;
         }
 
+        if (_resolved is { } known && known.Sps == sps)
+        {
+            chromaQpOffsetCr = known.ChromaQpOffsetCr;
+            return known.Scaling;
+        }
+
         RbspReader r = new(_rbsp, _rbsp.Length - RbspReader.Padding);
         r.Skip(_tailPosition);
         ScalingMatrices scaling = sps.Scaling;
@@ -378,6 +385,7 @@ internal sealed class Pps
         }
 
         chromaQpOffsetCr = r.Se(-12, 12, "second_chroma_qp_index_offset");
+        _resolved = (sps, scaling, chromaQpOffsetCr);
         return scaling;
     }
 }

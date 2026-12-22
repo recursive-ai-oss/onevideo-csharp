@@ -317,12 +317,8 @@ internal sealed class DecodedPictureBuffer
                 picture = FindShortTerm(noWrap > header.FrameNum ? noWrap - max : noWrap);
             }
 
-            if (picture is null)
-            {
-                throw new VideoDataException("A reference list modification names a picture that is not held.");
-            }
-
-            // Insert at index, shifting the rest up and dropping the later copy.
+            // Insert at index, shifting the rest up and dropping the later copy. A picture that is not held, as after joining
+            // a stream part way or losing frames, leaves an entry without one, which conceals what is predicted from it.
             for (int i = active; i > index; i--)
             {
                 entries[i] = entries[i - 1];
@@ -332,7 +328,7 @@ internal sealed class DecodedPictureBuffer
             int to = index + 1;
             for (int from = index + 1; from <= active; from++)
             {
-                if (entries[from] != picture)
+                if (picture is null || entries[from] != picture)
                 {
                     entries[to++] = entries[from];
                 }
@@ -416,7 +412,7 @@ internal sealed class DecodedPictureBuffer
         }
     }
 
-    private void UnmarkAll()
+    public void UnmarkAll()
     {
         foreach (DecodedPicture picture in _pictures)
         {
