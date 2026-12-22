@@ -178,6 +178,7 @@ internal sealed class Rig : IDisposable
         decoders.Register(new FakeCodecFactory(VideoCodec.Vp9));
         decoders.Register(new FakeCodecFactory(VideoCodec.H264));
         decoders.Register(new Vp8DecoderFactory());
+        decoders.Register(new RecursiveAI.OneVideo.Av1.Av1DecoderFactory());
         if (realCodecs)
         {
             // The newest registration wins over the stand-ins.
