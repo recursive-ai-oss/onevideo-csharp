@@ -1,0 +1,8 @@
+artifacts/
+bin/
+obj/
+TestResults/
+BenchmarkDotNet.Artifacts/
+.cache/
+.vs/
+*.user
