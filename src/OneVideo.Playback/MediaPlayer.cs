@@ -23,9 +23,13 @@ public sealed partial class MediaPlayer : IDisposable
     private static readonly TimeSpan TimeUpdateInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan StalledAfter = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan Slack = TimeSpan.FromMilliseconds(1);
+    private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(350);
 
     private readonly MediaPlayerOptions _options;
-    private readonly Queue<MediaPlayerEvent> _events = new(32);
+    private readonly Queue<Pending> _events = new(32);
+    private readonly List<MediaTimeRange> _played = [];
+    private TaskCompletionSource? _playPromise;
+    private double _defaultRate = 1;
 
     private IMediaSource? _source;
     private VideoPipeline? _video;
@@ -62,6 +66,12 @@ public sealed partial class MediaPlayer : IDisposable
     }
 
     /// <summary>A media element event, raised from <see cref="Update"/>.</summary>
+    /// <remarks>
+    /// Events arrive one at a time in the order the HTML standard queues them. As in a browser, a handler reads the state as it is
+    /// now. What calls such as <see cref="Seek"/> or an open queued is delivered before playback moves on, so a handler of
+    /// <c>seeking</c> sees <see cref="Seeking"/> true and one of <c>loadedmetadata</c> sees <see cref="MediaReadyState.HaveMetadata"/>.
+    /// Events of one later step of playback arrive together, after the state has taken the whole step.
+    /// </remarks>
     public event Action<MediaPlayerEvent>? Event;
 
     /// <summary>How much is ready.</summary>
@@ -79,6 +89,19 @@ public sealed partial class MediaPlayer : IDisposable
     /// <summary>The fatal error, if one happened.</summary>
     public MediaError? Error { get; private set; }
 
+    /// <summary>What <c>HTMLMediaElement.networkState</c> says.</summary>
+    public MediaNetworkState NetworkState { get; private set; }
+
+    /// <summary>The stretches that have been played.</summary>
+    public IReadOnlyList<MediaTimeRange> Played
+    {
+        get
+        {
+            Tick();
+            return _played.ToArray();
+        }
+    }
+
     /// <summary>The duration, or null while unknown.</summary>
     public TimeSpan? Duration { get; private set; }
 
@@ -88,7 +111,7 @@ public sealed partial class MediaPlayer : IDisposable
         get
         {
             Tick();
-            return _position;
+            return _startAt ?? _position;
         }
 
         set => Seek(value);
@@ -120,7 +143,7 @@ public sealed partial class MediaPlayer : IDisposable
         set
         {
             ThrowIfDisposed();
-            if (value != 0 && !(value >= MinRate && value <= MaxRate))
+            if (!IsSupportedRate(value))
             {
                 throw new NotSupportedException($"Playback rate {value} is not supported.");
             }
@@ -139,6 +162,21 @@ public sealed partial class MediaPlayer : IDisposable
 
             SyncOutput();
             Raise(MediaPlayerEvent.RateChange);
+        }
+    }
+
+    /// <summary>The rate <see cref="PlaybackRate"/> returns to when a source is opened or closed.</summary>
+    public double DefaultPlaybackRate
+    {
+        get => _defaultRate;
+        set
+        {
+            ThrowIfDisposed();
+            if (value != _defaultRate)
+            {
+                _defaultRate = value;
+                Raise(MediaPlayerEvent.RateChange);
+            }
         }
     }
 
@@ -210,17 +248,39 @@ public sealed partial class MediaPlayer : IDisposable
         Load(() => new StreamMediaSource(stream, leaveOpen));
     }
 
-    /// <summary>Stops and forgets the source. Events not yet raised are discarded, and the rate returns to 1.</summary>
+    /// <summary>
+    /// Stops and forgets the source, as <c>load()</c> does before it loads another. Events not yet raised are discarded, a pending
+    /// <see cref="Play"/> is canceled and the rate returns to <see cref="DefaultPlaybackRate"/>.
+    /// </summary>
     public void Close()
     {
         ThrowIfDisposed();
         bool had = _video is not null || _audio is not null || _mse is not null || Error is not null;
         bool abort = had && Error?.Code != MediaErrorCode.SourceNotSupported;
         bool moved = had && _position != TimeSpan.Zero;
-        bool rateChanged = _rate != 1;
         Release();
+
+        // Promises that queued events would have settled are settled all the same, first.
+        for (int pending = _events.Count; pending > 0; pending--)
+        {
+            Pending dropped = _events.Dequeue();
+            if (dropped.Promise is not null)
+            {
+                _events.Enqueue(new Pending(null, dropped.Promise, dropped.Outcome));
+            }
+        }
+
+        // With nothing loaded, a Play() still stands for the source that comes next.
+        if (had)
+        {
+            Paused = true;
+            if (TakePromise() is { } promise)
+            {
+                _events.Enqueue(new Pending(null, promise, PlayOutcome.Aborted));
+            }
+        }
+
         Reset();
-        _events.Clear();
         if (abort)
         {
             Raise(MediaPlayerEvent.Abort);
@@ -231,25 +291,36 @@ public sealed partial class MediaPlayer : IDisposable
             Raise(MediaPlayerEvent.Emptied);
         }
 
+        if (_detached.Count > 0)
+        {
+            _events.Enqueue(new Pending(null, SourceTasks: true));
+        }
+
         if (moved)
         {
             Raise(MediaPlayerEvent.TimeUpdate);
         }
 
-        if (rateChanged)
+        double rate = IsSupportedRate(_defaultRate) ? _defaultRate : 1;
+        if (_rate != rate)
         {
-            _rate = 1;
+            _rate = rate;
             Raise(MediaPlayerEvent.RateChange);
         }
     }
 
     /// <summary>Starts or resumes playback; from the end, starts over.</summary>
-    public void Play()
+    /// <returns>
+    /// The promise of <c>play()</c>. It completes from <see cref="Update"/>, right after the event that settles it: successfully
+    /// with <c>playing</c>; canceled (<c>AbortError</c>) by a pause, the end or a new source; faulted with
+    /// <see cref="NotSupportedException"/> (<c>NotSupportedError</c>) when the source cannot be played. Disposing cancels it at once.
+    /// </returns>
+    public Task Play()
     {
         ThrowIfDisposed();
         if (Error?.Code == MediaErrorCode.SourceNotSupported)
         {
-            return;
+            return Task.FromException(new NotSupportedException("The source is not supported."));
         }
 
         Tick();
@@ -259,15 +330,29 @@ public sealed partial class MediaPlayer : IDisposable
         }
 
         _output?.Start();
-        if (!Paused)
+        _playPromise ??= new TaskCompletionSource();
+        Task task = _playPromise.Task;
+        if (Paused)
         {
-            return;
+            Paused = false;
+            Raise(MediaPlayerEvent.Play);
+            if (ReadyState >= MediaReadyState.HaveFutureData)
+            {
+                RaisePlaying();
+            }
+            else
+            {
+                Raise(MediaPlayerEvent.Waiting);
+            }
+
+            SyncOutput();
+        }
+        else if (ReadyState >= MediaReadyState.HaveFutureData)
+        {
+            _events.Enqueue(new Pending(null, TakePromise(), PlayOutcome.Resolved));
         }
 
-        Paused = false;
-        Raise(MediaPlayerEvent.Play);
-        Raise(ReadyState >= MediaReadyState.HaveFutureData ? MediaPlayerEvent.Playing : MediaPlayerEvent.Waiting);
-        SyncOutput();
+        return task;
     }
 
     /// <summary>Holds the position.</summary>
@@ -283,7 +368,7 @@ public sealed partial class MediaPlayer : IDisposable
         Paused = true;
         SyncOutput();
         Raise(MediaPlayerEvent.TimeUpdate);
-        Raise(MediaPlayerEvent.Pause);
+        RaisePause();
     }
 
     /// <summary>Moves the position. A new seek replaces one still in progress.</summary>
@@ -295,14 +380,25 @@ public sealed partial class MediaPlayer : IDisposable
         if (ReadyState == MediaReadyState.HaveNothing || Error is not null)
         {
             // HTML's default playback start position: a media source often loads after the page has chosen where to start.
-            _startAt = _mse is not null && Error is null ? time : null;
+            _startAt = _mse is not null && Error is null ? (time < TimeSpan.Zero ? TimeSpan.Zero : time) : null;
             return;
         }
 
         Tick();
         TimeSpan duration = Duration ?? TimeSpan.MaxValue;
-        _position = time < TimeSpan.Zero ? TimeSpan.Zero : time > duration ? duration : time;
-        bool wasPlaying = Advancing;
+        time = time < TimeSpan.Zero ? TimeSpan.Zero : time > duration ? duration : time;
+        if (_mse is { } source)
+        {
+            // HTML drops a seek when nothing is seekable. A stream of unbounded duration is in that state until its first media,
+            // which is where a page's chosen start position arrives, so the requested time is kept instead.
+            MediaTimeRange[] seekable = source.Seekable();
+            if (seekable.Length > 0)
+            {
+                time = Nearest(seekable, time, _position);
+            }
+        }
+
+        _position = time;
         Seeking = true;
         Ended = false;
         _endReached = false;
@@ -315,20 +411,21 @@ public sealed partial class MediaPlayer : IDisposable
             _audio?.Seek(_position, _rate);
         }
 
-        ReadyState = MediaReadyState.HaveMetadata;
-        SyncOutput();
         Raise(MediaPlayerEvent.Seeking);
-        if (wasPlaying)
-        {
-            Raise(MediaPlayerEvent.Waiting);
-        }
-
+        SetReadyState(MediaReadyState.HaveMetadata);
+        SyncOutput();
         Wake();
     }
 
     /// <summary>Moves the position and states forward to now and raises the events that follow.</summary>
     public void Update()
     {
+        // What calls made since the last update queued goes out first, so handlers see the state those calls left.
+        for (int round = 0; round < 4 && _events.Count > 0; round++)
+        {
+            Deliver();
+        }
+
         if (_disposed)
         {
             return;
@@ -344,15 +441,18 @@ public sealed partial class MediaPlayer : IDisposable
         Pump();
         if (Evaluate())
         {
-            // A loop seek: decode for the new position as well.
+            // A loop seek. Its events go out while it is still under way; then decode for the new position as well.
+            Deliver();
+            if (_disposed)
+            {
+                return;
+            }
+
             Pump();
             Evaluate();
         }
 
-        for (int pending = _events.Count; pending > 0 && !_disposed && _events.Count > 0; pending--)
-        {
-            Event?.Invoke(_events.Dequeue());
-        }
+        Deliver();
     }
 
     /// <summary>
@@ -381,7 +481,12 @@ public sealed partial class MediaPlayer : IDisposable
         {
             _disposed = true;
             Release();
-            _events.Clear();
+            while (_events.TryDequeue(out Pending dropped))
+            {
+                dropped.Promise?.TrySetCanceled();
+            }
+
+            TakePromise()?.TrySetCanceled();
         }
     }
 
@@ -389,7 +494,7 @@ public sealed partial class MediaPlayer : IDisposable
     internal void Open(IVideoFeed? video, IAudioFeed? audio, TimeSpan? duration)
     {
         Close();
-        Raise(MediaPlayerEvent.LoadStart);
+        StartLoad();
         try
         {
             Attach(video, audio, duration);
@@ -403,7 +508,7 @@ public sealed partial class MediaPlayer : IDisposable
     private void Load(Func<IMediaSource> open)
     {
         Close();
-        Raise(MediaPlayerEvent.LoadStart);
+        StartLoad();
         FileVideoFeed? video = null;
         FileAudioFeed? audio = null;
         MediaFile? file = null;
@@ -446,6 +551,12 @@ public sealed partial class MediaPlayer : IDisposable
         {
             file?.Dispose();
         }
+    }
+
+    private void StartLoad()
+    {
+        NetworkState = MediaNetworkState.Loading;
+        Raise(MediaPlayerEvent.LoadStart);
     }
 
     private void Attach(IVideoFeed? video, IAudioFeed? audio, TimeSpan? duration)
@@ -538,10 +649,24 @@ public sealed partial class MediaPlayer : IDisposable
         // HTML: whatever stops a source from loading, unreadable included, is "not supported"; later failures say which kind.
         MediaErrorCode code = loading ? MediaErrorCode.SourceNotSupported
             : e is IOException or UnauthorizedAccessException ? MediaErrorCode.Network : MediaErrorCode.Decode;
-        Error = new MediaError(code, e.Message, e);
+        SetError(new MediaError(code, e.Message, e));
+    }
+
+    private void SetError(MediaError error)
+    {
+        Error = error;
         Seeking = false;
         SyncOutput();
-        Raise(MediaPlayerEvent.Error);
+        if (error.Code == MediaErrorCode.SourceNotSupported)
+        {
+            NetworkState = MediaNetworkState.NoSource;
+            _events.Enqueue(new Pending(MediaPlayerEvent.Error, TakePromise(), PlayOutcome.Unsupported));
+        }
+        else
+        {
+            NetworkState = MediaNetworkState.Idle;
+            Raise(MediaPlayerEvent.Error);
+        }
     }
 
     // Moves the position to now. Every entry point calls this before it changes anything the position depends on.
@@ -581,6 +706,31 @@ public sealed partial class MediaPlayer : IDisposable
         {
             _position = end;
         }
+
+        AddPlayed(before, _position);
+    }
+
+    private void AddPlayed(TimeSpan from, TimeSpan to)
+    {
+        if (to <= from)
+        {
+            return;
+        }
+
+        int at = 0;
+        while (at < _played.Count && _played[at].End < from)
+        {
+            at++;
+        }
+
+        while (at < _played.Count && _played[at].Start <= to)
+        {
+            from = _played[at].Start < from ? _played[at].Start : from;
+            to = _played[at].End > to ? _played[at].End : to;
+            _played.RemoveAt(at);
+        }
+
+        _played.Insert(at, new MediaTimeRange(from, to));
     }
 
     // Known once every track that is playing has been decoded to its end.
@@ -701,11 +851,16 @@ public sealed partial class MediaPlayer : IDisposable
         }
 
         bool seekDone = Seeking && _primed;
-        SetReadyState(Seeking && !_primed ? MediaReadyState.HaveMetadata
+        MediaReadyState state = Seeking && !_primed ? MediaReadyState.HaveMetadata
             : !current ? MediaReadyState.HaveMetadata
             : !_primed ? MediaReadyState.HaveCurrentData
             : waiting ? MediaReadyState.HaveFutureData
-            : MediaReadyState.HaveEnoughData);
+            : MediaReadyState.HaveEnoughData;
+
+        // HTML: playback that has ended has nothing to advance to.
+        bool ending = (!Seeking || seekDone) && MediaEnd() is { } last && _position >= last - Slack && !(Loop && last > TimeSpan.Zero)
+            && (_video is null || _video.Primed);
+        SetReadyState(ending && state > MediaReadyState.HaveCurrentData ? MediaReadyState.HaveCurrentData : state, ending);
         if (seekDone)
         {
             Seeking = false;
@@ -733,6 +888,11 @@ public sealed partial class MediaPlayer : IDisposable
         if (!Seeking && !_endReached && MediaEnd() is { } end && _position >= end - Slack
             && (_video is null || _video.Primed))
         {
+            if (Advancing)
+            {
+                AddPlayed(_position, end);
+            }
+
             _position = end;
             _video?.Advance(end);
             _endReached = true;
@@ -755,14 +915,14 @@ public sealed partial class MediaPlayer : IDisposable
                 if (!Paused)
                 {
                     Paused = true;
-                    Raise(MediaPlayerEvent.Pause);
+                    RaisePause();
                 }
 
                 Raise(MediaPlayerEvent.Ended);
             }
         }
 
-        if (Advancing && _options.Clock.GetElapsedTime(_lastTimeUpdate, now) >= TimeUpdateInterval)
+        if (Advancing && _rate > 0 && _options.Clock.GetElapsedTime(_lastTimeUpdate, now) >= TimeUpdateInterval)
         {
             _lastTimeUpdate = now;
             Raise(MediaPlayerEvent.TimeUpdate);
@@ -772,7 +932,8 @@ public sealed partial class MediaPlayer : IDisposable
         return looped;
     }
 
-    private void SetReadyState(MediaReadyState state)
+    // The events of HTML's ready state changes.
+    private void SetReadyState(MediaReadyState state, bool ending = false)
     {
         MediaReadyState old = ReadyState;
         if (state == old)
@@ -792,7 +953,7 @@ public sealed partial class MediaPlayer : IDisposable
             Raise(MediaPlayerEvent.CanPlay);
             if (!Paused)
             {
-                Raise(MediaPlayerEvent.Playing);
+                RaisePlaying();
             }
         }
 
@@ -801,7 +962,7 @@ public sealed partial class MediaPlayer : IDisposable
             Raise(MediaPlayerEvent.CanPlayThrough);
         }
 
-        if (old >= MediaReadyState.HaveFutureData && state < MediaReadyState.HaveFutureData && !Paused && !Ended && !Seeking)
+        if (old >= MediaReadyState.HaveFutureData && state < MediaReadyState.HaveFutureData && !Paused && !Ended && !ending)
         {
             Raise(MediaPlayerEvent.TimeUpdate);
             Raise(MediaPlayerEvent.Waiting);
@@ -833,7 +994,91 @@ public sealed partial class MediaPlayer : IDisposable
         _audioWorker?.Wake();
     }
 
-    private void Raise(MediaPlayerEvent playerEvent) => _events.Enqueue(playerEvent);
+    private static bool IsSupportedRate(double rate) => rate == 0 || (rate >= MinRate && rate <= MaxRate);
+
+    // The position of the seekable ranges closest to the one asked for; of two as close, the one nearer to where playback is.
+    private static TimeSpan Nearest(MediaTimeRange[] ranges, TimeSpan time, TimeSpan current)
+    {
+        TimeSpan best = time;
+        long distance = long.MaxValue;
+        foreach (MediaTimeRange range in ranges)
+        {
+            TimeSpan candidate = time < range.Start ? range.Start : time > range.End ? range.End : time;
+            long away = Math.Abs((candidate - time).Ticks);
+            if (away < distance || (away == distance && Math.Abs((candidate - current).Ticks) < Math.Abs((best - current).Ticks)))
+            {
+                (best, distance) = (candidate, away);
+            }
+        }
+
+        return best;
+    }
+
+    private void Raise(MediaPlayerEvent playerEvent) => _events.Enqueue(new Pending(playerEvent));
+
+    // HTML's "notify about playing" and internal pause steps take the pending promises with their event.
+    private void RaisePlaying() => _events.Enqueue(new Pending(MediaPlayerEvent.Playing, TakePromise(), PlayOutcome.Resolved));
+
+    private void RaisePause() => _events.Enqueue(new Pending(MediaPlayerEvent.Pause, TakePromise(), PlayOutcome.Aborted));
+
+    private TaskCompletionSource? TakePromise()
+    {
+        TaskCompletionSource? promise = _playPromise;
+        _playPromise = null;
+        return promise;
+    }
+
+    // Raises what is queued now; what handlers queue waits for the next call.
+    private void Deliver()
+    {
+        for (int pending = _events.Count; pending > 0 && !_disposed && _events.Count > 0; pending--)
+        {
+            Pending next = _events.Dequeue();
+            if (next.SourceTasks)
+            {
+                RunDetachedTasks();
+            }
+
+            if (next.Event == MediaPlayerEvent.Suspend)
+            {
+                NetworkState = MediaNetworkState.Idle;
+            }
+
+            try
+            {
+                if (next.Event is { } playerEvent)
+                {
+                    Event?.Invoke(playerEvent);
+                }
+            }
+            finally
+            {
+                Settle(next);
+            }
+        }
+    }
+
+    private static void Settle(in Pending entry)
+    {
+        if (entry.Promise is not { } promise)
+        {
+            return;
+        }
+
+        switch (entry.Outcome)
+        {
+            case PlayOutcome.Resolved:
+                promise.TrySetResult();
+                break;
+            case PlayOutcome.Aborted:
+                promise.TrySetCanceled();
+                break;
+            default:
+                promise.TrySetException(new NotSupportedException("The source is not supported."));
+                _ = promise.Task.Exception; // a host that ignores the promise has nothing to observe
+                break;
+        }
+    }
 
     private void Release()
     {
@@ -850,7 +1095,10 @@ public sealed partial class MediaPlayer : IDisposable
     private void Reset()
     {
         ReadyState = MediaReadyState.HaveNothing;
-        Paused = true;
+        NetworkState = MediaNetworkState.Empty;
+        _played.Clear();
+        _progressDue = false;
+        _lastProgress = null;
         Seeking = Ended = false;
         Error = null;
         Duration = null;
@@ -863,4 +1111,15 @@ public sealed partial class MediaPlayer : IDisposable
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private enum PlayOutcome
+    {
+        Resolved,
+        Aborted,
+        Unsupported,
+    }
+
+    // One queued task: an event, what it settles, or the last tasks of a detached media source.
+    private readonly record struct Pending(
+        MediaPlayerEvent? Event, TaskCompletionSource? Promise = null, PlayOutcome Outcome = default, bool SourceTasks = false);
 }

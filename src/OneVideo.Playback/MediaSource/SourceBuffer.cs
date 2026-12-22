@@ -358,6 +358,7 @@ public sealed partial class SourceBuffer
         }
 
         _source.Changed();
+        _source.Received = true;
         Updating = false;
         Raise(SourceBufferEvent.Update);
         Raise(SourceBufferEvent.UpdateEnd);
