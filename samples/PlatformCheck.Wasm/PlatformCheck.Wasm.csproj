@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+
+  <!-- PlatformCheck in browser WASM, run under Node: dotnet publish, then node main.mjs in publish/wwwroot. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <Import Project="../PlatformCheck/PlatformCheck.props" />
+
+  <ItemGroup>
+    <Compile Include="../PlatformCheck/Program.cs" Link="Program.cs" />
+  </ItemGroup>
+
+</Project>

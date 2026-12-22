@@ -62,6 +62,7 @@ internal sealed partial class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
     // Guarded by the threads' lock: the frames being decoded, oldest first.
     private readonly List<Vp9FrameJob> _jobs = new(16);
     private readonly Stack<Vp9FrameJob> _freeJobs = new(16);
+    private int _largestData;
 
     // The parsing's, which one frame at a time has.
     private readonly Vp9ParseState _parse = new();
@@ -416,9 +417,11 @@ internal sealed partial class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
         {
             job.Header.CopyFrom(header);
             job.Prepare();
+            // Which job gets which frame depends on timing, so a job that must grow takes the largest size any has needed.
+            _largestData = Math.Max(_largestData, data.Length);
             if (job.Data.Length < data.Length)
             {
-                job.Data = new byte[Math.Max(data.Length, 2 * job.Data.Length)];
+                job.Data = new byte[Math.Max(_largestData, 2 * job.Data.Length)];
             }
 
             data.CopyTo(job.Data);

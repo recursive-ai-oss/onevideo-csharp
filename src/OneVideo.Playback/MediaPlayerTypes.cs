@@ -173,9 +173,14 @@ public sealed record MediaPlayerOptions
 
     /// <summary>
     /// True to decode on the thread that calls <see cref="MediaPlayer.Update"/> instead of on worker threads. Each update then finishes all
-    /// decoding the current position needs, so the frame at a time is available at once. For headless use, tests and single-threaded hosts.
+    /// decoding the current position needs, so the frame at a time is available at once. For headless use, tests and single-threaded hosts. Always true
+    /// in a browser, which cannot start threads.
     /// </summary>
-    public bool DecodeOnCallerThread { get; init; }
+    public bool DecodeOnCallerThread
+    {
+        get => field || OperatingSystem.IsBrowser();
+        init;
+    }
 
     /// <summary>Decoded frames kept ahead of the current position, at least 2.</summary>
     public int VideoQueueLength { get; init; } = 4;

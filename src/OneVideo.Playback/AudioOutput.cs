@@ -22,7 +22,21 @@ internal sealed class AudioOutput : IDisposable
     {
         _pipeline = pipeline;
         _clock = clock;
-        Device = AudioOutputDevice.Open(Render, new DeviceStreamOptions { SampleRate = AudioPipeline.OutputRate, Channels = 2 }, backend);
+        Device = AudioOutputDevice.Open(Render, new DeviceStreamOptions { SampleRate = AudioPipeline.OutputRate, Channels = 2 }, backend ?? SilentInBrowser());
+    }
+
+    // The system's audio backend starts a thread for its device, which a browser cannot do. A manual backend with no devices
+    // starts none and reads as having no device, so playback runs silently on the clock. A host can pass its own.
+    private static ManualBackend? SilentInBrowser()
+    {
+        if (!OperatingSystem.IsBrowser())
+        {
+            return null;
+        }
+
+        var backend = new ManualBackend();
+        backend.SetDevices([]);
+        return backend;
     }
 
     public AudioOutputDevice Device { get; }

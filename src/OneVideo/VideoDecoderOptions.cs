@@ -5,7 +5,7 @@ public sealed record VideoDecoderOptions
 {
     public static VideoDecoderOptions Default { get; } = new();
 
-    /// <summary>Threads to decode with; 0 uses one per processor. Output is the same at every count.</summary>
+    /// <summary>Threads to decode with; 0 uses one per processor. Output is the same at every count. A browser decodes with one.</summary>
     public int ThreadCount { get; init; }
 
     public int MaxWidth { get; init; } = 8192;
@@ -18,7 +18,9 @@ public sealed record VideoDecoderOptions
     /// <summary>Most frame memory one decoder may hold.</summary>
     public long MaxFrameMemory { get; init; } = 1L << 30;
 
-    public int EffectiveThreadCount => ThreadCount > 0 ? ThreadCount : Environment.ProcessorCount;
+    public int EffectiveThreadCount =>
+        // Browser WASM cannot start threads.
+        OperatingSystem.IsBrowser() ? 1 : ThreadCount > 0 ? ThreadCount : Environment.ProcessorCount;
 
     /// <summary>Throws unless a picture of this size is within the limits. Decoders call it before allocating anything for one.</summary>
     public void CheckPictureSize(int width, int height)

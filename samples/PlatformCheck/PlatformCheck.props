@@ -1,0 +1,19 @@
+<Project>
+
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/OneVideo/OneVideo.csproj" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/OneVideo.H264/OneVideo.H264.csproj" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
+    <!-- Analyses everything in the packages for trimming and AOT, not only what this program calls. -->
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo.H264" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo.Playback" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)Clips/*" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/OneVideo.Tests/Conformance/PacketReaders.cs" Link="PacketReaders.cs" />
+    <PackageReference Include="RecursiveAI.OneMedia" />
+  </ItemGroup>
+
+</Project>
