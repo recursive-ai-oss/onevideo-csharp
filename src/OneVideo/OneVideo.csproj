@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>RecursiveAI.OneVideo</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo</RootNamespace>
+    <PackageId>RecursiveAI.OneVideo</PackageId>
+    <Description>Video decoding for .NET in managed code: decoder interface, frames and codecs.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+
+    <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
+  </ItemGroup>
+
+</Project>
