@@ -130,6 +130,33 @@ public sealed class Vp9DepthAndAlphaTests
         }
     }
 
+    // The bitstream says BT.2020; only the container can say PQ. Both have to reach the frame for it to be tone mapped.
+    [Fact]
+    public void APlayedHdrFileSaysHowItIsToBeShown()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, Vp9Streams.HdrMp4);
+            using var rig = new Rig(audio: false, realCodecs: true);
+            rig.Player.Open(path);
+            rig.Player.Update();
+            Assert.Null(rig.Player.Error);
+            Assert.True(rig.Player.TryGetFrame(out VideoFrame? frame));
+            using (frame)
+            {
+                Assert.Equal(10, frame.Format.BitDepth);
+                Assert.Equal(
+                    (ColorPrimaries.Bt2020, TransferCharacteristics.Pq, MatrixCoefficients.Bt2020NonConstant, false),
+                    (frame.Color.Primaries, frame.Color.Transfer, frame.Color.Matrix, frame.Color.FullRange));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static IVideoDecoder Create(int threads) => Vp9TestStreams.CreateDecoder(new VideoDecoderOptions { ThreadCount = threads });
 
     private static TestPacket[] Packets(byte[] webm) => Vp8DecoderTests.WebM(webm);
