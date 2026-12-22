@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using OneAudio;
 using RecursiveAI.OneMedia;
 using RecursiveAI.OneMedia.Audio;
@@ -121,9 +122,8 @@ internal sealed class FileVideoFeed : IVideoFeed
 
 /// <summary>The audio track of a file, decoded by OneAudio.</summary>
 /// <remarks>
-/// A seek uses the decoder's own when that works. Where it does not (Vorbis from a container has none; a track whose
-/// packets start late seeks by packet time, not by frames of sound; a damaged index can make it search for ever, which
-/// <see cref="GuardedPacketSource"/> stops), a new decoder is read forward to the target.
+/// A seek is the decoder's own, except where it has none: OneAudio decodes MP3 out of a container as a stream that cannot
+/// seek, so there a new decoder is read forward to the target.
 /// </remarks>
 internal sealed class FileAudioFeed : IAudioFeed
 {
@@ -131,12 +131,9 @@ internal sealed class FileAudioFeed : IAudioFeed
 
     private readonly Func<MediaFile> _open;
     private readonly int _trackIndex;
-    private readonly long _start; // frames of silence before the track begins
-    private readonly bool _packetsStartAtZero;
-    private readonly bool _originOffset;
+    private readonly long _start; // where the decoder's frame 0 lies: silence before it, or frames to skip when negative
     private MediaFile? _file;
     private IAudioDecoder _decoder;
-    private GuardedPacketSource? _packets;
     private float[]? _discard;
     private long _silence;
     private long _skip;
@@ -147,24 +144,18 @@ internal sealed class FileAudioFeed : IAudioFeed
     {
         _open = open;
         _trackIndex = trackIndex;
-        TimeSpan first = TimeSpan.Zero;
+        TimeSpan first;
         using (MediaFile probe = open())
         {
-            MediaTrack track = probe.Tracks[trackIndex];
             Only(probe, trackIndex);
-            if (probe.Demuxer!.TryReadPacket(out var packet))
-            {
-                first = track.PresentationTime(packet.Info).ToTimeSpan();
-                _packetsStartAtZero = packet.Info.Pts.ToTimeSpan() <= TimeSpan.FromMilliseconds(1);
-
-                // Packet times below zero already have the priming taken off (Matroska CodecDelay).
-                _originOffset = packet.Info.Pts.ToTimeSpan() < TimeSpan.Zero;
-            }
+            first = SoundStart(probe.Demuxer!, probe.Tracks[trackIndex]);
         }
 
         _decoder = CreateDecoder();
-        _start = Math.Max(0, Frames(first));
-        _silence = _start;
+        // Containers round packet times to a millisecond.
+        _start = first.Duration() <= TimeSpan.FromMilliseconds(1) ? 0 : Frames(first);
+        _silence = Math.Max(0, _start);
+        _skip = Math.Max(0, -_start);
     }
 
     public int SampleRate => _decoder.Format.SampleRate;
@@ -212,18 +203,10 @@ internal sealed class FileAudioFeed : IAudioFeed
             return;
         }
 
-        if (frame > 0 && _decoder.CanSeek && _packetsStartAtZero)
+        if (_decoder.CanSeek)
         {
-            _packets?.Rearm();
-            try
-            {
-                _decoder.Seek(frame);
-                return;
-            }
-            catch (InvalidDataException)
-            {
-                // Fall through to reading forward.
-            }
+            _decoder.Seek(frame);
+            return;
         }
 
         CloseDecoder();
@@ -241,19 +224,40 @@ internal sealed class FileAudioFeed : IAudioFeed
         }
     }
 
+    // Where the first frame the decoder delivers belongs on the timeline. That is not where the first packet is when the
+    // decoder trims the encoder's delay off the front (AAC, Opus), or when the first packet only primes it (Vorbis).
+    private static TimeSpan SoundStart(IDemuxer demuxer, MediaTrack track)
+    {
+        if (!demuxer.TryReadPacket(out var packet))
+        {
+            return TimeSpan.Zero;
+        }
+
+        MediaTime start = track.PresentationTime(packet.Info);
+        if (track.Codec == RecursiveAI.OneMedia.CodecId.Vorbis)
+        {
+            return (demuxer.TryReadPacket(out var second) ? track.PresentationTime(second.Info) : start).ToTimeSpan();
+        }
+
+        if (track.Codec == RecursiveAI.OneMedia.CodecId.Opus)
+        {
+            // The decoder trims the header's pre-skip, which an MP4 edit list does not always repeat: little-endian after
+            // "OpusHead" (RFC 7845 section 5.1) in Matroska, big-endian in MP4's dOps.
+            ReadOnlySpan<byte> header = track.Configuration.Data.Span;
+            int preSkip = header.StartsWith("OpusHead"u8) && header.Length >= 12 ? BinaryPrimitives.ReadUInt16LittleEndian(header[10..])
+                : header.Length >= 4 ? BinaryPrimitives.ReadUInt16BigEndian(header[2..]) : 0;
+            return start.ToTimeSpan() + TimeSpan.FromSeconds(preSkip / 48000.0);
+        }
+
+        TimeSpan delay = track.Codec == RecursiveAI.OneMedia.CodecId.Aac && track.Edit.Priming.IsKnown ? track.Edit.Priming.ToTimeSpan() : TimeSpan.Zero;
+        return start.ToTimeSpan() + delay;
+    }
+
     private IAudioDecoder CreateDecoder()
     {
         _file = _open();
-        MediaTrack track = _file.Tracks[_trackIndex];
         Only(_file, _trackIndex);
-        if (!MediaTrackPacketSource.IsSupported(track.Codec))
-        {
-            _packets = null;
-            return _file.Decode(track);
-        }
-
-        _packets = new GuardedPacketSource(MediaTrackPacketSource.Create(_file.Demuxer!, track), _file.Demuxer!, track, _originOffset);
-        return MediaAudioExtensions.CreateRegistry().GetCodec(_packets.Codec).CreateDecoder(_packets, new AudioLimits());
+        return _file.Decode(_file.Tracks[_trackIndex]);
     }
 
     private void CloseDecoder()
@@ -263,95 +267,4 @@ internal sealed class FileAudioFeed : IAudioFeed
     }
 
     private long Frames(TimeSpan time) => (long)Math.Round(time.TotalSeconds * _decoder.Format.SampleRate);
-}
-
-/// <summary>
-/// The packet source a decoder reads from, made safe to seek. It gives up on a decoder which keeps asking it to seek
-/// instead of looping with it for ever, and it reports where a seek really lands, by the first packet that follows: a
-/// Matroska demuxer answers with the Cue's time, which the sound may be some milliseconds off, and the Opus decoder counts
-/// from the end of that packet, not its start.
-/// </summary>
-internal sealed class GuardedPacketSource(IPacketSource inner, IDemuxer demuxer, MediaTrack track, bool primingInTimes) : IPacketSource
-{
-    private const int Limit = 64;
-    private int _seeks;
-
-    public OneAudio.CodecId Codec => inner.Codec;
-
-    public long LengthFrames => inner.LengthFrames;
-
-    public bool CanSeek => inner.CanSeek;
-
-    public ReadOnlyMemory<byte> CodecConfig => inner.CodecConfig;
-
-    public int SampleRate => inner.SampleRate;
-
-    public int Channels => inner.Channels;
-
-    public int TimeScale => inner.TimeScale;
-
-    public int PrimingFrames => inner.PrimingFrames;
-
-    public void Rearm() => _seeks = 0;
-
-    public bool TryReadPacket(out OneAudio.PacketView packet) => inner.TryReadPacket(out packet);
-
-    public void SeekToFrame(long frame, out long startFrame)
-    {
-        if (++_seeks > Limit)
-        {
-            throw new InvalidDataException("The audio index does not lead to the target.");
-        }
-
-        inner.SeekToFrame(frame, out startFrame);
-        bool opus = track.Codec == RecursiveAI.OneMedia.CodecId.Opus;
-        bool matroska = demuxer is MatroskaDemuxer;
-        if (startFrame != inner.LengthFrames && (opus || (matroska && track.Codec == RecursiveAI.OneMedia.CodecId.Aac))
-            && demuxer.TryReadPacket(out var first) && first.Info.TrackIndex == track.Index)
-        {
-            long landed = opus ? OpusLanding(first, matroska) : AacLanding(first.Info);
-            inner.SeekToFrame(frame, out _);
-            startFrame = landed;
-        }
-    }
-
-    public void Dispose() => inner.Dispose();
-
-    // Matroska states times in whole milliseconds, so a landing is snapped to the grid the codec's packets lie on.
-    private static long Snap(long frames, int grid) => (frames + (grid / 2)) / grid * grid;
-
-    // In 48 kHz samples counted from the first packet: 0 for that packet, else where the landed one ends.
-    private long OpusLanding(in RecursiveAI.OneMedia.PacketView first, bool matroska)
-    {
-        long start = first.Info.Pts.Rescale(48000, MediaRounding.NearestAwayFromZero).Ticks;
-        if (matroska)
-        {
-            // Block times have the CodecDelay taken off; 120 samples is the shortest Opus frame.
-            start = Snap(start + (track.Edit.Priming.IsKnown ? track.Edit.Priming.Rescale(48000, MediaRounding.NearestAwayFromZero).Ticks : 0), 120);
-        }
-
-        return start <= 0 ? 0 : start + OpusDuration(first.Data);
-    }
-
-    private long AacLanding(in PacketInfo first)
-    {
-        long offset = primingInTimes ? inner.PrimingFrames : 0;
-        return Snap(Math.Max(0, first.Pts.Rescale(inner.SampleRate, MediaRounding.NearestAwayFromZero).Ticks + offset), 1024) - offset;
-    }
-
-    // The table of contents byte and, for code 3, the frame count after it (RFC 6716 section 3.1).
-    private static int OpusDuration(ReadOnlySpan<byte> packet)
-    {
-        if (packet.IsEmpty)
-        {
-            return 0;
-        }
-
-        int configuration = packet[0] >> 3;
-        int frame = configuration < 12 ? (configuration % 4) switch { 0 => 480, 1 => 960, 2 => 1920, _ => 2880 }
-            : configuration < 16 ? (configuration % 2 == 0 ? 480 : 960)
-            : 120 << (configuration % 4);
-        int frames = (packet[0] & 3) switch { 0 => 1, 3 => packet.Length > 1 ? packet[1] & 0x3F : 0, _ => 2 };
-        return frame * frames;
-    }
 }
