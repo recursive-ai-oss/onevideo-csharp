@@ -335,7 +335,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
                 Blocks.LrUnitCols[plane] = cols;
                 if (Blocks.LrUnits[plane].Length < rows * cols)
                 {
-                    Blocks.LrUnits[plane] = new RestorationUnit[rows * cols];
+                    Blocks.LrUnits[plane] = new PostFilter.LoopRestorationUnit[rows * cols];
                 }
             }
         }
@@ -478,7 +478,8 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
             }
         }
 
-        CheckPostFilters();
+        _current = null;
+        frame = PostFilter(frame);
         frame.SetVisible(new VideoRect(0, 0, h.UpscaledWidth, h.FrameHeight));
         frame.Color = s.ColorDescription.Matrix == MatrixCoefficients.Unspecified && s.ColorDescription.Primaries == ColorPrimaries.Unspecified
             && _configuration.Color != VideoColorDescription.Unspecified
@@ -496,42 +497,8 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
             Output(frame, timestamp, duration);
         }
 
-        _current = null;
         frame.Dispose();
     }
-
-    // CDEF, super-resolution, loop restoration and film grain are not implemented yet.
-    private void CheckPostFilters()
-    {
-        FrameHeader h = Header;
-        if (SkipPostFilters)
-        {
-            return;
-        }
-
-        if (h.CdefBits != 0 || h.CdefYPriStrength[0] != 0 || h.CdefYSecStrength[0] != 0 || h.CdefUvPriStrength[0] != 0
-            || h.CdefUvSecStrength[0] != 0)
-        {
-            throw new UnsupportedVideoException("AV1 CDEF");
-        }
-
-        if (h.UseSuperres)
-        {
-            throw new UnsupportedVideoException("AV1 super-resolution");
-        }
-
-        if (h.UsesLr)
-        {
-            throw new UnsupportedVideoException("AV1 loop restoration");
-        }
-
-        if (h.FilmGrain.ApplyGrain)
-        {
-            throw new UnsupportedVideoException("AV1 film grain");
-        }
-    }
-
-    internal bool SkipPostFilters { get; set; }
 
     // The reference frame update process (section 7.20).
     private void SaveReference(VideoFrame frame)
@@ -606,7 +573,6 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
     {
         FrameHeader h = Header;
         RefPicture shown = Slots[h.FrameToShowMapIdx]!;
-        CheckPostFilters();
         Output(shown.Frame!, timestamp, duration);
         if (h.FrameType == KeyFrame)
         {
@@ -622,7 +588,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
 
     private void Output(VideoFrame frame, TimeSpan timestamp, TimeSpan duration)
     {
-        VideoFrame output = frame.ShareBuffer();
+        VideoFrame output = Present(frame);
         output.Timestamp = timestamp;
         output.Duration = duration;
         if (_operatingPointIdc != 0)

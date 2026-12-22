@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using RecursiveAI.OneVideo.Av1.PostFilter;
 
 namespace RecursiveAI.OneVideo.Av1;
 
@@ -41,21 +42,6 @@ internal struct BlockInfo
     public PaletteColors PaletteU;
 }
 
-/// <summary>The parameters of one loop restoration unit (section 5.11.58).</summary>
-internal struct RestorationUnit
-{
-    public byte Type;
-    public byte SgrSet;
-    public sbyte Wiener00;
-    public sbyte Wiener01;
-    public sbyte Wiener02;
-    public sbyte Wiener10;
-    public sbyte Wiener11;
-    public sbyte Wiener12;
-    public sbyte SgrXqd0;
-    public sbyte SgrXqd1;
-}
-
 /// <summary>What the tiles of the current frame write, per 4x4 block and per restoration unit.</summary>
 internal sealed class FrameBlocks
 {
@@ -76,7 +62,7 @@ internal sealed class FrameBlocks
     public sbyte[] CdefIdx = [];
     public int CdefStride;
 
-    public readonly RestorationUnit[][] LrUnits = [[], [], []];
+    public readonly LoopRestorationUnit[][] LrUnits = [[], [], []];
     public readonly int[] LrUnitRows = new int[3];
     public readonly int[] LrUnitCols = new int[3];
 

@@ -3,8 +3,6 @@ namespace RecursiveAI.OneVideo.Av1;
 /// <summary>Creates AV1 decoders: Main profile, 8 and 10 bits, 4:2:0 and monochrome.</summary>
 /// <remarks>
 /// Packets are temporal units of OBUs, as MP4 and WebM store them; the configuration data is the <c>av1C</c> record or empty.
-/// CDEF, super-resolution, loop restoration and film grain are not implemented yet: a stream that uses them ends in
-/// <see cref="UnsupportedVideoException"/>.
 /// </remarks>
 public sealed class Av1DecoderFactory : IVideoDecoderFactory
 {

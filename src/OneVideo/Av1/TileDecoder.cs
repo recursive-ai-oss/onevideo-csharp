@@ -492,7 +492,7 @@ internal sealed partial class TileDecoder
         }
     }
 
-    private void ReadLrUnit(int plane, ref RestorationUnit unit)
+    private void ReadLrUnit(int plane, ref PostFilter.LoopRestorationUnit unit)
     {
         int frameType = _header.FrameRestorationType[plane];
         int type;
@@ -509,8 +509,7 @@ internal sealed partial class TileDecoder
             type = Read(Av1Cdf.RestorationType, 3);
         }
 
-        unit = default;
-        unit.Type = (byte)type;
+        unit = new PostFilter.LoopRestorationUnit { Type = (PostFilter.LoopRestorationType)type };
         if (type == RestoreWiener)
         {
             Span<sbyte> taps = stackalloc sbyte[6];
@@ -527,17 +526,11 @@ internal sealed partial class TileDecoder
                 }
             }
 
-            unit.Wiener00 = taps[0];
-            unit.Wiener01 = taps[1];
-            unit.Wiener02 = taps[2];
-            unit.Wiener10 = taps[3];
-            unit.Wiener11 = taps[4];
-            unit.Wiener12 = taps[5];
+            unit = unit with { Vertical = (taps[0], taps[1], taps[2]), Horizontal = (taps[3], taps[4], taps[5]) };
         }
         else if (type == RestoreSgrproj)
         {
             int set = _symbols.ReadLiteral(4);
-            unit.SgrSet = (byte)set;
             Span<sbyte> xqd = stackalloc sbyte[2];
             for (int i = 0; i < 2; i++)
             {
@@ -560,8 +553,7 @@ internal sealed partial class TileDecoder
                 _refSgrXqd[reference] = (sbyte)v;
             }
 
-            unit.SgrXqd0 = xqd[0];
-            unit.SgrXqd1 = xqd[1];
+            unit = unit with { SgrSet = (byte)set, SgrXqd0 = xqd[0], SgrXqd1 = xqd[1] };
         }
     }
 
