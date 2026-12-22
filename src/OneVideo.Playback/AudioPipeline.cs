@@ -65,7 +65,8 @@ internal sealed class AudioPipeline : IDisposable
 
     private long Buffered => Volatile.Read(ref _tail) - Volatile.Read(ref _head);
 
-    public bool Primed => Volatile.Read(ref _workingEpoch) == Epoch && (Buffered >= PrimedBlocks || Finished);
+    // A source that has no more to give for now will not fill the ring further: what is there can be played.
+    public bool Primed => Volatile.Read(ref _workingEpoch) == Epoch && (Buffered >= PrimedBlocks || Finished || (Waiting && Buffered > 0));
 
     public bool Stalled => Waiting && Buffered == 0;
 

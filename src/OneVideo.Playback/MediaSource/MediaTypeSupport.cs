@@ -51,7 +51,7 @@ public sealed class MediaTypeSupport
     /// </summary>
     public Func<VideoFormatQuery, double>? MeasuredPixelRate { get; init; }
 
-    /// <summary><c>HTMLMediaElement.canPlayType()</c>.</summary>
+    /// <summary><c>HTMLMediaElement.canPlayType()</c>, for files and streams; Media Source takes fewer containers.</summary>
     /// <returns><c>""</c>, <c>"maybe"</c> or <c>"probably"</c>.</returns>
     public string CanPlayType(string type)
     {
@@ -66,7 +66,7 @@ public sealed class MediaTypeSupport
             return codecs is null ? "maybe" : "";
         }
 
-        if (!IsContainer(container))
+        if (!IsContainer(container) && !IsFileContainer(container))
         {
             return "";
         }
@@ -119,7 +119,7 @@ public sealed class MediaTypeSupport
         if (audio is not null)
         {
             (string container, string codec) = Single(audio.ContentType, "audio/", nameof(audio));
-            supported &= Parse(container, codec) is { IsAudio: true }
+            supported &= (codec.Length == 0 ? IsSingleCodec(container) : Parse(container, codec) is { IsAudio: true })
                 && !(codec.StartsWith("mp4a", StringComparison.Ordinal) && audio.Channels > 2);
         }
 
@@ -145,7 +145,7 @@ public sealed class MediaTypeSupport
 
         return track.Codec.Name switch
         {
-            "opus" or "vorbis" or "flac" => true,
+            "opus" or "vorbis" or "flac" or "mp3" => true,
             "aac" => (track.Audio?.Channels ?? 0) <= 2,
             _ => false,
         };
@@ -154,15 +154,24 @@ public sealed class MediaTypeSupport
     private static (string Container, string Codec) Single(string type, string prefix, string parameter)
     {
         if (type is null || !TryParse(type, out string container, out string[]? codecs)
-            || !container.StartsWith(prefix, StringComparison.Ordinal) || codecs is not { Length: 1 })
+            || !container.StartsWith(prefix, StringComparison.Ordinal) || (codecs is null ? !IsSingleCodec(container) : codecs.Length != 1))
         {
             throw new ArgumentException($"The content type must be {prefix.TrimEnd('/')} with one codec.", parameter);
         }
 
-        return (container, codecs[0]);
+        return (container, codecs is null ? "" : codecs[0]);
     }
 
-    private static bool IsContainer(string type) => type is "video/mp4" or "audio/mp4" or "video/webm" or "audio/webm";
+    // What Media Source takes.
+    private static bool IsContainer(string type) => type is "video/mp4" or "audio/mp4" or "video/webm" or "audio/webm" or "audio/mpeg" or "audio/aac";
+
+    // What plays from a file beside those.
+    private static bool IsFileContainer(string type) => type is "audio/mp3" or "audio/ogg" or "application/ogg" or "audio/flac" or "audio/x-flac"
+        or "audio/wav" or "audio/wave" or "audio/x-wav";
+
+    // Types that name their codec, so that none need be said.
+    private static bool IsSingleCodec(string type) => type is "audio/mpeg" or "audio/mp3" or "audio/aac" or "audio/flac" or "audio/x-flac"
+        or "audio/wav" or "audio/wave" or "audio/x-wav";
 
     // "type/subtype; name=value; …" with the codecs value a comma separated list, quoted or not.
     private static bool TryParse(string text, out string container, out string[]? codecs)
@@ -235,6 +244,20 @@ public sealed class MediaTypeSupport
     {
         bool webm = container.EndsWith("/webm", StringComparison.Ordinal);
         bool videoContainer = container.StartsWith("video/", StringComparison.Ordinal);
+        switch (container)
+        {
+            case "audio/mpeg" or "audio/mp3":
+                return codec == "mp3" ? Audio : null;
+            case "audio/aac":
+                return null; // the byte stream takes no codecs parameter
+            case "audio/ogg" or "application/ogg":
+                return codec is "opus" or "vorbis" or "flac" ? Audio : null;
+            case "audio/flac" or "audio/x-flac":
+                return codec == "flac" ? Audio : null;
+            case "audio/wav" or "audio/wave" or "audio/x-wav":
+                return codec == "1" ? Audio : null; // WAVE_FORMAT_PCM
+        }
+
         switch (codec)
         {
             case "opus":

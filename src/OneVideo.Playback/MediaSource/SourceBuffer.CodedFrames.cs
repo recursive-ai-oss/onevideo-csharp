@@ -8,6 +8,14 @@ public sealed partial class SourceBuffer
     private const long DefaultDuration = TimeSpan.TicksPerSecond / 30;
     private const long LongestGuess = TimeSpan.TicksPerMillisecond * 100;
     private const long KeptBehind = TimeSpan.TicksPerSecond;
+    private const long Sliver = TimeSpan.TicksPerMillisecond;
+    private const long Fade = 1024 * TimeSpan.TicksPerSecond / 48_000;
+
+    // Where generated timestamps count from, so that rounding to ticks does not add up.
+    private long _generatedBase;
+    private long _generatedSamples;
+    private long _generatedNext = -1;
+    private int _generatedRate;
 
     // Frames whose duration the container does not give (WebM video), waiting for the next one to say where they end.
     private readonly Dictionary<TrackBuffer, CodedFrame> _held = [];
@@ -99,6 +107,11 @@ public sealed partial class SourceBuffer
             Config = track.Config,
         };
         packet.Data.CopyTo(frame.Data);
+        if (GeneratesTimestamps && info.Duration.IsKnown)
+        {
+            frame.Samples = (int)info.Duration.Ticks;
+            frame.Rate = (int)info.Duration.Timescale;
+        }
         if (info.Duration.IsKnown)
         {
             MediaTime duration = info.Duration;
@@ -184,11 +197,37 @@ public sealed partial class SourceBuffer
         }
 
         long end = pts + duration;
-        if (pts < Ticks(_appendWindowStart) || (!double.IsPositiveInfinity(_appendWindowEnd) && end > Ticks(_appendWindowEnd)))
+        if (GeneratesTimestamps)
         {
-            track.NeedRandomAccessPoint = true;
-            frame.Release();
-            return;
+            // "Generate timestamps": each frame starts where the last one ended, which is where the offset now points.
+            end = GeneratedEnd(frame);
+            duration = end - pts;
+            SetOffset(end);
+            _generatedNext = _offset;
+        }
+
+        long windowStart = Ticks(_appendWindowStart);
+        bool past = !double.IsPositiveInfinity(_appendWindowEnd) && end > Ticks(_appendWindowEnd);
+        if (pts < windowStart || past)
+        {
+            // Sound that starts before the window is cut at its start; what lies wholly before it still primes the decoder.
+            if (track.Kind != TrackKind.Audio || past)
+            {
+                track.NeedRandomAccessPoint = true;
+                frame.Release();
+                return;
+            }
+
+            if (end <= windowStart + Sliver)
+            {
+                (frame.Pts, frame.Dts, frame.End) = (pts, dts, end);
+                KeepBeforeWindow(track, frame);
+                return;
+            }
+
+            frame.Trim = windowStart - pts;
+            pts = dts = windowStart;
+            duration = end - pts;
         }
 
         if (track.NeedRandomAccessPoint)
@@ -205,18 +244,34 @@ public sealed partial class SourceBuffer
         // Frames already buffered that this one overlaps. The first of a group may start inside one.
         if (track.LastDts is null)
         {
+            if (track.Kind == TrackKind.Audio)
+            {
+                Splice(track, frame, pts, end);
+            }
+
             int at = track.Find(pts, 0);
             if (at >= 0)
             {
                 CodedFrame overlapped = track[at];
 
-                // §5.5.11 without cross-fading: an overlapped audio frame goes, and the gap before the new one plays as
-                // silence. A video frame goes when the new one starts where it does, within a microsecond.
-                if (track.Kind == TrackKind.Audio || pts < overlapped.Pts + TimeSpan.TicksPerMicrosecond)
+                // A video frame goes when the new one starts where it does, within a microsecond. A sound frame that starts
+                // about where the new one does goes; one that only reaches into it by rounding stays.
+                if (track.Kind == TrackKind.Audio ? overlapped.Pts >= pts - Sliver : pts < overlapped.Pts + TimeSpan.TicksPerMicrosecond)
                 {
                     track.Remove(overlapped.Pts, overlapped.Pts + 1);
                 }
             }
+
+            AttachBeforeWindow(track, frame, pts);
+        }
+        else
+        {
+            track.DropBeforeWindow();
+        }
+
+        if (track.Kind == TrackKind.Audio)
+        {
+            KeepRemainder(track, track.HighestEnd ?? pts, end);
         }
 
         if (track.HighestEnd is not { } highest)
@@ -246,6 +301,93 @@ public sealed partial class SourceBuffer
         {
             _source.ChangeDuration(groupEnd.TotalSeconds);
         }
+    }
+
+    private long GeneratedEnd(CodedFrame frame)
+    {
+        if (_offset != _generatedNext || frame.Rate != _generatedRate)
+        {
+            (_generatedBase, _generatedSamples, _generatedRate) = (_offset, 0, frame.Rate);
+        }
+
+        _generatedSamples += frame.Samples;
+        return _generatedBase + (long)((Int128)_generatedSamples * TimeSpan.TicksPerSecond / Math.Max(1, _generatedRate));
+    }
+
+    private static void KeepBeforeWindow(TrackBuffer track, CodedFrame frame)
+    {
+        List<CodedFrame> kept = track.BeforeWindow;
+        kept.Add(frame);
+        while (kept.Count > 0 && (frame.End - kept[0].Pts > TrackBuffer.Preroll || kept.Count > 64))
+        {
+            kept[0].Release();
+            kept.RemoveAt(0);
+        }
+    }
+
+    private static void AttachBeforeWindow(TrackBuffer track, CodedFrame frame, long pts)
+    {
+        List<CodedFrame> kept = track.BeforeWindow;
+        if (kept.Count > 0 && frame.Lead.Length == 0 && Math.Abs(kept[^1].End - (pts - frame.Trim)) <= TrackBuffer.Seam)
+        {
+            frame.Lead = [.. kept];
+            kept.Clear();
+        }
+
+        track.DropBeforeWindow();
+    }
+
+    // §5.5.11 audio splice: sound appended into the middle of what is buffered. The old frame that reaches the new start is cut
+    // there, what followed it is kept for a short cross-fade, and the new frames' decoder is primed with what led up to it.
+    private static void Splice(TrackBuffer track, CodedFrame frame, long pts, long end)
+    {
+        int at = track.Find(pts - Sliver, 0);
+        if (at < 0 || track[at].Pts >= pts - Sliver)
+        {
+            return;
+        }
+
+        CodedFrame before = track[at];
+        bool overlaps = before.End > pts + Sliver || (at + 1 < track.Count && track[at + 1].Pts < end - Sliver);
+        if (!overlaps)
+        {
+            return;
+        }
+
+        if (before.Config == frame.Config || frame.Config.Matches(before.Config.Track))
+        {
+            frame.Lead = track.LeadThrough(at);
+        }
+
+        track.CutShort(at, pts, track.CopiesAfter(at, pts + Fade));
+    }
+
+    // Sound that replaces only the front of an old frame leaves the rest of it, with what it takes to decode that.
+    private static void KeepRemainder(TrackBuffer track, long from, long end)
+    {
+        int at = track.Find(end, 0);
+        if (at < 0)
+        {
+            return;
+        }
+
+        CodedFrame old = track[at];
+        if (old.Pts < from || old.Pts >= end || old.End - end < Sliver)
+        {
+            return;
+        }
+
+        CodedFrame rest = old.Copy();
+        rest.Trim = old.Trim + (end - old.Pts);
+        rest.Pts = rest.Dts = end;
+        rest.Cut = old.Cut;
+        rest.Tail = [.. old.Tail.Select(static f => f.Copy())];
+        CodedFrame[] lead = old.Lead.Length == 0 && at > 0 && Math.Abs(old.Pts - track[at - 1].End) <= TrackBuffer.Seam
+            ? track.LeadThrough(at - 1)
+            : [.. old.Lead.Select(static f => f.Copy())];
+        rest.Lead = lead;
+        track.Remove(old.Pts, old.Pts + 1);
+        track.Insert(rest);
     }
 
     private void SetOffset(long offset)

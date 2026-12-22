@@ -50,11 +50,76 @@ internal sealed class CodedFrame
     public TrackConfig Config = null!;
     public bool Removed;
 
-    public long Cost => Data.Length + Overhead;
+    /// <summary>The samples and their rate, in byte streams that carry no timestamps.</summary>
+    public int Samples;
+
+    public int Rate;
+
+    // Sound only, around splices and the append window.
+
+    /// <summary>How much of the packet's sound lies before <see cref="Pts"/> and is not played.</summary>
+    public long Trim;
+
+    /// <summary>Cut short at <see cref="End"/> by sound that was appended over it.</summary>
+    public bool Cut;
+
+    /// <summary>Packets a decoder that starts at this frame takes first, and whose sound is not played.</summary>
+    public CodedFrame[] Lead = [];
+
+    /// <summary>The packets that followed a cut frame, for fading out over what replaced them.</summary>
+    public CodedFrame[] Tail = [];
+
+    public long Cost
+    {
+        get
+        {
+            long cost = Data.Length + Overhead;
+            foreach (CodedFrame frame in Lead)
+            {
+                cost += frame.Cost;
+            }
+
+            foreach (CodedFrame frame in Tail)
+            {
+                cost += frame.Cost;
+            }
+
+            return cost;
+        }
+    }
+
+    /// <summary>The packet and its times, without what is around it.</summary>
+    public CodedFrame Copy()
+    {
+        var copy = new CodedFrame
+        {
+            Pts = Pts,
+            Dts = Dts,
+            End = End,
+            IsKey = IsKey,
+            Data = ArrayPool<byte>.Shared.Rent(Length),
+            Length = Length,
+            DiscardPadding = DiscardPadding,
+            Config = Config,
+        };
+        Data.AsSpan(0, Length).CopyTo(copy.Data);
+        return copy;
+    }
 
     public void Release()
     {
         Removed = true;
+        foreach (CodedFrame frame in Lead)
+        {
+            frame.Release();
+        }
+
+        foreach (CodedFrame frame in Tail)
+        {
+            frame.Release();
+        }
+
+        Lead = Tail = [];
         if (Data.Length > 0)
         {
             ArrayPool<byte>.Shared.Return(Data);
@@ -72,6 +137,12 @@ internal sealed class TrackBuffer
 {
     private const long MinimumGap = 10 * TimeSpan.TicksPerMillisecond;
     private const long MaximumGap = 250 * TimeSpan.TicksPerMillisecond;
+
+    /// <summary>How much sound a decoder is given before what is wanted from it.</summary>
+    public const long Preroll = 200 * TimeSpan.TicksPerMillisecond;
+
+    /// <summary>Sound frames this close follow on from one another.</summary>
+    public const long Seam = 5 * TimeSpan.TicksPerMillisecond;
 
     private readonly List<CodedFrame> _frames = [];
     private readonly List<MediaTimeRange> _ranges = [];
@@ -94,6 +165,9 @@ internal sealed class TrackBuffer
     public bool NeedRandomAccessPoint = true;
     public CodedFrame? LastAppended;
 
+    /// <summary>Sound from before the append window, waiting for the first frame inside it.</summary>
+    public List<CodedFrame> BeforeWindow { get; } = [];
+
     public long Bytes { get; private set; }
 
     public int Count => _frames.Count;
@@ -108,6 +182,17 @@ internal sealed class TrackBuffer
         LastDts = LastDuration = HighestEnd = null;
         NeedRandomAccessPoint = true;
         LastAppended = null;
+        DropBeforeWindow();
+    }
+
+    public void DropBeforeWindow()
+    {
+        foreach (CodedFrame frame in BeforeWindow)
+        {
+            frame.Release();
+        }
+
+        BeforeWindow.Clear();
     }
 
     /// <summary>The first index from which every frame at or after <paramref name="pts"/> is found.</summary>
@@ -179,6 +264,80 @@ internal sealed class TrackBuffer
         LastAppended = frame;
         Bytes += frame.Cost;
         _rangesStale = true;
+    }
+
+    /// <summary>Adds a frame outside the order of appending: what is left of one that was partly replaced.</summary>
+    public void Insert(CodedFrame frame)
+    {
+        int at = LowerBound(frame.Pts);
+        while (at < _frames.Count && _frames[at].Pts < frame.Pts)
+        {
+            at++;
+        }
+
+        _frames.Insert(at, frame);
+        Bytes += frame.Cost;
+        _rangesStale = true;
+    }
+
+    /// <summary>Ends a sound frame early, keeping copies of what followed it.</summary>
+    public void CutShort(int index, long end, CodedFrame[] tail)
+    {
+        CodedFrame frame = _frames[index];
+        Bytes -= frame.Cost;
+        foreach (CodedFrame old in frame.Tail)
+        {
+            old.Release();
+        }
+
+        frame.End = end;
+        frame.Cut = true;
+        frame.Tail = tail;
+        Bytes += frame.Cost;
+        _rangesStale = true;
+    }
+
+    /// <summary>
+    /// Copies of the packets a decoder takes to reach the end of frame <paramref name="index"/> from a little before it: that
+    /// frame and those it follows on from.
+    /// </summary>
+    public CodedFrame[] LeadThrough(int index)
+    {
+        int first = index;
+        while (first > 0 && _frames[first].Lead.Length == 0 && _frames[index].End - _frames[first - 1].Pts <= Preroll
+            && !_frames[first - 1].Cut && Math.Abs(_frames[first].Pts - _frames[first - 1].End) <= Seam)
+        {
+            first--;
+        }
+
+        var lead = new List<CodedFrame>();
+        long length = _frames[index].End - _frames[first].Pts;
+        CodedFrame[] before = _frames[first].Lead;
+        for (int i = before.Length - 1; i >= 0 && length < Preroll; i--)
+        {
+            length += before[i].End - before[i].Pts;
+            lead.Add(before[i].Copy());
+        }
+
+        lead.Reverse();
+        for (int i = first; i <= index; i++)
+        {
+            lead.Add(_frames[i].Copy());
+        }
+
+        return [.. lead];
+    }
+
+    /// <summary>Copies of the frames that follow on from frame <paramref name="index"/> and start before <paramref name="until"/>.</summary>
+    public CodedFrame[] CopiesAfter(int index, long until)
+    {
+        var copies = new List<CodedFrame>();
+        for (int i = index + 1; i < _frames.Count && _frames[i].Pts < until && Math.Abs(_frames[i].Pts - _frames[i - 1].End) <= Seam; i++)
+        {
+            copies.Add(_frames[i].Copy());
+        }
+
+        return [.. copies];
     }
 
     /// <summary>

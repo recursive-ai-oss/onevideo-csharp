@@ -175,8 +175,7 @@ public sealed class RecordedSessionTests
         float[] actual = ReadAll(feed);
 
         Assert.InRange(actual.Length, reference.Length - 4800, reference.Length + 4800);
-        // The first transform block of a stream has nothing to overlap with, so it is left out.
-        for (int i = 2048 * 2; i < Math.Min(actual.Length, reference.Length) - 4800; i++)
+        for (int i = 0; i < Math.Min(actual.Length, reference.Length) - 4800; i++)
         {
             Assert.True(Math.Abs(actual[i] - reference[i]) < 0.02, $"Sample {i}: {actual[i]} for {reference[i]}");
         }
