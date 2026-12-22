@@ -138,12 +138,13 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
                     {
                         Receive();
                     }
+
+                    // With threads a frame's error comes from here.
+                    Receive();
                 }
                 catch (VideoException) when (!checksummed)
                 {
                 }
-
-                Receive();
             }
 
             decoder.Drain();
