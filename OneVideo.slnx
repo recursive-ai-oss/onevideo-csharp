@@ -2,6 +2,7 @@
   <Folder Name="/samples/">
     <Project Path="samples/DecodeBench/DecodeBench.csproj" />
     <Project Path="samples/FrameAt/FrameAt.csproj" />
+    <Project Path="samples/PlatformCheck/PlatformCheck.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/SoundCheck/SoundCheck.csproj" />
