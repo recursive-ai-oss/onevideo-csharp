@@ -18,7 +18,7 @@ public sealed class FuzzTests
         "MPS_MW_A", "MR1_BT_A", "MR2_TANDBERG_E", "MR3_TANDBERG_B", "MR5_TANDBERG_C", "MV1_BRCM_D", "NRF_MW_E", "SVA_NL2_E", "freh1_b",
         "CACQP3_Sony_D", "cabac_mot_frm0_full", "cavlc_mot_frm0_full_B",
         "CAFI1_SVA_C", "CVFI1_Sony_D", "Sharp_MP_Field_1_B", "CAPA1_TOSHIBA_B", "CVMA1_TOSHIBA_B", "CAMACI3_Sony_C", "CAPAMA3_Sand_F",
-        "MR9_BT_B", "MR6_BT_B", "cavlc_mot_mbaff0_full_B", "cabac_mot_picaff0_full",
+        "MR9_BT_B", "MR6_BT_B", "cavlc_mot_mbaff0_full_B", "cabac_mot_picaff0_full", "HPCAMOLQ_BRCM_B", "HPCVMOLQ_BRCM_B",
     ];
 
     private const int UnitsPerCase = 60;

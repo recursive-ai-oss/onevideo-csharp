@@ -151,7 +151,7 @@ internal static unsafe class Deblocker
                 int across = upright ? 1 : strideY;
                 FilterEdge(y + (edge * 4 * across), across, strideY, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false);
 
-                if ((edge & 1) == 0)
+                if ((edge & 1) == 0 && picture.U != null)
                 {
                     across = upright ? 1 : strideC;
                     int cb = (Tables.ChromaQp(qpP, offsetCb) + Tables.ChromaQp(qpQ, offsetCb) + 1) >> 1;
@@ -174,7 +174,7 @@ internal static unsafe class Deblocker
         bool field = (q.Flags & MbFlags.Field) != 0;
 
         // Luma lines, then the two chroma planes. A chroma line takes the strength of the luma line of its own field.
-        for (int plane = 0; plane < 3; plane++)
+        for (int plane = 0; plane < (picture.U == null ? 1 : 3); plane++)
         {
             int size = plane == 0 ? 16 : 8;
             byte* samples = plane == 0 ? y : (plane == 1 ? picture.U : picture.V) + chromaOffset;
@@ -227,6 +227,11 @@ internal static unsafe class Deblocker
             int qpP = Quantiser(p);
             int qpQ = Quantiser(q);
             FilterEdge(y + (parity * picture.StrideY), 2 * picture.StrideY, 1, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false);
+            if (picture.U == null)
+            {
+                continue;
+            }
+
             int cb = (Tables.ChromaQp(qpP, offsetCb) + Tables.ChromaQp(qpQ, offsetCb) + 1) >> 1;
             int cr = (Tables.ChromaQp(qpP, offsetCr) + Tables.ChromaQp(qpQ, offsetCr) + 1) >> 1;
             int line = chromaOffset + (parity * picture.StrideC);

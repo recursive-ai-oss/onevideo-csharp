@@ -202,7 +202,7 @@ internal sealed class SliceHeader
 
         if ((pps.WeightedPred && Type == SliceType.P) || (pps.WeightedBipredIdc == 1 && Type == SliceType.B))
         {
-            ParseWeights(ref r);
+            ParseWeights(ref r, sps.ChromaFormatIdc != 0);
         }
 
         NoOutputOfPriorPics = false;
@@ -235,10 +235,10 @@ internal sealed class SliceHeader
         }
     }
 
-    private void ParseWeights(ref RbspReader r)
+    private void ParseWeights(ref RbspReader r, bool chroma)
     {
         LumaLog2Denom = r.Ue(7, "luma_log2_weight_denom");
-        ChromaLog2Denom = r.Ue(7, "chroma_log2_weight_denom");
+        ChromaLog2Denom = chroma ? r.Ue(7, "chroma_log2_weight_denom") : 0;
         for (int list = 0; list < (Type == SliceType.B ? 2 : 1); list++)
         {
             int count = list == 0 ? NumRefIdxL0 : NumRefIdxL1;
@@ -254,7 +254,7 @@ internal sealed class SliceHeader
                     Offsets[at] = (short)r.Se(-128, 127, "luma_offset");
                 }
 
-                if (r.Bit())
+                if (chroma && r.Bit())
                 {
                     for (int c = 1; c <= 2; c++)
                     {

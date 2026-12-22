@@ -468,7 +468,9 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
     private void StartPicture(Sps sps, Pps pps)
     {
         SliceHeader header = _pictureHeader;
-        bool resized = _activeSps is not null && (_activeSps.WidthInMbs != sps.WidthInMbs || _activeSps.HeightInMbs != sps.HeightInMbs);
+        // A change of size or between colour and monochrome: the pictures held are of no use to what follows.
+        bool resized = _activeSps is not null && (_activeSps.WidthInMbs != sps.WidthInMbs || _activeSps.HeightInMbs != sps.HeightInMbs
+            || _activeSps.ChromaFormatIdc != sps.ChromaFormatIdc);
         if (IsSecondField(header, resized))
         {
             StartSecondField(sps);
@@ -576,7 +578,8 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         DecodedPicture picture = _dpb.Take();
         try
         {
-            VideoFrameFormat format = new(sps.WidthInMbs * 16, sps.HeightInMbs * 16, Border: DecodedPicture.Border);
+            ChromaSubsampling subsampling = sps.ChromaFormatIdc == 0 ? ChromaSubsampling.Monochrome : ChromaSubsampling.Yuv420;
+            VideoFrameFormat format = new(sps.WidthInMbs * 16, sps.HeightInMbs * 16, subsampling, Border: DecodedPicture.Border);
             picture.Attach(_pool.Rent(format, clear));
         }
         catch
@@ -606,7 +609,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
     private DecodedPicture Missing(DecodedPicture current)
     {
-        if (_missing is null || _missing.Width != current.Width || _missing.Height != current.Height)
+        if (_missing is null || _missing.Width != current.Width || _missing.Height != current.Height || _missing.Frame!.Format.Subsampling != current.Frame!.Format.Subsampling)
         {
             if (_missing is not null)
             {

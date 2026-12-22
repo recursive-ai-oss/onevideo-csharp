@@ -609,6 +609,11 @@ internal sealed unsafe partial class SliceDecoder
                 int w0 = (reference0 >> shift) * 3;
                 int w1 = (32 + (reference1 >> shift)) * 3;
                 InterPrediction.WeightBoth(luma, strideY, other, 16, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w0], h.Weights[w1], (h.Offsets[w0] + h.Offsets[w1] + 1) >> 1);
+                if (_monochrome)
+                {
+                    return;
+                }
+
                 InterPrediction.WeightBoth(u, strideC, otherU, 8, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 1], h.Weights[w1 + 1], (h.Offsets[w0 + 1] + h.Offsets[w1 + 1] + 1) >> 1);
                 InterPrediction.WeightBoth(v, strideC, otherV, 8, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 2], h.Weights[w1 + 2], (h.Offsets[w0 + 2] + h.Offsets[w1 + 2] + 1) >> 1);
             }
@@ -616,6 +621,11 @@ internal sealed unsafe partial class SliceDecoder
             {
                 int w = (reference0 >= 0 ? reference0 >> shift : 32 + (reference1 >> shift)) * 3;
                 InterPrediction.Weight(luma, strideY, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w], h.Offsets[w]);
+                if (_monochrome)
+                {
+                    return;
+                }
+
                 InterPrediction.Weight(u, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 1], h.Offsets[w + 1]);
                 InterPrediction.Weight(v, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 2], h.Offsets[w + 2]);
             }
@@ -639,6 +649,11 @@ internal sealed unsafe partial class SliceDecoder
                 if (weight1 is >= -64 and <= 128 && weight1 != 32)
                 {
                     InterPrediction.WeightBoth(luma, strideY, other, 16, lumaWidth, lumaHeight, 5, 64 - weight1, weight1, 0);
+                    if (_monochrome)
+                    {
+                        return;
+                    }
+
                     InterPrediction.WeightBoth(u, strideC, otherU, 8, chromaWidth, chromaHeight, 5, 64 - weight1, weight1, 0);
                     InterPrediction.WeightBoth(v, strideC, otherV, 8, chromaWidth, chromaHeight, 5, 64 - weight1, weight1, 0);
                     return;
@@ -647,6 +662,11 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         InterPrediction.Average(luma, strideY, other, 16, lumaWidth, lumaHeight);
+        if (_monochrome)
+        {
+            return;
+        }
+
         InterPrediction.Average(u, strideC, otherU, 8, chromaWidth, chromaHeight);
         InterPrediction.Average(v, strideC, otherV, 8, chromaWidth, chromaHeight);
     }
@@ -674,6 +694,11 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         InterPrediction.Luma(source, stride, luma, lumaStride, width, height, mv.X & 3, mv.Y & 3);
+
+        if (_monochrome)
+        {
+            return;
+        }
 
         // In 4:2:0 the chroma vector equals the luma vector, in eighths of a chroma sample. From one field to the other it
         // moves a quarter of a sample to make up for where their chroma lines lie (Table 8-10).

@@ -14,8 +14,6 @@ public sealed class ConformanceTests
     [
         ("H.264 flexible macroblock ordering (FMO)",
             "FM1_BT_B FM1_FT_E FM2_SVA_C"),
-        ("H.264 monochrome",
-            "HPCAMOLQ_BRCM_B HPCVMOLQ_BRCM_B"),
         ("H.264 SP and SI slices",
             "SP1_BT_A sp2_bt_b"),
         ("H.264 10-bit video (High 10 and above)",
@@ -101,7 +99,9 @@ public sealed class ConformanceTests
         using (IVideoDecoder decoder = Create())
         {
             IEnumerable<TestPacket> packets = PacketReaders.AnnexB(File.ReadAllBytes(Path.Combine(folder, "test7a43.264patched")));
-            Assert.Equal("H.264 monochrome", Assert.Throws<UnsupportedVideoException>(() => ConformanceHarness.CompareYuv(packets, decoder, Stream.Null)).Feature);
+            using FileStream expected = File.OpenRead(Path.Combine(folder, "test7a43.yuv"));
+            Mismatch? mismatch = ConformanceHarness.CompareYuv(packets, decoder, expected);
+            Assert.True(mismatch is null, $"monochrome: {mismatch}");
         }
     }
 

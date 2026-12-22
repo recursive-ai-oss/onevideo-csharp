@@ -97,6 +97,11 @@ internal static partial class Tables
         5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8,
     ];
 
+    /// <summary>Table 9-4 for 4:0:0, Intra_4x4/8x8 then Inter.</summary>
+    public static ReadOnlySpan<byte> LumaOnlyPatternIntra => [15, 0, 7, 11, 13, 14, 3, 5, 10, 12, 1, 2, 4, 8, 6, 9];
+
+    public static ReadOnlySpan<byte> LumaOnlyPatternInter => [0, 1, 2, 4, 8, 3, 5, 10, 12, 15, 7, 11, 13, 14, 6, 9];
+
     /// <summary>Table 8-15: QPc for qPI from 30 to 51.</summary>
     private static ReadOnlySpan<byte> ChromaQpTail => [29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39];
 

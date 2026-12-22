@@ -248,14 +248,9 @@ internal sealed class Sps
             throw new UnsupportedVideoException("H.264 multiview video coding (MVC)");
         }
 
-        if (ChromaFormatIdc != 1)
+        if (ChromaFormatIdc > 1)
         {
-            throw new UnsupportedVideoException(ChromaFormatIdc switch
-            {
-                0 => "H.264 monochrome",
-                2 => "H.264 4:2:2 chroma",
-                _ => "H.264 4:4:4 chroma",
-            });
+            throw new UnsupportedVideoException(ChromaFormatIdc == 2 ? "H.264 4:2:2 chroma" : "H.264 4:4:4 chroma");
         }
 
         if (BitDepthLuma != 8 || BitDepthChroma != 8)

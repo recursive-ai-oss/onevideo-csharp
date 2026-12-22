@@ -201,6 +201,11 @@ internal sealed unsafe partial class SliceDecoder
 
     private int ReadChromaPredMode()
     {
+        if (_monochrome)
+        {
+            return 0;
+        }
+
         if (!_isCabac)
         {
             return _bits.Ue(3, "intra_chroma_pred_mode");
@@ -225,7 +230,12 @@ internal sealed unsafe partial class SliceDecoder
     {
         if (!_isCabac)
         {
-            int code = _bits.Ue(47, "coded_block_pattern");
+            int code = _bits.Ue(_monochrome ? 15 : 47, "coded_block_pattern");
+            if (_monochrome)
+            {
+                return intra ? Tables.LumaOnlyPatternIntra[code] : Tables.LumaOnlyPatternInter[code];
+            }
+
             return intra ? Tables.CodedBlockPatternIntra[code] : Tables.CodedBlockPatternInter[code];
         }
 
@@ -250,6 +260,11 @@ internal sealed unsafe partial class SliceDecoder
             int a = (i & 1) != 0 ? cbp >> (i - 1) : left >= 0 ? left >> (i + 1) : 1;
             int b = (i & 2) != 0 ? cbp >> (i - 2) : above >= 0 ? above >> (i + 2) : 1;
             cbp |= _cabac.Decision(73 + ((a & 1) ^ 1) + (2 * ((b & 1) ^ 1))) << i;
+        }
+
+        if (_monochrome)
+        {
+            return cbp;
         }
 
         int chromaA = left >= 0 ? left >> 4 : 0;

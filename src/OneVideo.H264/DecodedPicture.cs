@@ -118,12 +118,17 @@ internal sealed unsafe class DecodedPicture
         Width = frame.Format.Width;
         Height = frame.Format.Height;
         VideoPlaneLayout luma = frame.GetLayout(VideoPlane.Y);
-        VideoPlaneLayout chroma = frame.GetLayout(VideoPlane.U);
         StrideY = luma.Stride;
-        StrideC = chroma.Stride;
         Y = Pointer(frame.GetPlane(VideoPlane.Y)) + luma.Origin;
-        U = Pointer(frame.GetPlane(VideoPlane.U)) + chroma.Origin;
-        V = Pointer(frame.GetPlane(VideoPlane.V)) + chroma.Origin;
+        StrideC = 0;
+        U = V = null;
+        if (frame.Format.Subsampling != ChromaSubsampling.Monochrome)
+        {
+            VideoPlaneLayout chroma = frame.GetLayout(VideoPlane.U);
+            StrideC = chroma.Stride;
+            U = Pointer(frame.GetPlane(VideoPlane.U)) + chroma.Origin;
+            V = Pointer(frame.GetPlane(VideoPlane.V)) + chroma.Origin;
+        }
     }
 
     private static byte* Pointer(Span<byte> plane) => (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(plane));
@@ -174,8 +179,12 @@ internal sealed unsafe class DecodedPicture
         if (end > _padded)
         {
             Pad(Y, StrideY, Width, Height, Border, _padded, end);
-            Pad(U, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
-            Pad(V, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+            if (U != null)
+            {
+                Pad(U, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+                Pad(V, StrideC, Width / 2, Height / 2, Border / 2, _padded / 2, end / 2);
+            }
+
             _padded = end;
         }
     }
@@ -184,8 +193,11 @@ internal sealed unsafe class DecodedPicture
     public void PadFieldSides(int parity)
     {
         PadSides(Y + (parity * StrideY), 2 * StrideY, Width, Height / 2, Border);
-        PadSides(U + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
-        PadSides(V + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
+        if (U != null)
+        {
+            PadSides(U + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
+            PadSides(V + (parity * StrideC), 2 * StrideC, Width / 2, Height / 4, Border / 2);
+        }
     }
 
     private static void PadSides(byte* plane, int stride, int width, int height, int border)

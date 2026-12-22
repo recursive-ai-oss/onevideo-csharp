@@ -27,6 +27,9 @@ internal sealed unsafe partial class SliceDecoder
     private Sps _sps = null!;
     private Pps _pps = null!;
     private bool _isCabac;
+
+    // 4:0:0: there are no chroma planes and no chroma syntax.
+    private bool _monochrome;
     private int _sliceIndex;
     private int _qp;
     private int _lastQpDelta;
@@ -59,6 +62,7 @@ internal sealed unsafe partial class SliceDecoder
         _sps = sps;
         _pps = pps;
         _isCabac = pps.Cabac;
+        _monochrome = sps.ChromaFormatIdc == 0;
         _fieldPicture = state.Parity >= 0;
         _mbaff = state.Mbaff;
         _chromaQpOffsetCr = chromaQpOffsetCr;

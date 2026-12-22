@@ -230,7 +230,7 @@ internal sealed unsafe class PictureJob
     private void RepeatField(int parity)
     {
         Picture.Corrupt = true;
-        for (int plane = 0; plane < 3; plane++)
+        for (int plane = 0; plane < (Picture.U == null ? 1 : 3); plane++)
         {
             int width = plane == 0 ? Picture.Width : Picture.Width / 2;
             int height = plane == 0 ? Picture.Height : Picture.Height / 2;
@@ -387,7 +387,7 @@ internal sealed unsafe class PictureJob
 
             int x = address % State.WidthInMbs;
             int y = address / State.WidthInMbs;
-            for (int plane = 0; plane < 3; plane++)
+            for (int plane = 0; plane < (Picture.U == null ? 1 : 3); plane++)
             {
                 int size = plane == 0 ? 16 : 8;
                 int step = State.Parity < 0 ? 1 : 2;

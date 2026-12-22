@@ -31,8 +31,11 @@ internal sealed unsafe partial class SliceDecoder
             chromaV = chromaU + ScratchSize;
             strideY = strideC = ScratchStride;
             GatherPairNeighbors(luma, _picture.Y, _picture.StrideY, 16, out leftLines);
-            GatherPairNeighbors(chromaU, _picture.U, _picture.StrideC, 8, out chromaLines);
-            GatherPairNeighbors(chromaV, _picture.V, _picture.StrideC, 8, out chromaLines);
+            if (!_monochrome)
+            {
+                GatherPairNeighbors(chromaU, _picture.U, _picture.StrideC, 8, out chromaLines);
+                GatherPairNeighbors(chromaV, _picture.V, _picture.StrideC, 8, out chromaLines);
+            }
         }
 
         bool left = leftLines == 0xffff;
@@ -123,7 +126,7 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         int chroma = info.Cbp >> 4;
-        for (int component = 0; component < 2; component++)
+        for (int component = 0; component < (_monochrome ? 0 : 2); component++)
         {
             byte* plane = component == 0 ? chromaU : chromaV;
             if (intra)
@@ -157,8 +160,11 @@ internal sealed unsafe partial class SliceDecoder
         if (apart)
         {
             CopyBlock(luma, _dstY, _strideY, 16);
-            CopyBlock(chromaU, _dstU, _strideC, 8);
-            CopyBlock(chromaV, _dstV, _strideC, 8);
+            if (!_monochrome)
+            {
+                CopyBlock(chromaU, _dstU, _strideC, 8);
+                CopyBlock(chromaV, _dstV, _strideC, 8);
+            }
         }
     }
 

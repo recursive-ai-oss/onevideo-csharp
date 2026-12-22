@@ -155,18 +155,19 @@ internal sealed unsafe partial class SliceDecoder
             at = _bits.BitPosition / 8;
         }
 
-        if (at + 384 > _bits.Length)
+        int size = _monochrome ? 256 : 384;
+        if (at + size > _bits.Length)
         {
             throw new VideoDataException("An I_PCM macroblock is truncated.");
         }
 
-        ReadOnlySpan<byte> samples = data.AsSpan(at, 384);
+        ReadOnlySpan<byte> samples = data.AsSpan(at, size);
         for (int y = 0; y < 16; y++)
         {
             samples.Slice(y * 16, 16).CopyTo(new Span<byte>(_dstY + (y * _strideY), 16));
         }
 
-        for (int y = 0; y < 8; y++)
+        for (int y = 0; y < (_monochrome ? 0 : 8); y++)
         {
             samples.Slice(256 + (y * 8), 8).CopyTo(new Span<byte>(_dstU + (y * _strideC), 8));
             samples.Slice(320 + (y * 8), 8).CopyTo(new Span<byte>(_dstV + (y * _strideC), 8));
@@ -174,13 +175,13 @@ internal sealed unsafe partial class SliceDecoder
 
         if (_isCabac)
         {
-            _cabac.Start(data, _bits.Length, at + 384);
+            _cabac.Start(data, _bits.Length, at + size);
             _state.Mvd[0].AsSpan(_address * 32, 32).Clear();
             _state.Mvd[1].AsSpan(_address * 32, 32).Clear();
         }
         else
         {
-            _bits.Skip(384 * 8);
+            _bits.Skip(size * 8);
         }
     }
 

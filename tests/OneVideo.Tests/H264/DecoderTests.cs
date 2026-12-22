@@ -157,7 +157,6 @@ public sealed class DecoderTests
     [InlineData("-pix_fmt yuv444p", "H.264 4:4:4 chroma")]
     [InlineData("-pix_fmt yuv422p", "H.264 4:2:2 chroma")]
     [InlineData("-pix_fmt yuv420p10le", "H.264 10-bit video (High 10 and above)")]
-    [InlineData("-pix_fmt gray", "H.264 monochrome")]
     public void UnsupportedStreamsAreRefusedByName(string options, string feature)
     {
         using Scratch scratch = new();
