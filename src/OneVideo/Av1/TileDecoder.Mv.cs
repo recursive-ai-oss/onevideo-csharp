@@ -289,7 +289,7 @@ internal sealed partial class TileDecoder
         }
     }
 
-    private bool IsFar(Mv a, Mv b) => Math.Abs(a.Row - b.Row) >= 16 || Math.Abs(a.Col - b.Col) >= 16;
+    private static bool IsFar(Mv a, Mv b) => Math.Abs(a.Row - b.Row) >= 16 || Math.Abs(a.Col - b.Col) >= 16;
 
     private void AddTemporalCandidate(int deltaRow, int deltaCol)
     {

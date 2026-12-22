@@ -707,6 +707,6 @@ internal sealed partial class TileDecoder
 
         bool flipUd = _planeTxType is FlipAdstDct or FlipAdstAdst or VFlipAdst or FlipAdstFlipAdst;
         bool flipLr = _planeTxType is DctFlipAdst or AdstFlipAdst or HFlipAdst or FlipAdstFlipAdst;
-        _decoder.AddResidual(plane, x, y, w, h, _residual, flipLr, flipUd);
+        AddResidual(plane, x, y, w, h, flipLr, flipUd);
     }
 }
