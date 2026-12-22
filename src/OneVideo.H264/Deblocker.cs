@@ -211,7 +211,7 @@ internal static unsafe class Deblocker
                     qpQ = Tables.ChromaQp(qpQ, offset, range);
                 }
 
-                FilterSample(samples + (k * stride), 1, bs, (qpP + qpQ + 1) >> 1, slice, plane > 0, depth);
+                FilterSample(samples + (k * stride), 1 << picture.Shift, bs, (qpP + qpQ + 1) >> 1, slice, plane > 0, depth);
             }
         }
     }
