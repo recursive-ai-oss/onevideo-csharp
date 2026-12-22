@@ -356,9 +356,10 @@ internal sealed class VideoPipeline : IDisposable
 
             _needKeyframe = false;
 
-            // A frame nothing depends on, over before it could be shown, need not be decoded.
-            TimeSpan due = _prerolling ? _workingTarget : new TimeSpan(Volatile.Read(ref _position));
-            if (_feed.IsDisposable && packet.Duration > TimeSpan.Zero && packet.Timestamp + packet.Duration <= due)
+            // A frame nothing depends on, over before it could be shown, need not be decoded. Not while finding an exact
+            // frame: containers can state durations shorter than the frames last.
+            TimeSpan due = new(Volatile.Read(ref _position));
+            if (!_prerolling && _feed.IsDisposable && packet.Duration > TimeSpan.Zero && packet.Timestamp + packet.Duration <= due)
             {
                 return true;
             }

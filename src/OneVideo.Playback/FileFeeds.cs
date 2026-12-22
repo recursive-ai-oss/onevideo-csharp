@@ -67,10 +67,45 @@ internal sealed class FileVideoFeed : IVideoFeed
     {
         // The demuxer seeks in packet time; take the edit list's shift back off.
         TimeSpan shift = _track.PresentationTime(MediaTime.FromTimeSpan(TimeSpan.Zero)).ToTimeSpan();
-        _demuxer.Seek(MediaTime.FromTimeSpan(time - shift));
+        MediaTime target = MediaTime.FromTimeSpan(time - shift);
+        MediaTime landed = _demuxer.Seek(target);
+
+        // A WebM alpha plane is a second stream with keyframes of its own, which need not be where the colour's are.
+        // Decoding can only start where both have one, so go back until that is so.
+        while (_demuxer is MatroskaDemuxer && landed.IsKnown && landed.ToTimeSpan() > TimeSpan.Zero)
+        {
+            bool found = false;
+            while (!found && Next() == FeedStatus.Data)
+            {
+                found = _keyframe;
+            }
+
+            MediaTime back = MediaTime.FromTimeSpan(landed.ToTimeSpan() - TimeSpan.FromMilliseconds(1));
+            if (!found || _alphaLength == 0 || IsAlphaKeyframe())
+            {
+                _demuxer.Seek(target);
+                return;
+            }
+
+            MediaTime earlier = _demuxer.Seek(back);
+            if (!earlier.IsKnown || earlier.ToTimeSpan() >= landed.ToTimeSpan())
+            {
+                return;
+            }
+
+            (target, landed) = (back, earlier);
+        }
     }
 
     public void Dispose() => _file.Dispose();
+
+    // The frame type bit of the VP8 frame tag (RFC 6386 9.1) and of the VP9 profile 0 uncompressed header (6.2).
+    private bool IsAlphaKeyframe() => _track.Codec.Name switch
+    {
+        "vp8" => (_alpha[0] & 1) == 0,
+        "vp9" => (_alpha[0] & 0x0C) == 0,
+        _ => true,
+    };
 
     private static int Copy(ReadOnlySpan<byte> source, ref byte[] target)
     {
@@ -98,6 +133,7 @@ internal sealed class FileAudioFeed : IAudioFeed
     private readonly int _trackIndex;
     private readonly long _start; // frames of silence before the track begins
     private readonly bool _packetsStartAtZero;
+    private readonly bool _originOffset;
     private MediaFile? _file;
     private IAudioDecoder _decoder;
     private GuardedPacketSource? _packets;
@@ -120,6 +156,9 @@ internal sealed class FileAudioFeed : IAudioFeed
             {
                 first = track.PresentationTime(packet.Info).ToTimeSpan();
                 _packetsStartAtZero = packet.Info.Pts.ToTimeSpan() <= TimeSpan.FromMilliseconds(1);
+
+                // Packet times below zero already have the priming taken off (Matroska CodecDelay).
+                _originOffset = packet.Info.Pts.ToTimeSpan() < TimeSpan.Zero;
             }
         }
 
@@ -213,7 +252,7 @@ internal sealed class FileAudioFeed : IAudioFeed
             return _file.Decode(track);
         }
 
-        _packets = new GuardedPacketSource(MediaTrackPacketSource.Create(_file.Demuxer!, track));
+        _packets = new GuardedPacketSource(MediaTrackPacketSource.Create(_file.Demuxer!, track), _file.Demuxer!, track, _originOffset);
         return MediaAudioExtensions.CreateRegistry().GetCodec(_packets.Codec).CreateDecoder(_packets, new AudioLimits());
     }
 
@@ -226,8 +265,13 @@ internal sealed class FileAudioFeed : IAudioFeed
     private long Frames(TimeSpan time) => (long)Math.Round(time.TotalSeconds * _decoder.Format.SampleRate);
 }
 
-/// <summary>A packet source that gives up on a decoder which keeps asking it to seek instead of looping with it for ever.</summary>
-internal sealed class GuardedPacketSource(IPacketSource inner) : IPacketSource
+/// <summary>
+/// The packet source a decoder reads from, made safe to seek. It gives up on a decoder which keeps asking it to seek
+/// instead of looping with it for ever, and it reports where a seek really lands, by the first packet that follows: a
+/// Matroska demuxer answers with the Cue's time, which the sound may be some milliseconds off, and the Opus decoder counts
+/// from the end of that packet, not its start.
+/// </summary>
+internal sealed class GuardedPacketSource(IPacketSource inner, IDemuxer demuxer, MediaTrack track, bool primingInTimes) : IPacketSource
 {
     private const int Limit = 64;
     private int _seeks;
@@ -260,7 +304,54 @@ internal sealed class GuardedPacketSource(IPacketSource inner) : IPacketSource
         }
 
         inner.SeekToFrame(frame, out startFrame);
+        bool opus = track.Codec == RecursiveAI.OneMedia.CodecId.Opus;
+        bool matroska = demuxer is MatroskaDemuxer;
+        if (startFrame != inner.LengthFrames && (opus || (matroska && track.Codec == RecursiveAI.OneMedia.CodecId.Aac))
+            && demuxer.TryReadPacket(out var first) && first.Info.TrackIndex == track.Index)
+        {
+            long landed = opus ? OpusLanding(first, matroska) : AacLanding(first.Info);
+            inner.SeekToFrame(frame, out _);
+            startFrame = landed;
+        }
     }
 
     public void Dispose() => inner.Dispose();
+
+    // Matroska states times in whole milliseconds, so a landing is snapped to the grid the codec's packets lie on.
+    private static long Snap(long frames, int grid) => (frames + (grid / 2)) / grid * grid;
+
+    // In 48 kHz samples counted from the first packet: 0 for that packet, else where the landed one ends.
+    private long OpusLanding(in RecursiveAI.OneMedia.PacketView first, bool matroska)
+    {
+        long start = first.Info.Pts.Rescale(48000, MediaRounding.NearestAwayFromZero).Ticks;
+        if (matroska)
+        {
+            // Block times have the CodecDelay taken off; 120 samples is the shortest Opus frame.
+            start = Snap(start + (track.Edit.Priming.IsKnown ? track.Edit.Priming.Rescale(48000, MediaRounding.NearestAwayFromZero).Ticks : 0), 120);
+        }
+
+        return start <= 0 ? 0 : start + OpusDuration(first.Data);
+    }
+
+    private long AacLanding(in PacketInfo first)
+    {
+        long offset = primingInTimes ? inner.PrimingFrames : 0;
+        return Snap(Math.Max(0, first.Pts.Rescale(inner.SampleRate, MediaRounding.NearestAwayFromZero).Ticks + offset), 1024) - offset;
+    }
+
+    // The table of contents byte and, for code 3, the frame count after it (RFC 6716 section 3.1).
+    private static int OpusDuration(ReadOnlySpan<byte> packet)
+    {
+        if (packet.IsEmpty)
+        {
+            return 0;
+        }
+
+        int configuration = packet[0] >> 3;
+        int frame = configuration < 12 ? (configuration % 4) switch { 0 => 480, 1 => 960, 2 => 1920, _ => 2880 }
+            : configuration < 16 ? (configuration % 2 == 0 ? 480 : 960)
+            : 120 << (configuration % 4);
+        int frames = (packet[0] & 3) switch { 0 => 1, 3 => packet.Length > 1 ? packet[1] & 0x3F : 0, _ => 2 };
+        return frame * frames;
+    }
 }
