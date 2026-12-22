@@ -10,6 +10,12 @@ internal enum FeedStatus
 
     /// <summary>The stream is over until the next seek.</summary>
     Ended,
+
+    /// <summary>
+    /// Video only: what follows does not continue what came before, or needs another configuration. Finish what the decoder
+    /// holds, take <see cref="IVideoFeed.Configuration"/> again, and ask for the next packet.
+    /// </summary>
+    Restart,
 }
 
 /// <summary>One video track's packets in decode order. Used by one thread at a time.</summary>

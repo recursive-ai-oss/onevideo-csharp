@@ -10,6 +10,13 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <!-- Fragmented MP4 and WebM are parsed by OneMedia's SegmentParser, which OneMedia 1.0.2 does not have. Set
+       OneMediaSegmentParser to true once the referenced OneMedia package has it. -->
+  <ItemGroup Condition="'$(OneMediaSegmentParser)' != 'true'">
+    <Compile Remove="MediaSource/OneMediaSegmentStream.cs" />
+    <Compile Remove="MediaSource/SourceBuffer.Parser.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../OneVideo/OneVideo.csproj" />
     <PackageReference Include="RecursiveAI.OneMedia" />
