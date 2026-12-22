@@ -190,8 +190,7 @@ public sealed class RecordedSessionTests
         // samples) later (RFC 9559); the source buffer puts the first sound at the coded frame's own time.
         int lead = codec == "opus" ? 312 * 2 : 0;
 
-        // The first transform block of a stream has nothing to overlap with, so it is left out.
-        for (int i = 2048 * 2; i < Math.Min(actual.Length, reference.Length - lead) - 4800; i++)
+        for (int i = 0; i < Math.Min(actual.Length, reference.Length - lead) - 4800; i++)
         {
             Assert.True(Math.Abs(actual[i] - reference[i + lead]) < 0.02, $"Sample {i}: {actual[i]} for {reference[i + lead]}");
         }

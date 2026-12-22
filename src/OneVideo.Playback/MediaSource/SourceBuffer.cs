@@ -16,7 +16,7 @@ public sealed partial class SourceBuffer
 
     private readonly MediaSource _source;
     private ISegmentStream _parser;
-    private bool _webm;
+    private MediaFormatId _format;
     private AppendState _state;
     private bool _removed;
     private bool _removing;
@@ -35,14 +35,17 @@ public sealed partial class SourceBuffer
     internal SourceBuffer(MediaSource source, string type)
     {
         _source = source;
-        _webm = IsWebM(type);
-        _parser = CreateParser(_webm);
+        _format = FormatOf(type);
+        _parser = CreateParser(_format);
+        _mode = GeneratesTimestamps ? AppendMode.Sequence : AppendMode.Segments;
     }
 
     /// <summary>A DOM event at this buffer.</summary>
     public event Action<SourceBufferEvent>? Event;
 
-    /// <summary><c>mode</c>.</summary>
+    /// <summary>
+    /// <c>mode</c>. Byte streams without timestamps (<c>audio/mpeg</c>, <c>audio/aac</c>) start in sequence mode and stay in it.
+    /// </summary>
     public AppendMode Mode
     {
         get => _mode;
@@ -51,6 +54,11 @@ public sealed partial class SourceBuffer
             ThrowIfRemovedOrUpdating();
             _source.Reopen();
             ThrowIfParsingMediaSegment();
+            if (value == AppendMode.Segments && GeneratesTimestamps)
+            {
+                throw MediaSourceException.Type("A byte stream without timestamps is appended in sequence mode.");
+            }
+
             if (value == AppendMode.Sequence)
             {
                 _groupStart = _groupEnd;
@@ -141,7 +149,7 @@ public sealed partial class SourceBuffer
 
     internal bool Initialized => _firstInitReceived;
 
-    private MediaFormatId Container => _webm ? MediaFormatId.Matroska : MediaFormatId.IsoBmff;
+    private bool GeneratesTimestamps => _format == MediaFormatId.MpegAudio || _format == MediaFormatId.Adts;
 
     private long Bytes
     {
@@ -235,13 +243,21 @@ public sealed partial class SourceBuffer
 
         _source.Reopen();
         ResetParserState();
-        bool webm = IsWebM(type);
-        if (webm != _webm)
+        MediaFormatId format = FormatOf(type);
+
+        // An MPEG audio parser reports an initialization segment only on a change, and one is wanted now.
+        if (format != _format || format == MediaFormatId.MpegAudio || format == MediaFormatId.Adts)
         {
-            ISegmentStream parser = CreateParser(webm);
+            ISegmentStream parser = CreateParser(format);
             _parser.Dispose();
             _parser = parser;
-            _webm = webm;
+            _format = format;
+        }
+
+        if (GeneratesTimestamps)
+        {
+            _mode = AppendMode.Sequence;
+            _groupStart = _groupEnd;
         }
 
         _pendingInit = true;
@@ -326,7 +342,19 @@ public sealed partial class SourceBuffer
         return TimeRanges.Buffered(sets, _source.ReadyState == MediaSourceReadyState.Ended);
     }
 
-    private static bool IsWebM(string type) => type[(type.IndexOf('/') + 1)..].TrimStart().StartsWith("webm", StringComparison.OrdinalIgnoreCase);
+    // The byte stream of a type that is supported.
+    private static MediaFormatId FormatOf(string type)
+    {
+        int semicolon = type.IndexOf(';', StringComparison.Ordinal);
+        string subtype = type[(type.IndexOf('/') + 1)..(semicolon < 0 ? type.Length : semicolon)].Trim().ToLowerInvariant();
+        return subtype switch
+        {
+            "webm" => MediaFormatId.Matroska,
+            "mpeg" => MediaFormatId.MpegAudio,
+            "aac" => MediaFormatId.Adts,
+            _ => MediaFormatId.IsoBmff,
+        };
+    }
 
     private static long Ticks(double seconds)
     {
@@ -336,9 +364,16 @@ public sealed partial class SourceBuffer
         return ticks >= Limit ? Limit : ticks <= -Limit ? -Limit : (long)ticks;
     }
 
-    private ISegmentStream CreateParser(bool webm) => _source.Options.Parser is { } create
-        ? create(webm, _source.Options.Limits)
-        : new OneMediaSegmentStream(webm, _source.Options.Limits);
+    private ISegmentStream CreateParser(MediaFormatId format)
+    {
+        if (format == MediaFormatId.MpegAudio || format == MediaFormatId.Adts)
+        {
+            return new MpegAudioSegmentStream(format == MediaFormatId.Adts);
+        }
+
+        bool webm = format == MediaFormatId.Matroska;
+        return _source.Options.Parser is { } create ? create(webm, _source.Options.Limits) : new OneMediaSegmentStream(webm, _source.Options.Limits);
+    }
 
     // §5.5.1 segment parser loop and §5.5.5 buffer append.
     private void RunAppend()
@@ -497,7 +532,7 @@ public sealed partial class SourceBuffer
             {
                 foreach (MediaTrack track in tracks)
                 {
-                    Tracks.Add(new TrackBuffer { Kind = track.Kind, TrackIndex = track.Index, TrackId = track.Id, Config = new TrackConfig(track, Container) });
+                    Tracks.Add(new TrackBuffer { Kind = track.Kind, TrackIndex = track.Index, TrackId = track.Id, Config = new TrackConfig(track, _format) });
                 }
             }
             else
@@ -523,9 +558,9 @@ public sealed partial class SourceBuffer
                     TrackBuffer buffer = Tracks[i];
                     buffer.TrackIndex = matched[i].Index;
                     buffer.TrackId = matched[i].Id;
-                    if (buffer.Config.Container != Container || !buffer.Config.Matches(matched[i]))
+                    if (buffer.Config.Container != _format || !buffer.Config.Matches(matched[i]))
                     {
-                        buffer.Config = new TrackConfig(matched[i], Container);
+                        buffer.Config = new TrackConfig(matched[i], _format);
                     }
                 }
             }

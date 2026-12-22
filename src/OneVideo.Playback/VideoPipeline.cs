@@ -29,6 +29,7 @@ internal sealed class VideoPipeline : IDisposable
     // Published by the decoding thread, for the current epoch.
     private bool _ended;
     private bool _waiting;
+    private bool _dry; // the source has no more for now and every frame of what it gave is out
     private TimeSpan? _resolved;
     private TimeSpan _end;
     private Exception? _failure;
@@ -46,6 +47,10 @@ internal sealed class VideoPipeline : IDisposable
     private bool _havePacket;
     private bool _draining;
     private int _errors;
+    private int _held; // packets the decoder has taken and not given a frame for
+    private bool _covered; // a packet at or past the seek target has been sent
+    private bool _emptying; // drained for want of data, and giving up its frames
+    private bool _emptied; // drained for want of data: to be flushed before it takes more
 
     // Player thread only.
     private VideoFrame? _current;
@@ -105,7 +110,7 @@ internal sealed class VideoPipeline : IDisposable
         {
             lock (_lock)
             {
-                return (HasFrame && (_count > 0 || _ended)) || (_ended && _count == 0);
+                return (HasFrame && (_count > 0 || _ended || _dry)) || (_ended && _count == 0);
             }
         }
     }
@@ -130,6 +135,7 @@ internal sealed class VideoPipeline : IDisposable
             ClearQueue();
             _ended = false;
             _waiting = false;
+            _dry = false;
             _resolved = null;
         }
 
@@ -259,6 +265,8 @@ internal sealed class VideoPipeline : IDisposable
             _havePacket = false;
             _draining = false;
             _previousTimestamp = default;
+            _held = 0;
+            _covered = _emptying = _emptied = false;
             full = false;
         }
 
@@ -269,6 +277,7 @@ internal sealed class VideoPipeline : IDisposable
 
         if (_decoder.TryReceive(out VideoFrame? frame))
         {
+            _held = Math.Max(0, _held - 1);
             Accept(frame);
             return true;
         }
@@ -286,13 +295,42 @@ internal sealed class VideoPipeline : IDisposable
             return true;
         }
 
+        if (_emptying)
+        {
+            _emptying = false;
+            _emptied = true;
+            _held = 0;
+            RanDry();
+            return true;
+        }
+
         if (!_havePacket)
         {
             FeedStatus status = _feed.Next();
             Volatile.Write(ref _waiting, status == FeedStatus.Waiting);
             if (status == FeedStatus.Waiting)
             {
-                return false;
+                return Starved();
+            }
+
+            SetDry(false);
+            if (_emptied)
+            {
+                _emptied = false;
+                if (status == FeedStatus.Data)
+                {
+                    if (!Resume())
+                    {
+                        return true;
+                    }
+                }
+                else
+                {
+                    // The decoder is drained already: finish, or change decoders, as after any drain.
+                    _draining = status == FeedStatus.Ended;
+                    _restarting = status == FeedStatus.Restart;
+                    return true;
+                }
             }
 
             if (status == FeedStatus.Restart)
@@ -337,10 +375,101 @@ internal sealed class VideoPipeline : IDisposable
             // The packet that caused the error is consumed. An error from TryReceive is an earlier packet's, and one still
             // waiting to be sent is kept.
             _havePacket = false;
+            Sent();
             throw;
         }
 
+        if (!_havePacket)
+        {
+            Sent();
+        }
+
         return true;
+    }
+
+    private void Sent()
+    {
+        _held++;
+        VideoPacket sent = _feed.Current;
+        _covered |= sent.Timestamp + sent.Duration > _workingTarget;
+    }
+
+    // Nothing to send for now. A decoder that reorders holds frames back until more arrives, so when they are wanted it is
+    // drained: at once for a seek into them, else when the last frame it did give is being shown.
+    private bool Starved()
+    {
+        if (_emptied || (_prerolling && !_covered))
+        {
+            return false;
+        }
+
+        if (_held == 0)
+        {
+            RanDry();
+            return false;
+        }
+
+        if (!_prerolling && _lastPushed is { } last && Volatile.Read(ref _position) < last.Ticks)
+        {
+            return false;
+        }
+
+        _decoder.Drain();
+        _emptying = true;
+        return true;
+    }
+
+    private void RanDry()
+    {
+        if (_prerolling && _candidate is not null)
+        {
+            Push(_candidate);
+            _candidate = null;
+            _prerolling = false;
+        }
+
+        SetDry(true);
+    }
+
+    private void SetDry(bool dry)
+    {
+        lock (_lock)
+        {
+            if (_epoch == _workingEpoch)
+            {
+                _dry = dry;
+            }
+        }
+    }
+
+    // Data has come after the decoder was drained. A keyframe past what has been delivered carries straight on; anything else
+    // needs what came before, so it is decoded again from there. False when the packet in hand is not to be sent.
+    private bool Resume()
+    {
+        _decoder.Flush();
+        VideoPacket packet = _feed.Current;
+        if (packet.IsKeyframe && !(_lastPushed >= packet.Timestamp))
+        {
+            return true;
+        }
+
+        // Pictures queued and not yet due may have others, only now here, to be shown before them.
+        long position = Volatile.Read(ref _position);
+        lock (_lock)
+        {
+            while (_count > 0 && _queue[(_head + _count - 1) % _queue.Length] is { } queued && queued.Timestamp.Ticks > position)
+            {
+                queued.Dispose();
+                _queue[(_head + _count - 1) % _queue.Length] = null!;
+                _count--;
+                _lastPushed = _count > 0 ? _queue[(_head + _count - 1) % _queue.Length].Timestamp : new TimeSpan(position);
+            }
+        }
+
+        _skipThrough = _lastPushed;
+        _feed.Seek(_lastPushed ?? _workingTarget);
+        _needKeyframe = true;
+        return false;
     }
 
     private void Accept(VideoFrame frame)

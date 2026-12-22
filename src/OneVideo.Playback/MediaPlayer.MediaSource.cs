@@ -220,7 +220,7 @@ public sealed partial class MediaPlayer
     }
 
     // SourceBuffer monitoring (Media Source Extensions, §3.15.4).
-    private void MonitorSource(MediaSource source, ref bool current, ref bool waiting)
+    private void MonitorSource(MediaSource source, ref bool current, ref bool waiting, ref bool atEnd)
     {
         // A stream ended by an error has not given the player all of its data.
         bool ended = source.ReadyState == MediaSourceReadyState.Ended && source.Failure is null;
@@ -236,7 +236,9 @@ public sealed partial class MediaPlayer
             return;
         }
 
-        if (!ended && _position >= range.End - Slack)
+        // At the end of the data the position cannot advance, though a seek there has what it needs and finishes.
+        atEnd = !ended && _position >= range.End - Slack;
+        if (atEnd && !Seeking)
         {
             _primed = false;
         }
