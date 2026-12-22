@@ -149,9 +149,9 @@ public sealed class VideoFramePool : IDisposable
             int height = (format.Height + sy) >> sy;
             int borderY = (format.Border + sy) >> sy;
 
-            // The left border is rounded up so that column 0 is aligned.
+            // The left border is rounded up so that column 0 is aligned; the right one is at least as wide.
             long left = Align((long)((format.Border + sx) >> sx) * bytes);
-            long stride = Align(left + (((long)width + ((format.Border + sx) >> sx)) * bytes));
+            long stride = Align(left + ((long)width * bytes) + left);
             planes[i] = new VideoPlaneLayout(width, height, (int)(stride / bytes), (int)(left / bytes), borderY);
             offsets[i] = (int)total;
             total += stride * (height + (2L * borderY));
