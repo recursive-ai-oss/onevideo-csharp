@@ -35,7 +35,8 @@ public sealed class ConformanceTests
         ("H.264 SP and SI slices",
             "SP1_BT_A sp2_bt_b"),
         ("H.264 10-bit video (High 10 and above)",
-            "FREH10-1 FREH10-2"),
+            "FREH10-1 FREH10-2 PPH10I1_Panasonic_A PPH10I2_Panasonic_A PPH10I3_Panasonic_A PPH10I4_Panasonic_A " +
+            "PPH10I5_Panasonic_A PPH10I6_Panasonic_A PPH10I7_Panasonic_A"),
     ];
 
     public static TheoryData<string> Streams
