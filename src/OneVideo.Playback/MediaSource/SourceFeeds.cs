@@ -193,6 +193,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
     private long _openedAt;
     private long _discard;
     private long _silence;
+    private long _muteUntil; // the end of an encoder's delay at the start of a stream, which decodes to nothing meant to be heard
     private CursorDemuxer? _packets;
     private int _blockedAt = -1;
     private float[]? _tail; // the end of what was replaced, mixed into the start of what replaced it
@@ -284,6 +285,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
             frames = 0;
         }
 
+        destination[..((int)Math.Clamp(_muteUntil - _position, 0, frames) * Channels)].Clear();
         Mix(destination[..(frames * Channels)]);
         _position += frames;
         if (frames == 0)
@@ -412,6 +414,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
     {
         CursorDemuxer packets;
         long start;
+        bool streamStart;
         lock (_source.Gate)
         {
             long now = Ticks(_position);
@@ -440,6 +443,8 @@ internal sealed class SourceAudioFeed : IAudioFeed
             packets = new CursorDemuxer(_source, _track, head);
             _config = head.Config;
 
+            streamStart = head.Lead.Length == 0 && head.Pts - head.Trim <= Sliver;
+
             // Where the decoder's output starts: before the frame by what is cut from it and by the packets that lead to it.
             start = head.Pts - head.Trim;
             foreach (CodedFrame lead in head.Lead)
@@ -456,6 +461,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
         }
 
         _openedAt = _position;
+        _muteUntil = streamStart && packets.PreSkip > 0 ? Frames(start) + packets.PreSkip : 0;
         try
         {
             IAudioDecoder decoder = (_source.Options.AudioDecoder ?? OpenDecoder)(packets, packets.Track);
@@ -517,11 +523,16 @@ internal sealed class SourceAudioFeed : IAudioFeed
             Format = first.Config.Container;
 
             // Placement and trimming are done by presentation time, so the container's own are taken away.
-            Track = track with { Edit = default, DurationIsPartial = true };
+            // So is an Opus decoder's own trimming of the pre-skip its setup names, which the frames' times allow for already.
+            (CodecConfiguration setup, PreSkip) = WithoutPreSkip(track);
+            Track = track with { Edit = default, DurationIsPartial = true, Configuration = setup };
             Tracks = [.. Enumerable.Range(0, track.Index).Select(i => track with { Index = i }), Track];
         }
 
         public MediaTrack Track { get; }
+
+        /// <summary>The Opus pre-skip, in frames at 48 kHz; else 0.</summary>
+        public int PreSkip { get; }
 
         /// <summary>Where the last frame of the buffer given ends.</summary>
         public long End { get; private set; }
@@ -566,6 +577,24 @@ internal sealed class SourceAudioFeed : IAudioFeed
 
                 return _cut is { } cut && !(_splice < cut.End - Sliver) ? cut.End : _splice;
             }
+        }
+
+        // The setup as Matroska carries it (RFC 7845 §5.1, little-endian at offset 10 of "OpusHead") or as MP4's dOps does
+        // (big-endian at offset 2).
+        private static (CodecConfiguration Setup, int PreSkip) WithoutPreSkip(MediaTrack track)
+        {
+            ReadOnlySpan<byte> data = track.Configuration.Data.Span;
+            bool head = data.StartsWith("OpusHead"u8);
+            int at = head ? 10 : 2;
+            if (track.Codec != RecursiveAI.OneMedia.CodecId.Opus || data.Length < at + 2)
+            {
+                return (track.Configuration, 0);
+            }
+
+            byte[] copy = data.ToArray();
+            int preSkip = head ? copy[at] | (copy[at + 1] << 8) : (copy[at] << 8) | copy[at + 1];
+            copy[at] = copy[at + 1] = 0;
+            return (track.Configuration with { Data = copy }, preSkip);
         }
 
         public bool TryReadPacket(out RecursiveAI.OneMedia.PacketView packet)
@@ -730,15 +759,13 @@ internal sealed class SourceAudioFeed : IAudioFeed
     /// <summary>A packet source that keeps the codec from dropping its delay, so output sample 0 is the first packet's time.</summary>
     private sealed class UntrimmedPacketSource(IPacketSource inner) : IPacketSource
     {
-        private readonly ReadOnlyMemory<byte> _config = WithoutPreSkip(inner);
-
         public OneAudio.CodecId Codec => inner.Codec;
 
         public long LengthFrames => -1;
 
         public bool CanSeek => false;
 
-        public ReadOnlyMemory<byte> CodecConfig => _config;
+        public ReadOnlyMemory<byte> CodecConfig => inner.CodecConfig;
 
         public int SampleRate => inner.SampleRate;
 
@@ -753,18 +780,5 @@ internal sealed class SourceAudioFeed : IAudioFeed
         public void SeekToFrame(long frame, out long startFrame) => throw new NotSupportedException();
 
         public void Dispose() => inner.Dispose();
-
-        // RFC 7845 §5.1: the pre-skip is the two bytes at offset 10 of the identification header.
-        private static ReadOnlyMemory<byte> WithoutPreSkip(IPacketSource inner)
-        {
-            if (inner.Codec.Name != "opus" || !inner.CodecConfig.Span.StartsWith("OpusHead"u8) || inner.CodecConfig.Length < 12)
-            {
-                return inner.CodecConfig;
-            }
-
-            byte[] head = inner.CodecConfig.ToArray();
-            head[10] = head[11] = 0;
-            return head;
-        }
     }
 }
