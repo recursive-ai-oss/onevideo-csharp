@@ -47,8 +47,11 @@ internal readonly record struct CdefParams
 /// (the frame size rounded up to a multiple of 8), borders included, and the input must hold the decoded samples there: the
 /// filter reads them, and so does the upscaling that follows.
 /// </remarks>
-internal static class Cdef
+internal static partial class Cdef
 {
+    [ThreadStatic]
+    private static CdefScratch? _scratch;
+
     private const int Border = 2;
     private const int BlockStride = 8 + (2 * Border);
 
@@ -90,12 +93,28 @@ internal static class Cdef
     /// Writes one row of 64x64 blocks of CdefFrame. Rows are independent: each reads only CurrFrame, which must be fully
     /// deblocked for this row and the two sample lines above and below it.
     /// </summary>
-    public static void ApplyRow(in CdefParams parameters, VideoFrame currFrame, VideoFrame cdefFrame, int row)
+    public static void ApplyRow(in CdefParams parameters, VideoFrame currFrame, VideoFrame cdefFrame, int row) =>
+        ApplyRow(parameters, currFrame, cdefFrame, row, _scratch ??= new CdefScratch(), Kernels.Av1InterKernels.VectorBits);
+
+    /// <param name="bits">0 for the specification's steps one sample at a time.</param>
+    public static void ApplyRow(
+        in CdefParams parameters, VideoFrame currFrame, VideoFrame cdefFrame, int row, CdefScratch scratch, int bits)
     {
         PostFilterFrames.Check(currFrame, cdefFrame);
         Validate(parameters, currFrame);
         PostFilterFrames.CheckRange(row, 0, RowCount(parameters.FrameHeight) - 1, nameof(row));
-        if (currFrame.Format.BytesPerSample == 1)
+        if (bits != 0)
+        {
+            if (currFrame.Format.BytesPerSample == 1)
+            {
+                FilterRowVector<byte>(parameters, currFrame, cdefFrame, row, scratch, bits);
+            }
+            else
+            {
+                FilterRowVector<ushort>(parameters, currFrame, cdefFrame, row, scratch, bits);
+            }
+        }
+        else if (currFrame.Format.BytesPerSample == 1)
         {
             FilterRow<byte>(parameters, currFrame, cdefFrame, row);
         }

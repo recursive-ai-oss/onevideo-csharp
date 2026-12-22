@@ -1,11 +1,16 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using RecursiveAI.OneVideo.Av1.Kernels;
 
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>The loop filter process of section 7.14.</summary>
 internal static class LoopFilter
 {
-    public static void Apply<TPixel>(FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, VideoFrame frame)
+    /// <param name="bits">0 for the specification's steps one sample at a time.</param>
+    public static void Apply<TPixel>(FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, VideoFrame frame, int bits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         for (int plane = 0; plane < sequence.NumPlanes; plane++)
@@ -21,20 +26,77 @@ internal static class LoopFilter
             int colStep = plane == 0 ? 1 : 1 << sequence.SubsamplingX;
             for (int pass = 0; pass < 2; pass++)
             {
-                for (int row = 0; row < header.MiRows; row += rowStep)
+                if (bits == 0)
                 {
-                    for (int col = 0; col < header.MiCols; col += colStep)
+                    for (int row = 0; row < header.MiRows; row += rowStep)
                     {
-                        Edge(header, sequence, blocks, samples, stride, plane, pass, row, col);
+                        for (int col = 0; col < header.MiCols; col += colStep)
+                        {
+                            Edge(header, sequence, blocks, samples, stride, plane, pass, row, col);
+                        }
+                    }
+                }
+                else if (pass == 0)
+                {
+                    // Vertical edges: two pieces one below the other, columns left to right.
+                    for (int row = 0; row < header.MiRows; row += 2 * rowStep)
+                    {
+                        LevelCache cache = new();
+                        for (int col = 0; col < header.MiCols; col += colStep)
+                        {
+                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache);
+                            Piece second = row + rowStep < header.MiRows
+                                ? Describe(header, sequence, blocks, plane, pass, row + rowStep, col, ref cache)
+                                : default;
+                            Pair(header, first, second, samples, stride, plane, pass, sequence.BitDepth);
+                        }
+                    }
+                }
+                else
+                {
+                    // Horizontal edges: two pieces side by side.
+                    for (int row = 0; row < header.MiRows; row += rowStep)
+                    {
+                        LevelCache cache = new();
+                        for (int col = 0; col < header.MiCols; col += 2 * colStep)
+                        {
+                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache);
+                            Piece second = col + colStep < header.MiCols
+                                ? Describe(header, sequence, blocks, plane, pass, row, col + colStep, ref cache)
+                                : default;
+                            Pair(header, first, second, samples, stride, plane, pass, sequence.BitDepth);
+                        }
                     }
                 }
             }
         }
     }
 
-    private static void Edge<TPixel>(
-        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, Span<TPixel> samples, int stride, int plane, int pass, int row, int col)
-        where TPixel : unmanaged, IBinaryInteger<TPixel>
+    // One 4-sample piece of an edge: the first sample after it, and how it is filtered. A filter size of 0 is none.
+    private readonly record struct Piece(int Start, int FilterSize, int Level);
+
+    // The level of the last block seen: neighbouring pieces mostly share their block.
+    private struct LevelCache
+    {
+        private int _position;
+        private int _level;
+        private bool _held;
+
+        public int Level(FrameHeader header, FrameBlocks blocks, int position, int plane, int pass)
+        {
+            if (!_held || position != _position)
+            {
+                _held = true;
+                _position = position;
+                _level = LoopFilter.Level(header, ref blocks.Blocks[position], plane, pass);
+            }
+
+            return _level;
+        }
+    }
+
+    private static Piece Describe(
+        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, int plane, int pass, int row, int col, ref LevelCache cache)
     {
         int subX = plane > 0 ? sequence.SubsamplingX : 0;
         int subY = plane > 0 ? sequence.SubsamplingY : 0;
@@ -46,7 +108,7 @@ internal static class LoopFilter
         col |= subX;
         if (x >= header.FrameWidth || y >= header.FrameHeight || (pass == 0 && x == 0) || (pass == 1 && y == 0))
         {
-            return;
+            return default;
         }
 
         int xP = x >> subX;
@@ -56,16 +118,17 @@ internal static class LoopFilter
         int txSz = blocks.LoopfilterTxSizes[plane][((row >> subY) * blocks.Stride) + (col >> subX)];
         if (pass == 0 ? xP % Av1Tables.TxWidth[txSz] != 0 : yP % Av1Tables.TxHeight[txSz] != 0)
         {
-            return;
+            return default;
         }
 
-        ref BlockInfo block = ref blocks.At(row, col);
+        int position = blocks.Grid[(row * blocks.Stride) + col];
+        ref BlockInfo block = ref blocks.Blocks[position];
         ref BlockInfo previous = ref blocks.At(prevRow, prevCol);
         int planeSize = plane == 0 ? block.MiSize : Av1Tables.SubsampledSize[(block.MiSize * 4) + (subX * 2) + subY];
         bool isBlockEdge = pass == 0 ? xP % (4 * Av1Tables.Num4x4Wide[planeSize]) == 0 : yP % (4 * Av1Tables.Num4x4High[planeSize]) == 0;
         if (!isBlockEdge && block.Skip && block.Ref0 > Av1Constants.IntraFrame)
         {
-            return;
+            return default;
         }
 
         int prevTxSz = blocks.LoopfilterTxSizes[plane][((prevRow >> subY) * blocks.Stride) + (prevCol >> subX)];
@@ -73,7 +136,7 @@ internal static class LoopFilter
             ? Math.Min((int)Av1Tables.TxWidth[prevTxSz], Av1Tables.TxWidth[txSz])
             : Math.Min((int)Av1Tables.TxHeight[prevTxSz], Av1Tables.TxHeight[txSz]);
         int filterSize = Math.Min(plane == 0 ? 16 : 8, baseSize);
-        int level = Level(header, ref block, plane, pass);
+        int level = cache.Level(header, blocks, position, plane, pass);
         if (level == 0)
         {
             level = Level(header, ref previous, plane, pass);
@@ -81,20 +144,97 @@ internal static class LoopFilter
 
         if (level == 0)
         {
+            return default;
+        }
+
+        return new Piece((yP << 16) | xP, filterSize, level);
+    }
+
+    private static void Edge<TPixel>(
+        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, Span<TPixel> samples, int stride, int plane, int pass, int row, int col)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
+    {
+        LevelCache cache = new();
+        Piece piece = Describe(header, sequence, blocks, plane, pass, row, col, ref cache);
+        if (piece.FilterSize == 0)
+        {
             return;
         }
 
-        int sharpness = header.LoopFilterSharpness;
-        int shift = sharpness > 4 ? 2 : sharpness > 0 ? 1 : 0;
-        int limit = sharpness > 0 ? Math.Clamp(level >> shift, 1, 9 - sharpness) : Math.Max(1, level >> shift);
-        int blimit = (2 * (level + 2)) + limit;
-        int thresh = level >> 4;
-        int step = dx != 0 ? 1 : stride;
-        int along = dx != 0 ? stride : 1;
-        int start = (yP * stride) + xP;
+        Limits(header, piece.Level, out int limit, out int blimit, out int thresh);
+        int step = pass == 0 ? 1 : stride;
+        int along = pass == 0 ? stride : 1;
+        int start = ((piece.Start >> 16) * stride) + (piece.Start & 0xFFFF);
         for (int i = 0; i < 4; i++)
         {
-            Filter(samples, start + (i * along), step, plane, limit, blimit, thresh, filterSize, sequence.BitDepth);
+            Filter(samples, start + (i * along), step, plane, limit, blimit, thresh, piece.FilterSize, sequence.BitDepth);
+        }
+    }
+
+    private static void Limits(FrameHeader header, int level, out int limit, out int blimit, out int thresh)
+    {
+        int sharpness = header.LoopFilterSharpness;
+        int shift = sharpness > 4 ? 2 : sharpness > 0 ? 1 : 0;
+        limit = sharpness > 0 ? Math.Clamp(level >> shift, 1, 9 - sharpness) : Math.Max(1, level >> shift);
+        blimit = (2 * (level + 2)) + limit;
+        thresh = level >> 4;
+    }
+
+    // Filters two neighbouring pieces, together when they take the same filter.
+    private static void Pair<TPixel>(
+        FrameHeader header, Piece first, Piece second, Span<TPixel> samples, int stride, int plane, int pass, int bitDepth)
+        where TPixel : unmanaged
+    {
+        if (first.FilterSize != 0 && first.FilterSize == second.FilterSize)
+        {
+            Run(header, first, second, 2, samples, stride, plane, pass, bitDepth);
+            return;
+        }
+
+        if (first.FilterSize != 0)
+        {
+            Run(header, first, first, 1, samples, stride, plane, pass, bitDepth);
+        }
+
+        if (second.FilterSize != 0)
+        {
+            Run(header, second, second, 1, samples, stride, plane, pass, bitDepth);
+        }
+    }
+
+    private static void Run<TPixel>(
+        FrameHeader header, Piece first, Piece second, int units, Span<TPixel> samples, int stride, int plane, int pass, int bitDepth)
+        where TPixel : unmanaged
+    {
+        Limits(header, first.Level, out int limit, out int blimit, out int thresh);
+        Vector128<short> limits = Vector128.Create((short)limit);
+        Vector128<short> blimits = Vector128.Create((short)blimit);
+        Vector128<short> threshes = Vector128.Create((short)thresh);
+        if (second.Level != first.Level)
+        {
+            Limits(header, second.Level, out limit, out blimit, out thresh);
+            limits = Vector128.Create(limits.GetLower(), Vector64.Create((short)limit));
+            blimits = Vector128.Create(blimits.GetLower(), Vector64.Create((short)blimit));
+            threshes = Vector128.Create(threshes.GetLower(), Vector64.Create((short)thresh));
+        }
+
+        // The kernels check nothing: take the piece's whole neighbourhood from the plane first.
+        int x = first.Start & 0xFFFF;
+        int y = first.Start >> 16;
+        int reach = first.FilterSize == 16 ? 8 : 4;
+        int across = pass == 0 ? 1 : stride;
+        int along = pass == 0 ? stride : 1;
+        int start = (y * stride) + x;
+        int low = start - (Math.Min(reach, pass == 0 ? x : y) * across);
+        int last = start + (((units * 4) - 1) * along) + (((pass == 0 ? reach : first.FilterSize == 4 ? 2 : reach) - 1) * across);
+        ref TPixel q0 = ref Unsafe.Add(ref MemoryMarshal.GetReference(samples[low..(last + 1)]), start - low);
+        if (pass == 0)
+        {
+            Av1LoopFilterKernel.Vertical(ref q0, stride, units, plane, first.FilterSize, limits, blimits, threshes, bitDepth);
+        }
+        else
+        {
+            Av1LoopFilterKernel.Horizontal(ref q0, stride, units, plane, first.FilterSize, limits, blimits, threshes, bitDepth);
         }
     }
 
@@ -131,7 +271,7 @@ internal static class LoopFilter
     }
 
     // The sample filtering process for one position: q0 is at `at`, `step` crosses the edge.
-    private static void Filter<TPixel>(Span<TPixel> s, int at, int step, int plane, int limit, int blimit, int thresh, int filterSize, int bitDepth)
+    internal static void Filter<TPixel>(Span<TPixel> s, int at, int step, int plane, int limit, int blimit, int thresh, int filterSize, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         int q0 = int.CreateTruncating(s[at]);

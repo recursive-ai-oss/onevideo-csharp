@@ -93,19 +93,33 @@ internal sealed partial class Av1FrameDecoder
         int w8 = h.MiCols >> 1;
         int h8 = h.MiRows >> 1;
         int refToCur = RelativeDistance(h.OrderHints[source], h.OrderHint);
+        if (Math.Abs(refToCur) > 31)
+        {
+            return true;
+        }
+
+        // By the reference the block used: the distance it spans, or 0 where it projects nothing.
+        Span<int> offsets = stackalloc int[8];
+        for (int srcRef = Av1Constants.LastFrame; srcRef < 8; srcRef++)
+        {
+            int distance = RelativeDistance(h.OrderHints[source], picture.SavedOrderHints[srcRef]);
+            offsets[srcRef] = distance is > 0 and <= 31 ? distance : 0;
+        }
+
         for (int y8 = 0; y8 < h8; y8++)
         {
+            int row = (((2 * y8) + 1) * h.MiCols) + 1;
             for (int x8 = 0; x8 < w8; x8++)
             {
-                int at = (((2 * y8) + 1) * h.MiCols) + (2 * x8) + 1;
+                int at = row + (2 * x8);
                 int srcRef = picture.MfRefFrames[at];
                 if (srcRef <= Av1Constants.IntraFrame)
                 {
                     continue;
                 }
 
-                int refOffset = RelativeDistance(h.OrderHints[source], picture.SavedOrderHints[srcRef]);
-                if (Math.Abs(refToCur) > 31 || Math.Abs(refOffset) > 31 || refOffset <= 0)
+                int refOffset = offsets[srcRef];
+                if (refOffset == 0)
                 {
                     continue;
                 }
@@ -134,37 +148,42 @@ internal sealed partial class Av1FrameDecoder
         return v8 >= 0 && v8 < max8 && v8 >= base8 - maxOff8 && v8 < base8 + 8 + maxOff8;
     }
 
+    // Of the motion field, ProjectField reads the blocks at odd rows and columns, so only those are stored.
     private void StoreMotionField(RefPicture picture)
     {
         FrameHeader h = Header;
         const int Limit = (1 << 12) - 1;
-        for (int row = 0; row < h.MiRows; row++)
+
+        // Which references' vectors are kept: the ones before this frame.
+        Span<bool> kept = stackalloc bool[8];
+        for (int r = Av1Constants.LastFrame; r < 8; r++)
         {
-            for (int col = 0; col < h.MiCols; col++)
+            kept[r] = RelativeDistance(RefOrderHint[h.RefFrameIdx[r - Av1Constants.LastFrame]], h.OrderHint) < 0;
+        }
+
+        for (int row = 1; row < h.MiRows; row += 2)
+        {
+            for (int col = 1; col < h.MiCols; col += 2)
             {
                 int at = (row * h.MiCols) + col;
-                picture.MfRefFrames[at] = Av1Constants.None;
-                picture.MfMvs[at] = default;
+                sbyte reference = Av1Constants.None;
+                Mv motion = default;
                 ref BlockInfo block = ref Blocks.At(row, col);
-                for (int list = 0; list < 2; list++)
+                if (block.Ref1 > Av1Constants.IntraFrame && kept[block.Ref1]
+                    && Math.Abs((int)block.Mv1.Row) <= Limit && Math.Abs((int)block.Mv1.Col) <= Limit)
                 {
-                    int r = list == 0 ? block.Ref0 : block.Ref1;
-                    if (r <= Av1Constants.IntraFrame)
-                    {
-                        continue;
-                    }
-
-                    int refIdx = h.RefFrameIdx[r - Av1Constants.LastFrame];
-                    if (RelativeDistance(RefOrderHint[refIdx], h.OrderHint) < 0)
-                    {
-                        Mv mv = list == 0 ? block.Mv0 : block.Mv1;
-                        if (Math.Abs((int)mv.Row) <= Limit && Math.Abs((int)mv.Col) <= Limit)
-                        {
-                            picture.MfRefFrames[at] = (sbyte)r;
-                            picture.MfMvs[at] = mv;
-                        }
-                    }
+                    reference = block.Ref1;
+                    motion = block.Mv1;
                 }
+                else if (block.Ref0 > Av1Constants.IntraFrame && kept[block.Ref0]
+                    && Math.Abs((int)block.Mv0.Row) <= Limit && Math.Abs((int)block.Mv0.Col) <= Limit)
+                {
+                    reference = block.Ref0;
+                    motion = block.Mv0;
+                }
+
+                picture.MfRefFrames[at] = reference;
+                picture.MfMvs[at] = motion;
             }
         }
     }

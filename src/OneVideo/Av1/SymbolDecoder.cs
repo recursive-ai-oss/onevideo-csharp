@@ -1,5 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace RecursiveAI.OneVideo.Av1;
 
@@ -64,10 +66,17 @@ internal struct SymbolDecoder
         {
             int count = cdf[n];
             int rate = 3 + (count > 15 ? 1 : 0) + (count > 31 ? 1 : 0) + Math.Min(BitOperations.Log2((uint)n), 2);
-            for (int i = 0; i < n - 1; i++)
+            if (n >= 8 && Vector128.IsHardwareAccelerated)
             {
-                int c = cdf[i];
-                cdf[i] = (ushort)(i < symbol ? c - (c >> rate) : c + ((32768 - c) >> rate));
+                Adapt(cdf, n, symbol, rate);
+            }
+            else
+            {
+                for (int i = 0; i < n - 1; i++)
+                {
+                    int c = cdf[i];
+                    cdf[i] = (ushort)(i < symbol ? c - (c >> rate) : c + ((32768 - c) >> rate));
+                }
             }
 
             if (count < 32)
@@ -78,6 +87,26 @@ internal struct SymbolDecoder
 
         return symbol;
     }
+
+    // The adaptation of 8 to 16 symbols, as the first eight values and the last eight. Where the two overlap both compute the
+    // same from the same values. The value at n - 1 is 32768, which this leaves as it is.
+    private static void Adapt(Span<ushort> cdf, int n, int symbol, int rate)
+    {
+        ref ushort first = ref MemoryMarshal.GetReference(cdf[..n]);
+        ref ushort last = ref Unsafe.Add(ref first, n - 8);
+        Vector128<ushort> a = Vector128.LoadUnsafe(ref first);
+        Vector128<ushort> b = Vector128.LoadUnsafe(ref last);
+        Vector128<ushort> index = Vector128.Create((ushort)0, 1, 2, 3, 4, 5, 6, 7);
+        Vector128<ushort> chosen = Vector128.Create((ushort)symbol);
+        Adapted(a, Vector128.LessThan(index, chosen), rate).StoreUnsafe(ref first);
+        Adapted(b, Vector128.LessThan(index + Vector128.Create((ushort)(n - 8)), chosen), rate).StoreUnsafe(ref last);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> Adapted(Vector128<ushort> values, Vector128<ushort> below, int rate) => Vector128.ConditionalSelect(
+        below,
+        values - Vector128.ShiftRightLogical(values, rate),
+        values + Vector128.ShiftRightLogical(Vector128.Create((ushort)32768) - values, rate));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Normalize(uint prev, uint cur)

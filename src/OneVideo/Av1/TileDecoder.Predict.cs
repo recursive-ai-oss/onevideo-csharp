@@ -1,5 +1,7 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using RecursiveAI.OneVideo.Av1.Kernels;
 using static RecursiveAI.OneVideo.Av1.Av1Constants;
 using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 
@@ -10,11 +12,15 @@ internal sealed partial class TileDecoder
 {
     private readonly int[] _above = new int[600];
     private readonly int[] _left = new int[600];
-    private readonly int[] _preds0 = new int[128 * 128];
-    private readonly int[] _preds1 = new int[128 * 128];
-    private readonly int[] _obmcPred = new int[128 * 128];
-    private readonly int[] _intermediate = new int[(256 + 16) * 128];
+    private readonly short[] _preds0 = new short[128 * 128];
+    private readonly short[] _preds1 = new short[128 * 128];
+    private readonly short[] _obmcPred = new short[128 * 128];
+    private readonly InterScratch _scratch = new();
     private readonly byte[] _mask = new byte[128 * 128];
+
+    // A mask made for this block or plane from _mask, or for overlapped motion, rows apart by the prediction's stride.
+    private readonly byte[] _blockMask = new byte[128 * 128];
+    private readonly int _vectorBits = Av1InterKernels.VectorBits;
     private readonly int[] _cflLuma = new int[32 * 32];
     private readonly int[] _localWarpParams = new int[6];
     private bool _localValid;
@@ -426,9 +432,13 @@ internal sealed partial class TileDecoder
         // A copy: the block may be the current one.
         BlockInfo cand = At(candRow, candCol);
         bool isCompound = cand.Ref1 > IntraFrame;
-        const int InterRound0 = 3;
-        int interRound1 = isCompound ? 7 : 11;
-        int interPostRound = 14 - (InterRound0 + interRound1);
+        int interRound1 = isCompound ? Av1InterKernels.CompoundRound1 : 11;
+        int interPostRound = 14 - (Av1InterKernels.Round0 + interRound1);
+        bool isInterIntra = _b.Ref1 == IntraFrame && !_b.UseIntrabc;
+        int predStride = Av1InterKernels.PredictionStride(w);
+        int bits = _vectorBits;
+        int max = (1 << _bitDepth) - 1;
+        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int frameStride);
         if (plane == 0 && _motionMode == LocalWarp)
         {
             _localValid = WarpMotion.Estimate(_candList, _numSamples, _miRow, _miCol, _bw4, _bh4, _b.Mv0, _localWarpParams)
@@ -438,7 +448,7 @@ internal sealed partial class TileDecoder
         for (int refList = 0; refList < (isCompound ? 2 : 1); refList++)
         {
             int refFrame = refList == 0 ? cand.Ref0 : cand.Ref1;
-            int[] preds = refList == 0 ? _preds0 : _preds1;
+            short[] preds = refList == 0 ? _preds0 : _preds1;
             bool globalMode = _b.YMode is GlobalMv or GlobalGlobalMv && refFrame > IntraFrame && header.GmType[refFrame] > Translation;
             int useWarp = 0;
             if (w >= 8 && h >= 8 && !header.ForceIntegerMv)
@@ -491,19 +501,37 @@ internal sealed partial class TileDecoder
                     for (int j8 = 0; j8 <= (w - 1) >> 3; j8++)
                     {
                         WarpMotion.Predict<TPixel>(
-                            source, stride, lastX, lastY, parameters, subX, subY, x, y, i8, j8, w, h, InterRound0, interRound1, _intermediate, preds);
+                            source, stride, lastX, lastY, parameters, subX, subY, x, y, i8, j8, w, h, interRound1, _scratch, preds, bits);
                     }
                 }
             }
             else
             {
                 InterPrediction.Scale(x, y, mv, subX, subY, refWidth, refHeight, header.FrameWidth, header.FrameHeight, out int startX, out int startY, out int stepX, out int stepY);
-                InterPrediction.Block<TPixel>(
-                    source, stride, lastX, lastY, startX, startY, stepX, stepY, w, h, cand.InterpFilter1, cand.InterpFilter0, InterRound0, interRound1, _intermediate, preds);
+                // A whole-sample position of an unscaled reference, nothing to blend: the prediction is the samples themselves.
+                if (bits != 0 && !isCompound && !isInterIntra && !_b.UseIntrabc && stepX == 1 << 10 && stepY == 1 << 10
+                    && ((startX | startY) & 0x3C0) == 0)
+                {
+                    ReadOnlySpan<TPixel> window = InterPrediction.Window<TPixel>(
+                        source, stride, lastX, lastY, startX >> 10, startY >> 10, w, h, _scratch, out int windowStride);
+                    for (int i = 0; i < h; i++)
+                    {
+                        window.Slice(i * windowStride, w).CopyTo(frame.Slice(((y + i) * frameStride) + x, w));
+                    }
+
+                    if (_motionMode == Obmc)
+                    {
+                        OverlappedMotion<TPixel>(plane, w, h);
+                    }
+
+                    return;
+                }
+
+                InterPrediction.Predict<TPixel>(
+                    source, stride, lastX, lastY, startX, startY, stepX, stepY, w, h, cand.InterpFilter1, cand.InterpFilter0, interRound1, _scratch, preds, bits);
             }
         }
 
-        bool isInterIntra = _b.Ref1 == IntraFrame && !_b.UseIntrabc;
         if (_compoundType == CompoundWedge && plane == 0)
         {
             Masks.Wedge(_miSize, _wedgeSign, _wedgeIndex, w, h, _mask);
@@ -514,23 +542,15 @@ internal sealed partial class TileDecoder
         }
         else if (_compoundType == CompoundDiffWtd && plane == 0)
         {
-            Masks.DifferenceWeighted(_preds0, _preds1, w, h, _maskType, _bitDepth, interPostRound, _mask);
+            Av1InterKernels.DifferenceMask(
+                ref _preds0[0], ref _preds1[0], ref _mask[0], w, h, _maskType != 0, _bitDepth - 8 + interPostRound, bits);
         }
 
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int frameStride);
-        int max = (1 << _bitDepth) - 1;
-        int[] p0 = _preds0;
-        int[] p1 = _preds1;
+        // The block inside the plane, checked here for the kernels.
+        ref TPixel destination = ref MemoryMarshal.GetReference(frame.Slice((y * frameStride) + x, ((h - 1) * frameStride) + w));
         if (!isCompound && !isInterIntra)
         {
-            for (int i = 0; i < h; i++)
-            {
-                Span<TPixel> row = frame.Slice(((y + i) * frameStride) + x, w);
-                for (int j = 0; j < w; j++)
-                {
-                    row[j] = TPixel.CreateTruncating(Math.Clamp(p0[(i * w) + j], 0, max));
-                }
-            }
+            Av1InterKernels.Store(ref _preds0[0], ref destination, frameStride, w, h, max, bits);
         }
         else if (_compoundType == CompoundAverage || _compoundType == CompoundDistance)
         {
@@ -543,19 +563,24 @@ internal sealed partial class TileDecoder
                 shift = 4 + interPostRound;
             }
 
-            for (int i = 0; i < h; i++)
-            {
-                Span<TPixel> row = frame.Slice(((y + i) * frameStride) + x, w);
-                for (int j = 0; j < w; j++)
-                {
-                    int sum = (weight0 * p0[(i * w) + j]) + (weight1 * p1[(i * w) + j]);
-                    row[j] = TPixel.CreateTruncating(Math.Clamp((sum + (1 << (shift - 1))) >> shift, 0, max));
-                }
-            }
+            Av1InterKernels.Compound(
+                ref _preds0[0], ref _preds1[0], ref Unsafe.NullRef<byte>(), 0, weight0, weight1, shift,
+                ref destination, frameStride, w, h, max, bits);
         }
         else
         {
-            MaskBlend(frame, frameStride, plane, x, y, w, h, isInterIntra, interPostRound);
+            byte[] mask = BlockMask(plane, w, h, isInterIntra, out int maskStride);
+            if (isInterIntra)
+            {
+                Av1InterKernels.BlendOver(
+                    ref _preds0[0], predStride, interPostRound, ref mask[0], maskStride, ref destination, frameStride, w, h, max, bits);
+            }
+            else
+            {
+                Av1InterKernels.Compound(
+                    ref _preds0[0], ref _preds1[0], ref mask[0], maskStride, 0, 0, 6 + interPostRound,
+                    ref destination, frameStride, w, h, max, bits);
+            }
         }
 
         if (_motionMode == Obmc)
@@ -564,57 +589,35 @@ internal sealed partial class TileDecoder
         }
     }
 
-    private void MaskBlend<TPixel>(Span<TPixel> frame, int stride, int plane, int dstX, int dstY, int w, int h, bool interIntra, int interPostRound)
-        where TPixel : unmanaged, IBinaryInteger<TPixel>
+    // The mask for one plane of the block: _mask itself, or its average over the luma samples of each chroma one.
+    private byte[] BlockMask(int plane, int w, int h, bool interIntra, out int maskStride)
     {
         int subX = plane > 0 ? _ssx : 0;
         int subY = plane > 0 ? _ssy : 0;
-        int max = (1 << _bitDepth) - 1;
 
         // Masks are stored with the luma width of the block they were made for.
-        bool direct = (subX == 0 && subY == 0) || (interIntra && !_wedgeInterIntra);
-        int maskStride = direct ? w : w << subX;
-        byte[] mask = _mask;
+        if ((subX == 0 && subY == 0) || (interIntra && !_wedgeInterIntra))
+        {
+            maskStride = w;
+            return _mask;
+        }
+
+        maskStride = Av1InterKernels.PredictionStride(w);
+        int lumaStride = w << subX;
         for (int y = 0; y < h; y++)
         {
-            Span<TPixel> row = frame.Slice(((y + dstY) * stride) + dstX, w);
+            Span<byte> to = _blockMask.AsSpan(y * maskStride, w);
+            ReadOnlySpan<byte> first = _mask.AsSpan((y << subY) * lumaStride, lumaStride);
+            ReadOnlySpan<byte> second = subY == 0 ? first : _mask.AsSpan(((y << 1) + 1) * lumaStride, lumaStride);
             for (int x = 0; x < w; x++)
             {
-                int m;
-                if (direct)
-                {
-                    m = mask[(y * maskStride) + x];
-                }
-                else if (subY == 0)
-                {
-                    m = (mask[(y * maskStride) + (2 * x)] + mask[(y * maskStride) + (2 * x) + 1] + 1) >> 1;
-                }
-                else
-                {
-                    m = (mask[(2 * y * maskStride) + (2 * x)] + mask[(2 * y * maskStride) + (2 * x) + 1]
-                        + mask[(((2 * y) + 1) * maskStride) + (2 * x)] + mask[(((2 * y) + 1) * maskStride) + (2 * x) + 1] + 2) >> 2;
-                }
-
-                if (interIntra)
-                {
-                    int inter = _preds0[(y * w) + x];
-                    if (interPostRound > 0)
-                    {
-                        inter = (inter + (1 << (interPostRound - 1))) >> interPostRound;
-                    }
-
-                    inter = Math.Clamp(inter, 0, max);
-                    int intra = int.CreateTruncating(row[x]);
-                    row[x] = TPixel.CreateTruncating(((m * intra) + ((64 - m) * inter) + 32) >> 6);
-                }
-                else
-                {
-                    int sum = (m * _preds0[(y * w) + x]) + ((64 - m) * _preds1[(y * w) + x]);
-                    int shift = 6 + interPostRound;
-                    row[x] = TPixel.CreateTruncating(Math.Clamp((sum + (1 << (shift - 1))) >> shift, 0, max));
-                }
+                to[x] = (byte)(subY == 0
+                    ? (first[2 * x] + first[(2 * x) + 1] + 1) >> 1
+                    : (first[2 * x] + first[(2 * x) + 1] + second[2 * x] + second[(2 * x) + 1] + 2) >> 2);
             }
         }
+
+        return _blockMask;
     }
 
     // Section 7.11.3.15.
@@ -715,22 +718,29 @@ internal sealed partial class TileDecoder
         InterPrediction.Scale(
             predX, predY, cand.Mv0, subX, subY, picture.UpscaledWidth, picture.FrameHeight, _header.FrameWidth, _header.FrameHeight,
             out int startX, out int startY, out int stepX, out int stepY);
-        InterPrediction.Block<TPixel>(
-            source, stride, lastX, lastY, startX, startY, stepX, stepY, predW, predH, cand.InterpFilter1, cand.InterpFilter0, 3, 11, _intermediate, _obmcPred);
+        InterPrediction.Predict<TPixel>(
+            source, stride, lastX, lastY, startX, startY, stepX, stepY, predW, predH, cand.InterpFilter1, cand.InterpFilter0, 11, _scratch, _obmcPred, _vectorBits);
 
         int length = fromLeft ? predW : predH;
-        ReadOnlySpan<byte> mask = ObmcMasks.Slice(length - 2, length);
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int frameStride);
-        int max = (1 << _bitDepth) - 1;
+        ReadOnlySpan<byte> weights = ObmcMasks.Slice(length - 2, length);
+        int maskStride = Av1InterKernels.PredictionStride(predW);
         for (int i = 0; i < predH; i++)
         {
-            Span<TPixel> row = frame.Slice(((predY + i) * frameStride) + predX, predW);
-            for (int j = 0; j < predW; j++)
+            Span<byte> row = _blockMask.AsSpan(i * maskStride, predW);
+            if (fromLeft)
             {
-                int m = mask[fromLeft ? j : i];
-                int other = Math.Clamp(_obmcPred[(i * predW) + j], 0, max);
-                row[j] = TPixel.CreateTruncating(((m * int.CreateTruncating(row[j])) + ((64 - m) * other) + 32) >> 6);
+                weights[..predW].CopyTo(row);
+            }
+            else
+            {
+                row.Fill(weights[i]);
             }
         }
+
+        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int frameStride);
+        Av1InterKernels.BlendOver(
+            ref _obmcPred[0], maskStride, 0, ref _blockMask[0], maskStride,
+            ref MemoryMarshal.GetReference(frame.Slice((predY * frameStride) + predX, ((predH - 1) * frameStride) + predW)),
+            frameStride, predW, predH, (1 << _bitDepth) - 1, _vectorBits);
     }
 }

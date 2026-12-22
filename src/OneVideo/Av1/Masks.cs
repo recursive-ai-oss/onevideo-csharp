@@ -31,22 +31,6 @@ internal static class Masks
         }
     }
 
-    public static void DifferenceWeighted(int[] pred0, int[] pred1, int w, int h, int maskType, int bitDepth, int interPostRound, byte[] mask)
-    {
-        int shift = bitDepth - 8 + interPostRound;
-        for (int i = 0; i < w * h; i++)
-        {
-            int diff = Math.Abs(pred0[i] - pred1[i]);
-            if (shift > 0)
-            {
-                diff = (diff + (1 << (shift - 1))) >> shift;
-            }
-
-            int m = Math.Clamp(38 + (diff / 16), 0, 64);
-            mask[i] = (byte)(maskType != 0 ? 64 - m : m);
-        }
-    }
-
     private static byte[]?[] CreateWedgeMasks()
     {
         const int Horizontal = 0;

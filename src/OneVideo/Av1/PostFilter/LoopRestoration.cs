@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace RecursiveAI.OneVideo.Av1.PostFilter;
 
 /// <summary>The loop restoration process, AV1 section 7.17: the Wiener and self-guided filters.</summary>
@@ -11,7 +13,7 @@ namespace RecursiveAI.OneVideo.Av1.PostFilter;
 /// UpscaledCdefFrame, and the two rows above and below it from UpscaledCurrFrame. Stripes are independent.
 /// </para>
 /// </remarks>
-internal static class LoopRestoration
+internal static partial class LoopRestoration
 {
     private const int FilterBits = 7;
     private const int SgrProjPrjBits = 7;
@@ -25,7 +27,7 @@ internal static class LoopRestoration
     // The largest block filtered at once. Any split gives the same result within a restoration unit.
     private const int BlockSize = 64;
     private const int Pad = 3;
-    private const int SourceStride = BlockSize + (2 * Pad);
+    private const int SourceStride = 80;
     private const int BoxStride = BlockSize + 2;
 
     // Sgr_Params[ 1 << SGRPROJ_PARAMS_BITS ][ 4 ]: radius and eps of each pass.
@@ -75,7 +77,17 @@ internal static class LoopRestoration
         VideoFrame upscaledCurrFrame,
         VideoFrame upscaledCdefFrame,
         VideoFrame lrFrame,
-        int stripeNum)
+        int stripeNum) =>
+        ApplyStripe(parameters, upscaledCurrFrame, upscaledCdefFrame, lrFrame, stripeNum, Kernels.Av1InterKernels.VectorBits);
+
+    /// <param name="bits">0 for the specification's steps one sample at a time.</param>
+    public static void ApplyStripe(
+        in LoopRestorationParams parameters,
+        VideoFrame upscaledCurrFrame,
+        VideoFrame upscaledCdefFrame,
+        VideoFrame lrFrame,
+        int stripeNum,
+        int bits)
     {
         PostFilterFrames.Check(upscaledCurrFrame, lrFrame);
         PostFilterFrames.Check(upscaledCdefFrame, lrFrame);
@@ -85,11 +97,11 @@ internal static class LoopRestoration
         {
             if (lrFrame.Format.BytesPerSample == 1)
             {
-                FilterStripe<byte>(parameters, upscaledCurrFrame, upscaledCdefFrame, lrFrame, (VideoPlane)plane, stripeNum);
+                FilterStripe<byte>(parameters, upscaledCurrFrame, upscaledCdefFrame, lrFrame, (VideoPlane)plane, stripeNum, bits);
             }
             else
             {
-                FilterStripe<ushort>(parameters, upscaledCurrFrame, upscaledCdefFrame, lrFrame, (VideoPlane)plane, stripeNum);
+                FilterStripe<ushort>(parameters, upscaledCurrFrame, upscaledCdefFrame, lrFrame, (VideoPlane)plane, stripeNum, bits);
             }
         }
     }
@@ -100,7 +112,8 @@ internal static class LoopRestoration
         VideoFrame upscaledCdefFrame,
         VideoFrame lrFrame,
         VideoPlane plane,
-        int stripeNum)
+        int stripeNum,
+        int bits)
         where T : unmanaged
     {
         int subX = plane == VideoPlane.Y ? 0 : lrFrame.Format.ChromaShiftX;
@@ -150,7 +163,7 @@ internal static class LoopRestoration
         ReadOnlySpan<LoopRestorationUnit> units = settings.Units.Span.Slice(unitRow * settings.UnitStride, unitCols);
         int bitDepth = lrFrame.Format.BitDepth;
 
-        Span<ushort> source = stackalloc ushort[SourceStride * SourceStride];
+        Span<ushort> source = stackalloc ushort[SourceStride * (BlockSize + (2 * Pad))];
         Span<int> scratch = stackalloc int[2 * ((BoxStride * BoxStride) + (BlockSize * BlockSize))];
         int h = bottom - top;
         int w;
@@ -171,11 +184,27 @@ internal static class LoopRestoration
                     break;
                 case LoopRestorationType.Wiener:
                     LoadSource(curr, cdef, source, x, top, w, h, stripeStartY, stripeEndY);
-                    Wiener(unit, source, output, x, top, w, h, bitDepth);
+                    if (bits != 0)
+                    {
+                        WienerVector(unit, source, output, x, top, w, h, bitDepth, bits);
+                    }
+                    else
+                    {
+                        Wiener(unit, source, output, x, top, w, h, bitDepth);
+                    }
+
                     break;
                 case LoopRestorationType.SelfGuided:
                     LoadSource(curr, cdef, source, x, top, w, h, stripeStartY, stripeEndY);
-                    SelfGuided(unit, source, scratch, output, x, top, w, h, bitDepth);
+                    if (bits != 0)
+                    {
+                        SelfGuidedVector(unit, source, output, x, top, w, h, bitDepth);
+                    }
+                    else
+                    {
+                        SelfGuided(unit, source, scratch, output, x, top, w, h, bitDepth);
+                    }
+
                     break;
                 default:
                     throw new ArgumentException("A restoration unit has no such type.", nameof(p));
@@ -198,6 +227,11 @@ internal static class LoopRestoration
     {
         int planeEndX = cdef.Width - 1;
         int planeEndY = cdef.Height - 1;
+
+        // The columns of the block and around it that the plane holds; the rest repeat its edges.
+        int left = Math.Max(0, x0 - Pad);
+        int before = left - (x0 - Pad);
+        int count = Math.Min(planeEndX + 1, x0 + w + Pad) - left;
         for (int i = -Pad; i < h + Pad; i++)
         {
             int y = Math.Max(0, Math.Min(planeEndY, y0 + i));
@@ -216,10 +250,9 @@ internal static class LoopRestoration
             }
 
             Span<ushort> line = source.Slice((i + Pad) * SourceStride, w + (2 * Pad));
-            for (int j = -Pad; j < w + Pad; j++)
-            {
-                line[j + Pad] = (ushort)Sample.Load(samples[Math.Max(0, Math.Min(planeEndX, x0 + j))]);
-            }
+            line[..before].Fill((ushort)Sample.Load(samples[0]));
+            Cdef.Widen(samples.Slice(left, count), MemoryMarshal.Cast<ushort, short>(line.Slice(before, count)));
+            line[(before + count)..].Fill((ushort)Sample.Load(samples[planeEndX]));
         }
     }
 
