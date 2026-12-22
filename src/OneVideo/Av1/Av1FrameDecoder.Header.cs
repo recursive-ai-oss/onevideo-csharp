@@ -13,7 +13,7 @@ internal sealed partial class Av1FrameDecoder
     {
         SequenceHeader s = Sequence;
         FrameHeader h = Header;
-        int idLen = s.FrameIdNumbersPresent ? s.AdditionalFrameIdLength + s.DeltaFrameIdLength + 1 : 0;
+        int idLen = s.FrameIdNumbersPresent ? s.AdditionalFrameIdLength + s.DeltaFrameIdLength : 0;
         if (idLen > 16)
         {
             throw new VideoDataException("AV1 frame id is longer than 16 bits.");
