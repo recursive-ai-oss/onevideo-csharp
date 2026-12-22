@@ -5,7 +5,7 @@ using RecursiveAI.OneVideo.Playback;
 namespace RecursiveAI.OneVideo.Tests.Playback;
 
 /// <summary>
-/// Real files through the whole player, against ffmpeg's checksum of every frame and its decoded sound. One short clip is in
+/// Real files through the whole player, against ffmpeg's checksum of every frame and its decoded sound. Short clips are in
 /// the repository; make-media.sh makes the longer ones.
 /// </summary>
 public class RealMediaTests
@@ -25,6 +25,12 @@ public class RealMediaTests
     [InlineData("late-opus.webm")]
     [InlineData("late-vorbis.webm")]
     [InlineData("late-aac.mkv")]
+    [InlineData("av1-aac.mp4")]
+    [InlineData("av1-opus.webm")]
+    [InlineData("av1-10-opus.mp4")]
+    [InlineData("av1-10-vorbis.webm")]
+    [InlineData("av1-8.mp4")]
+    [InlineData("av1-10.webm")]
     public void SeekingGivesTheFrameAtThatTime(string name)
     {
         (string path, List<Frame> frames) = Media(name);
@@ -70,6 +76,10 @@ public class RealMediaTests
     [InlineData("late-opus.webm")]
     [InlineData("late-vorbis.webm")]
     [InlineData("late-aac.mkv")]
+    [InlineData("av1-aac.mp4")]
+    [InlineData("av1-opus.webm")]
+    [InlineData("av1-10-opus.mp4")]
+    [InlineData("av1-10-vorbis.webm")]
     public void PlaysEveryFrameOnceInStepWithTheSound(string name)
     {
         (string path, List<Frame> frames) = Media(name);
@@ -285,7 +295,7 @@ public class RealMediaTests
 
     private static (string Path, List<Frame> Frames) Media(string name)
     {
-        string? directory = name == "vp8-alpha.webm"
+        string? directory = name is "vp8-alpha.webm" or "av1-8.mp4" or "av1-10.webm"
             ? System.IO.Path.Combine(AppContext.BaseDirectory, "Playback", "Data")
             : Environment.GetEnvironmentVariable("ONEVIDEO_PLAYBACK_MEDIA");
         Assert.SkipWhen(string.IsNullOrEmpty(directory), "ONEVIDEO_PLAYBACK_MEDIA is not set; see Playback/make-media.sh.");

@@ -50,6 +50,7 @@ public sealed partial class MediaPlayer : IDisposable
     private bool _audioSeekPending;
     private bool _deviceLost;
     private bool _endReached;
+    private bool _ended;
     private bool _disposed;
     private double _rate = 1;
     private double _volume = 1;
@@ -84,7 +85,7 @@ public sealed partial class MediaPlayer : IDisposable
     public bool Seeking { get; private set; }
 
     /// <summary>The position is at the end and the player is not looping.</summary>
-    public bool Ended { get; private set; }
+    public bool Ended => _ended && !Loop;
 
     /// <summary>The fatal error, if one happened.</summary>
     public MediaError? Error { get; private set; }
@@ -229,7 +230,7 @@ public sealed partial class MediaPlayer : IDisposable
     /// <summary>The audio device, for its state, counters and selection; null without sound. The player owns it.</summary>
     public AudioOutputDevice? AudioOutput => _output?.Device;
 
-    private bool Advancing => !Paused && !Seeking && !Ended && Error is null && ReadyState >= MediaReadyState.HaveFutureData;
+    private bool Advancing => !Paused && !Seeking && !_ended && Error is null && ReadyState >= MediaReadyState.HaveFutureData;
 
     /// <summary>Opens a file, replacing what was open. Failures set <see cref="Error"/> and raise the error event.</summary>
     /// <param name="path">The file.</param>
@@ -324,7 +325,7 @@ public sealed partial class MediaPlayer : IDisposable
         }
 
         Tick();
-        if (Ended)
+        if (_ended)
         {
             Seek(TimeSpan.Zero);
         }
@@ -400,7 +401,7 @@ public sealed partial class MediaPlayer : IDisposable
 
         _position = time;
         Seeking = true;
-        Ended = false;
+        _ended = false;
         _endReached = false;
         _primed = false;
         _keyframeSeek = precision == SeekPrecision.Keyframe && _video is not null;
@@ -675,7 +676,7 @@ public sealed partial class MediaPlayer : IDisposable
         long now = _options.Clock.GetTimestamp();
         TimeSpan elapsed = _options.Clock.GetElapsedTime(_stamp, now);
         _stamp = now;
-        bool lost = _output?.Lost ?? false;
+        bool lost = _output?.CheckLost() ?? false;
         if (_deviceLost && !lost)
         {
             // The device is back: start its sound again from where the picture got to.
@@ -911,7 +912,7 @@ public sealed partial class MediaPlayer : IDisposable
             }
             else
             {
-                Ended = true;
+                _ended = true;
                 Raise(MediaPlayerEvent.TimeUpdate);
                 if (!Paused)
                 {
@@ -963,7 +964,7 @@ public sealed partial class MediaPlayer : IDisposable
             Raise(MediaPlayerEvent.CanPlayThrough);
         }
 
-        if (old >= MediaReadyState.HaveFutureData && state < MediaReadyState.HaveFutureData && !Paused && !Ended && !ending)
+        if (old >= MediaReadyState.HaveFutureData && state < MediaReadyState.HaveFutureData && !Paused && !_ended && !ending)
         {
             Raise(MediaPlayerEvent.TimeUpdate);
             Raise(MediaPlayerEvent.Waiting);
@@ -1100,7 +1101,7 @@ public sealed partial class MediaPlayer : IDisposable
         _played.Clear();
         _progressDue = false;
         _lastProgress = null;
-        Seeking = Ended = false;
+        Seeking = _ended = false;
         Error = null;
         Duration = null;
         _ranges = [];

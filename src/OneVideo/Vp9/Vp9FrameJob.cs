@@ -231,6 +231,15 @@ internal sealed class Vp9OutputEntry
     public VideoFrame? Frame;
     public bool Discard;
 
+    public TimeSpan Timestamp;
+
+    /// <summary>The packet belongs to a stream with alpha, whose last key frame up to it is <see cref="AlphaKey"/>.</summary>
+    public bool HasAlpha;
+    public long AlphaKey;
+
+    /// <summary>The picture is one shown again from a reference slot.</summary>
+    public bool Repeat;
+
     /// <summary>The packet's number, and that of the last packet up to it with a key frame.</summary>
     public long Packet;
     public long KeyPacket;

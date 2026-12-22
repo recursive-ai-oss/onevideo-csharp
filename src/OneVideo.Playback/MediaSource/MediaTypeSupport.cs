@@ -47,7 +47,7 @@ public sealed class MediaTypeSupport
 
     /// <summary>
     /// The pixels a second the host has measured its decoder to manage for a format, for <see cref="DecodingInfo"/>; null, or a
-    /// result of 0, assumes 1080p at 60 frames a second.
+    /// result of 0, assumes 1080p at 60 frames a second, and for AV1 that nothing is smooth.
     /// </summary>
     public Func<VideoFormatQuery, double>? MeasuredPixelRate { get; init; }
 
@@ -107,7 +107,10 @@ public sealed class MediaTypeSupport
             {
                 VideoFormatQuery query = kind.Video with { Width = video.Width, Height = video.Height };
                 supported = _decoders.IsSupported(query);
-                double rate = MeasuredPixelRate?.Invoke(query) is double measured and > 0 ? measured : AssumedPixelRate;
+                // The AV1 decoder is far from real time at HD (about 7 frames a second at 1080p), so it is not called smooth
+                // at any size unless the host has measured it: a site given a choice then takes H.264 or VP9.
+                double rate = MeasuredPixelRate?.Invoke(query) is double measured and > 0 ? measured
+                    : query.Codec == VideoCodec.Av1 ? 0 : AssumedPixelRate;
                 smooth = (double)video.Width * video.Height * video.Framerate <= rate;
             }
             else
@@ -370,7 +373,7 @@ public sealed class MediaTypeSupport
     {
         // av01.profile.levelTier.bitDepth, then all or none of monochrome, chroma and colour fields.
         if (parts.Length is not (4 or 10) || parts[1] is not ("0" or "1" or "2") || parts[2].Length != 3 || parts[2][2] is not ('M' or 'H')
-            || !Number(parts[2][..2], out int level) || !TwoDigits(parts, 3, out int depth) || depth is not (8 or 10 or 12))
+            || !Number(parts[2][..2], out int level) || level is > 23 and not 31 || !TwoDigits(parts, 3, out int depth) || depth is not (8 or 10 or 12))
         {
             return null;
         }
@@ -379,7 +382,8 @@ public sealed class MediaTypeSupport
         ChromaSubsampling subsampling = ChromaSubsampling.Yuv420;
         if (parts.Length == 10)
         {
-            if (parts[4] is not ("0" or "1") || parts[5].Length != 3 || !Number(parts[5], out _))
+            if (parts[4] is not ("0" or "1") || parts[5].Length != 3 || !Number(parts[5], out _)
+                || !TwoDigits(parts, 6, out _) || !TwoDigits(parts, 7, out _) || !TwoDigits(parts, 8, out _) || parts[9] is not ("0" or "1"))
             {
                 return null;
             }

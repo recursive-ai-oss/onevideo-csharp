@@ -29,6 +29,11 @@ make vp8-opus.webm "$sintel" 100 640:272 1 -c:v libvpx -g 120 -b:v 900k -deadlin
 make vp8-vorbis.webm "$bbb" 100 640:360 2 -c:v libvpx -g 120 -b:v 1200k -deadline good -cpu-used 4 -c:a libvorbis -q:a 3
 make vp9-opus.webm "$tos" 200 480:200 6 -c:v libvpx-vp9 -g 120 -b:v 400k -deadline good -cpu-used 4 -c:a libopus -b:a 96k
 make vp9-aac.mp4 "$sintel" 300 480:204 7 -c:v libvpx-vp9 -g 120 -b:v 400k -deadline good -cpu-used 4 -c:a aac -b:a 128k
+# AV1, small enough to decode on one thread, in both containers at 8 and 10 bits.
+make av1-aac.mp4 "$bbb" 100 426:240 11 -c:v libsvtav1 -preset 8 -g 120 -b:v 300k -pix_fmt yuv420p -c:a aac -b:a 128k
+make av1-opus.webm "$sintel" 100 426:182 12 -c:v libsvtav1 -preset 8 -g 120 -b:v 300k -pix_fmt yuv420p -c:a libopus -b:a 96k
+make av1-10-opus.mp4 "$tos" 200 426:178 13 -c:v libsvtav1 -preset 8 -g 120 -b:v 300k -pix_fmt yuv420p10le -c:a libopus -b:a 96k
+make av1-10-vorbis.webm "$sintel" 300 426:182 14 -c:v libsvtav1 -preset 8 -g 120 -b:v 300k -pix_fmt yuv420p10le -c:a libvorbis -q:a 3
 # Alpha: a soft-edged disc that drifts across the picture.
 ffmpeg $q -ss 200 -t $length -i "$tos" \
     -f lavfi -i "color=black:size=320x134:rate=48:duration=$length,format=gray,geq=lum='clip((90-hypot(X-160-90*sin(T/3),Y-67))*16,0,255)'" \
@@ -46,9 +51,10 @@ late late-opus.webm 8 -c:a libopus -b:a 96k
 late late-vorbis.webm 9 -c:a libvorbis -q:a 3
 late late-aac.mkv 10 -c:a aac -b:a 128k
 
-for file in h264-aac.mp4 vp8-opus.webm vp8-vorbis.webm vp9-opus.webm vp9-aac.mp4 vp8-alpha-opus.webm late-opus.webm late-vorbis.webm late-aac.mkv; do
+for file in h264-aac.mp4 vp8-opus.webm vp8-vorbis.webm vp9-opus.webm vp9-aac.mp4 vp8-alpha-opus.webm late-opus.webm late-vorbis.webm late-aac.mkv av1-aac.mp4 av1-opus.webm av1-10-opus.mp4 av1-10-vorbis.webm; do
     pixels=yuv420p
     decoder=
+    case $file in av1-10-*) pixels=yuv420p10le ;; esac
     # libvpx, because ffmpeg's own VP8 decoder leaves the alpha out.
     [ $file = vp8-alpha-opus.webm ] && pixels=yuva420p && decoder='-c:v libvpx'
     ffmpeg $q -copyts $decoder -i "$out/$file" -map 0:v -fps_mode passthrough -enc_time_base -1 -pix_fmt $pixels -f framemd5 "$out/${file%.*}.framemd5"

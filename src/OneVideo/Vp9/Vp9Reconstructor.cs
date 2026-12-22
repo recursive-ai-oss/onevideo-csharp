@@ -1,3 +1,4 @@
+using System.Numerics;
 using static RecursiveAI.OneVideo.Vp9.Vp9Constants;
 
 namespace RecursiveAI.OneVideo.Vp9;
@@ -27,6 +28,19 @@ internal sealed class Vp9Reconstructor
 
     public void ReconstructRow(Vp9FrameJob job, int superblockRow, int tileColumn)
     {
+        if (job.Header.BitDepth == 8)
+        {
+            Row<byte>(job, superblockRow, tileColumn);
+        }
+        else
+        {
+            Row<ushort>(job, superblockRow, tileColumn);
+        }
+    }
+
+    private void Row<TPixel>(Vp9FrameJob job, int superblockRow, int tileColumn)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
+    {
         _job = job;
         Vp9Segment segment = job.Segment(superblockRow, tileColumn);
         _segment = segment;
@@ -42,11 +56,11 @@ internal sealed class Vp9Reconstructor
             _block = job.Info[(_miRow * job.MiColumns) + _miColumn];
             if (_block.Blank)
             {
-                Blank();
+                Blank<TPixel>();
             }
             else
             {
-                Block((packed & Vp9Segment.Coded) != 0, columnStart);
+                Block<TPixel>((packed & Vp9Segment.Coded) != 0, columnStart);
             }
         }
 
@@ -54,21 +68,23 @@ internal sealed class Vp9Reconstructor
         _segment = null!;
     }
 
-    private void Blank()
+    private void Blank<TPixel>()
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         for (int plane = 0; plane < 3; plane++)
         {
             int shift = plane > 0 ? 1 : 0;
             ref readonly Vp9Plane target = ref _job.Planes[plane];
-            Span<byte> samples = target.Samples<byte>();
+            Span<TPixel> samples = target.Samples<TPixel>();
             for (int y = 0; y < 64 >> shift; y++)
             {
-                samples.Slice(((((_miRow * 8) >> shift) + y) * target.Stride) + ((_miColumn * 8) >> shift), 64 >> shift).Fill(128);
+                samples.Slice(((((_miRow * 8) >> shift) + y) * target.Stride) + ((_miColumn * 8) >> shift), 64 >> shift).Fill(TPixel.CreateTruncating(1 << (_job.Header.BitDepth - 1)));
             }
         }
     }
 
-    private void Block(bool coded, int columnStart)
+    private void Block<TPixel>(bool coded, int columnStart)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         bool isInter = _block.Ref0 > IntraFrame;
         int blockSize = _block.Size;
@@ -90,13 +106,13 @@ internal sealed class Vp9Reconstructor
                     {
                         for (int x = 0; x < wide; x++)
                         {
-                            PredictInter(plane, baseX + (4 * x), baseY + (4 * y), 4, 4, (y * wide) + x);
+                            PredictInter<TPixel>(plane, baseX + (4 * x), baseY + (4 * y), 4, 4, (y * wide) + x);
                         }
                     }
                 }
                 else
                 {
-                    PredictInter(plane, baseX, baseY, wide * 4, high * 4, 0);
+                    PredictInter<TPixel>(plane, baseX, baseY, wide * 4, high * 4, 0);
                 }
 
                 if (!coded)
@@ -124,25 +140,26 @@ internal sealed class Vp9Reconstructor
                     if (!isInter)
                     {
                         bool haveLeft = _miColumn > columnStart || x > 0;
-                        PredictIntra(plane, startX, startY, haveLeft, _miRow > 0 || y > 0, x + step < wide, txSize, blockIndex);
+                        PredictIntra<TPixel>(plane, startX, startY, haveLeft, _miRow > 0 || y > 0, x + step < wide, txSize, blockIndex);
                     }
 
                     if (coded)
                     {
-                        Residual(plane, startX, startY, txSize, blockIndex);
+                        Residual<TPixel>(plane, startX, startY, txSize, blockIndex);
                     }
                 }
             }
         }
     }
 
-    private void PredictIntra(int plane, int x, int y, bool haveLeft, bool haveAbove, bool notOnRight, int txSize, int blockIndex)
+    private void PredictIntra<TPixel>(int plane, int x, int y, bool haveLeft, bool haveAbove, bool notOnRight, int txSize, int blockIndex)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         int mode = plane > 0 ? _block.UvMode : _block.Size >= Block8x8 ? _block.YMode : _block.SubModes[blockIndex];
         int shift = plane > 0 ? 1 : 0;
         ref readonly Vp9Plane target = ref _job.Planes[plane];
         Vp9IntraPrediction.Predict(
-            target.Samples<byte>(),
+            target.Samples<TPixel>(),
             target.Stride,
             x,
             y,
@@ -153,10 +170,11 @@ internal sealed class Vp9Reconstructor
             notOnRight,
             ((_job.MiColumns * 8) >> shift) - 1,
             ((_job.MiRows * 8) >> shift) - 1,
-            BitDepth);
+            _job.Header.BitDepth);
     }
 
-    private void Residual(int plane, int x, int y, int txSize, int blockIndex)
+    private void Residual<TPixel>(int plane, int x, int y, int txSize, int blockIndex)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         // The parser's rule for going to the next chunk.
         if (_tokens.Length - _token < Vp9TokenPool.Reserve)
@@ -180,7 +198,7 @@ internal sealed class Vp9Reconstructor
             qIndex = Math.Clamp(header.SegmentationAbsoluteValues ? data : header.BaseQIndex + data, 0, 255);
         }
 
-        int depth = ((BitDepth - 8) >> 1) * 256;
+        int depth = ((header.BitDepth - 8) >> 1) * 256;
         int dcQ = Vp9Tables.DcQLookup[depth + Math.Clamp(qIndex + (plane == 0 ? header.DeltaYDc : header.DeltaUvDc), 0, 255)];
         int acQ = Vp9Tables.AcQLookup[depth + Math.Clamp(qIndex + (plane == 0 ? 0 : header.DeltaUvAc), 0, 255)];
         int denominator = txSize == Tx32x32 ? 2 : 1;
@@ -204,15 +222,16 @@ internal sealed class Vp9Reconstructor
             log2,
             transformType,
             header.Lossless,
-            target.Samples<byte>()[((y * target.Stride) + x)..],
+            target.Samples<TPixel>()[((y * target.Stride) + x)..],
             target.Stride,
-            BitDepth);
+            header.BitDepth);
     }
 
-    private void PredictInter(int plane, int x, int y, int width, int height, int blockIndex)
+    private void PredictInter<TPixel>(int plane, int x, int y, int width, int height, int blockIndex)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         ref readonly Vp9Plane target = ref _job.Planes[plane];
-        Span<byte> destination = target.Samples<byte>()[((y * target.Stride) + x)..];
+        Span<TPixel> destination = target.Samples<TPixel>()[((y * target.Stride) + x)..];
         int lists = _block.Ref1 > IntraFrame ? 2 : 1;
         for (int list = 0; list < lists; list++)
         {
@@ -230,7 +249,7 @@ internal sealed class Vp9Reconstructor
 
             ref readonly Vp9Plane source = ref reference.Planes[plane];
             _inter.Predict(
-                source.Samples<byte>(),
+                source.Samples<TPixel>(),
                 source.Stride,
                 ((reference.Width + shift) >> shift) - 1,
                 ((reference.Height + shift) >> shift) - 1,
@@ -241,7 +260,7 @@ internal sealed class Vp9Reconstructor
                 width,
                 height,
                 _block.InterpFilter,
-                BitDepth,
+                _job.Header.BitDepth,
                 destination,
                 target.Stride,
                 average: list == 1);

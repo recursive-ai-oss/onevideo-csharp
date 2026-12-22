@@ -200,7 +200,7 @@ public sealed partial class MediaPlayer
         _video?.Seek(_position, SeekPrecision.Exact);
         _audio?.Seek(_position, _rate == 0 ? 1 : _rate);
         _keyframeSeek = _audioSeekPending = false;
-        _primed = _endReached = Ended = false;
+        _primed = _endReached = _ended = false;
         Wake();
     }
 

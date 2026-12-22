@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using RecursiveAI.OneVideo.Vp9;
 
 namespace RecursiveAI.OneVideo.Tests.Vp9;
@@ -202,6 +204,234 @@ public sealed class Vp9KernelTests
     }
 
     [Theory]
+    [InlineData(10)]
+    [InlineData(12)]
+    public void DeepSubpelFilterKernelsMatchTheFormula(int depth)
+    {
+        Random random = new(depth);
+        int max = (1 << depth) - 1;
+        ushort[] source = new ushort[Stride * 80];
+        ushort[] actual = new ushort[Stride * 80];
+        ushort[] expected = new ushort[Stride * 80];
+        for (int iteration = 0; iteration < 3000; iteration++)
+        {
+            int filter = random.Next(4);
+            int fraction = iteration % 16;
+            short[] taps = Vp9Tables.SubpelFilters.Slice(((filter * 16) + fraction) * 8, 8).ToArray();
+            int width = 4 << random.Next(5);
+            int height = random.Next(1, 65);
+            bool horizontal = random.Next(2) == 0;
+            int step = horizontal ? 1 : Stride;
+            bool average = random.Next(2) == 0;
+            for (int i = 0; i < source.Length; i++)
+            {
+                // Noise, extremes, and the extremes of the sum: the largest under the taps of one sign, 0 under the others.
+                int tap = horizontal ? i % Stride % 8 : i / Stride % 8;
+                source[i] = (ushort)((iteration % 3) switch
+                {
+                    0 => random.Next(max + 1),
+                    1 => random.Next(2) * max,
+                    _ => (taps[tap] > 0) == (iteration % 2 == 0) ? max : 0,
+                });
+                actual[i] = (ushort)random.Next(max + 1);
+            }
+
+            actual.CopyTo(expected, 0);
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int sum = 0;
+                    for (int t = 0; t < 8; t++)
+                    {
+                        sum += taps[t] * source[(y * Stride) + x + (t * step)];
+                    }
+
+                    int value = Math.Clamp((sum + 64) >> 7, 0, max);
+                    ref ushort to = ref expected[(y * Stride) + x];
+                    to = (ushort)(average ? (to + value + 1) >> 1 : value);
+                }
+            }
+
+            foreach (int kernel in Kernels)
+            {
+                ushort[] output = [.. actual];
+                switch (kernel)
+                {
+                    case 0 when Vector128.IsHardwareAccelerated:
+                        Vp9InterKernels16.Filter(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average, max);
+                        break;
+                    case 128 when Vector128.IsHardwareAccelerated:
+                        Vp9InterKernels16.Filter128(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average, max);
+                        break;
+                    case 256 when width >= 16 && Avx2.IsSupported:
+                        Vp9InterKernels16.Filter256(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average, max);
+                        break;
+                    case 512 when width >= 32 && Avx512BW.IsSupported:
+                        Vp9InterKernels16.Filter512(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average, max);
+                        break;
+                    default:
+                        continue;
+                }
+
+                Assert.True(expected.AsSpan().SequenceEqual(output), $"kernel {kernel}, {width}x{height}, filter {filter}/{fraction}, step {step}, average {average}");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(12)]
+    public void DeepPredictionMatchesScalarAtPictureEdges(int depth)
+    {
+        Random random = new(depth);
+        int max = (1 << depth) - 1;
+        Vp9InterPrediction vector = new();
+        Vp9InterPrediction scalar = new() { Scalar = true };
+        ushort[] reference = new ushort[Stride * 80];
+        for (int iteration = 0; iteration < 1500; iteration++)
+        {
+            for (int i = 0; i < reference.Length; i++)
+            {
+                reference[i] = (ushort)(iteration % 2 == 0 ? random.Next(max + 1) : random.Next(2) * max);
+            }
+
+            int lastX = random.Next(Stride);
+            int lastY = random.Next(80);
+            int width = 4 << random.Next(5);
+            int height = 4 << random.Next(5);
+            int startX = random.Next(-80 * 16, 180 * 16);
+            int startY = random.Next(-80 * 16, 180 * 16);
+            if (iteration % 3 == 0)
+            {
+                startX &= ~15;
+            }
+
+            if (iteration % 5 == 0)
+            {
+                startY &= ~15;
+            }
+
+            int filter = random.Next(4);
+            bool average = iteration % 2 == 0;
+            ushort[] actual = new ushort[64 * 64];
+            for (int i = 0; i < actual.Length; i++)
+            {
+                actual[i] = (ushort)random.Next(max + 1);
+            }
+
+            ushort[] expected = [.. actual];
+            vector.Predict<ushort>(reference, Stride, lastX, lastY, startX, startY, 16, 16, width, height, filter, depth, actual, 64, average);
+            scalar.Predict<ushort>(reference, Stride, lastX, lastY, startX, startY, 16, 16, width, height, filter, depth, expected, 64, average);
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    // Coefficients as large as a conforming 10 bit stream can ask for and beyond: the vector and scalar code wrap alike.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void DeepInverseTransformsMatchScalar(int log2)
+    {
+        Assert.SkipUnless(Vector128.IsHardwareAccelerated, "No vector kernel.");
+        Random random = new(10 + log2);
+        Vp9InverseTransform transform = new();
+        int size = 1 << log2;
+        int[] widths = [.. Lanes.Where(lanes => lanes == 4 || (lanes == 8 && Vector256.IsHardwareAccelerated) || (lanes == 16 && Vector512.IsHardwareAccelerated))];
+        int[] block = new int[size * size];
+        ushort[] start = new ushort[Stride * size];
+        for (int iteration = 0; iteration < 600; iteration++)
+        {
+            int type = log2 == 5 ? 0 : iteration % 4;
+            bool dcOnly = iteration % 8 == 7;
+            int rows = dcOnly ? 1 : iteration % 3 == 0 ? size : random.Next(1, size + 1);
+            int[] coefficients = new int[size * size];
+            for (int i = 0; i < (dcOnly ? 1 : rows * size); i++)
+            {
+                coefficients[i] = (iteration % 4) switch
+                {
+                    0 => random.Next(-(1 << 17), 1 << 17),
+                    1 => random.Next(4) == 0 ? random.Next(-8000, 8000) : 0,
+                    2 => random.Next(int.MinValue, int.MaxValue),
+                    _ => random.Next(-64, 64),
+                };
+            }
+
+            for (int i = 0; i < start.Length; i++)
+            {
+                start[i] = (ushort)(iteration % 2 == 0 ? random.Next(1024) : random.Next(2) * 1023);
+            }
+
+            ushort[] expected = [.. start];
+            coefficients.CopyTo(block, 0);
+            transform.ReconstructScalar<ushort>(block, rows, log2, type, false, expected, Stride, 10);
+
+            foreach (int lanes in widths)
+            {
+                ushort[] actual = [.. start];
+                coefficients.CopyTo(block, 0);
+                Span<byte> bytes = MemoryMarshal.AsBytes(actual.AsSpan(0, ((size - 1) * Stride) + size));
+                transform.ReconstructVector(block, rows, log2, type, bytes, Stride, lanes, 10);
+                Assert.True(expected.AsSpan().SequenceEqual(actual), $"{lanes} lanes, type {type}, {rows} rows, iteration {iteration}");
+            }
+
+            ushort[] decoded = [.. start];
+            coefficients.CopyTo(block, 0);
+            transform.Reconstruct<ushort>(block, rows, dcOnly, log2, type, false, decoded, Stride, 10);
+            Assert.True(expected.AsSpan().SequenceEqual(decoded), $"decoder path, type {type}, DC only {dcOnly}, iteration {iteration}");
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 10)]
+    [InlineData(true, 10)]
+    [InlineData(false, 12)]
+    [InlineData(true, 12)]
+    public void DeepLoopFilterKernelMatchesScalar(bool vertical, int depth)
+    {
+        Assert.SkipUnless(Vector128.IsHardwareAccelerated, "No vector kernel.");
+        Random random = new(depth);
+        int max = (1 << depth) - 1;
+        int scale = 1 << (depth - 8);
+        ushort[] start = new ushort[Stride * 32];
+        int changedFar = 0;
+        for (int iteration = 0; iteration < 30000; iteration++)
+        {
+            int kind = iteration % 4;
+            int level = iteration % 16 < 4 ? max : random.Next(max + 1);
+            int jump = random.Next(-12 * scale, (12 * scale) + 1);
+            for (int i = 0; i < start.Length; i++)
+            {
+                int side = (vertical ? i % Stride : i / Stride) < 16 ? 0 : jump;
+                start[i] = (ushort)(kind switch
+                {
+                    0 => random.Next(max + 1),
+                    1 => random.Next(2) * max,
+                    _ => Math.Clamp(level + side + (random.Next(kind == 2 ? 2 : 40) == 0 ? random.Next(-3 * scale, (3 * scale) + 1) : 0), 0, max),
+                });
+            }
+
+            int filterSize = random.Next(3);
+            int lines = random.Next(2) == 0 ? 4 : 8;
+            int limit = random.Next(1, 64);
+            int blimit = random.Next(5, 194);
+            int thresh = random.Next(16);
+            int position = (16 * Stride) + 16;
+            ushort[] expected = [.. start];
+            ushort[] actual = [.. start];
+            Vp9LoopFilterKernels.FilterScalar<ushort>(expected, position, Stride, vertical, lines, limit, blimit, thresh, filterSize, depth);
+            Vp9LoopFilterKernels.FilterEdge<ushort>(actual, position, Stride, vertical, lines, limit, blimit, thresh, filterSize, depth);
+            Assert.True(expected.AsSpan().SequenceEqual(actual), $"iteration {iteration}, size {filterSize}, {lines} lines");
+            int far = position + (6 * (vertical ? 1 : Stride));
+            changedFar += expected[far] != start[far] ? 1 : 0;
+        }
+
+        Assert.True(changedFar > 100, $"{changedFar}");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void LoopFilterKernelMatchesScalar(bool vertical)
@@ -240,8 +470,8 @@ public sealed class Vp9KernelTests
 
             byte[] expected = [.. start];
             byte[] actual = [.. start];
-            Vp9LoopFilterKernels.FilterScalar(expected, position, Stride, vertical, lines, limit, blimit, thresh, filterSize);
-            Vp9LoopFilterKernels.FilterEdge(actual, position, Stride, vertical, lines, limit, blimit, thresh, filterSize);
+            Vp9LoopFilterKernels.FilterScalar<byte>(expected, position, Stride, vertical, lines, limit, blimit, thresh, filterSize, 8);
+            Vp9LoopFilterKernels.FilterEdge<byte>(actual, position, Stride, vertical, lines, limit, blimit, thresh, filterSize, 8);
             Assert.True(expected.AsSpan().SequenceEqual(actual), $"iteration {iteration}, size {filterSize}, {lines} lines");
             if (expected[position + (6 * (vertical ? 1 : Stride))] != start[position + (6 * (vertical ? 1 : Stride))])
             {

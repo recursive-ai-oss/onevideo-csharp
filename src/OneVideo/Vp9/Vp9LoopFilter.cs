@@ -23,7 +23,14 @@ internal static class Vp9LoopFilter
             {
                 for (int pass = 0; pass < 2; pass++)
                 {
-                    FilterSuperblock(job, plane, pass, superblockRow * 8, column * 8);
+                    if (job.Header.BitDepth == 8)
+                    {
+                        FilterSuperblock<byte>(job, plane, pass, superblockRow * 8, column * 8);
+                    }
+                    else
+                    {
+                        FilterSuperblock<ushort>(job, plane, pass, superblockRow * 8, column * 8);
+                    }
                 }
             }
         }
@@ -64,7 +71,8 @@ internal static class Vp9LoopFilter
     // The superblock loop filter process (8.8.2 to 8.8.4), an 8x8 block of the plane at a time: along each of its two edges
     // in one direction the eight lines share a filter size and strength. Lines of one direction do not depend on each other,
     // so this order gives the same result as going edge by edge.
-    private static void FilterSuperblock(Vp9FrameJob job, int plane, int pass, int row, int column)
+    private static void FilterSuperblock<TPixel>(Vp9FrameJob job, int plane, int pass, int row, int column)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         Vp9FrameHeader header = job.Header;
         int sub = plane > 0 ? 1 : 0;
@@ -72,7 +80,7 @@ internal static class Vp9LoopFilter
         int miRows = job.MiRows;
         int miColumns = job.MiColumns;
         ref readonly Vp9Plane target = ref job.Planes[plane];
-        Span<byte> samples = target.Samples<byte>();
+        Span<TPixel> samples = target.Samples<TPixel>();
         int stride = target.Stride;
         int across = pass == 0 ? 1 : stride;
         int sharpness = header.LoopFilterSharpness;
@@ -148,7 +156,7 @@ internal static class Vp9LoopFilter
                     // A chroma block's last four lines can be outside the picture.
                     int lines = sub == 1 && (pass == 0 ? miRow + 1 >= miRows : miColumn + 1 >= miColumns) ? 4 : 8;
                     Vp9LoopFilterKernels.FilterEdge(
-                        samples, origin + (half * 4 * across), stride, pass == 0, lines, limit, blimit, level >> 4, filterSize);
+                        samples, origin + (half * 4 * across), stride, pass == 0, lines, limit, blimit, level >> 4, filterSize, header.BitDepth);
                 }
             }
         }

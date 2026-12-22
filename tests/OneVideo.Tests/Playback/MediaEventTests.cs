@@ -229,6 +229,23 @@ public class MediaEventTests
     }
 
     [Fact]
+    public void LoopingSwitchedOnAfterTheEnd()
+    {
+        using Rig rig = Player(frames: 30, seconds: 1);
+        rig.Player.Play();
+        rig.Run(1500);
+        Assert.True(rig.Player.Ended);
+        rig.Player.Loop = true;
+        Assert.False(rig.Player.Ended);
+        rig.Player.Loop = false;
+        Assert.True(rig.Player.Ended);
+        rig.Player.Loop = true;
+        rig.Player.Play();
+        rig.Run(200);
+        Assert.InRange(rig.Player.CurrentTime.TotalSeconds, 0.1, 0.3);
+    }
+
+    [Fact]
     public void SeekingToTheEnd()
     {
         using Rig rig = Player(frames: 30, seconds: 1);

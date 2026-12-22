@@ -17,6 +17,7 @@ internal sealed class Vp9InterPrediction
     private readonly int[] _intermediate = new int[64 * MaxFootprint];
     private readonly ushort[] _edge = new ushort[MaxFootprint * MaxFootprint];
     private readonly byte[] _pass = new byte[64 * 71];
+    private ushort[]? _pass16;
 
     /// <summary>Use the scalar code only: what the vector kernels are checked against.</summary>
     internal bool Scalar { get; set; }
@@ -44,7 +45,7 @@ internal sealed class Vp9InterPrediction
         bool average)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        bool vectors = typeof(TPixel) == typeof(byte) && stepX == 16 && stepY == 16 && Vector128.IsHardwareAccelerated && !Scalar;
+        bool vectors = (typeof(TPixel) == typeof(byte) || typeof(TPixel) == typeof(ushort)) && stepX == 16 && stepY == 16 && Vector128.IsHardwareAccelerated && !Scalar;
 
         // The samples read start this far before the block and run this far past it. The vector code leaves out the pass at a
         // whole sample position, so that a block at the picture's edge need not be padded for taps it does not use.
@@ -86,9 +87,19 @@ internal sealed class Vp9InterPrediction
         if (vectors)
         {
             // Slicing checks that every sample the kernels touch exists.
-            ReadOnlySpan<byte> from = MemoryMarshal.AsBytes(window[..(((rows - 1) * stride) + columns)]);
-            Span<byte> into = MemoryMarshal.AsBytes(destination[..(((height - 1) * destinationStride) + width)]);
-            PredictUnscaled(from, stride, startX & 15, startY & 15, width, height, filter, into, destinationStride, average);
+            ReadOnlySpan<TPixel> from = window[..(((rows - 1) * stride) + columns)];
+            Span<TPixel> into = destination[..(((height - 1) * destinationStride) + width)];
+            if (typeof(TPixel) == typeof(byte))
+            {
+                PredictUnscaled(MemoryMarshal.AsBytes(from), stride, startX & 15, startY & 15, width, height, filter, MemoryMarshal.AsBytes(into), destinationStride, average);
+            }
+            else
+            {
+                PredictUnscaled16(
+                    MemoryMarshal.Cast<TPixel, ushort>(from), stride, startX & 15, startY & 15, width, height, filter,
+                    MemoryMarshal.Cast<TPixel, ushort>(into), destinationStride, average, (1 << bitDepth) - 1);
+            }
+
             return;
         }
 
@@ -193,6 +204,49 @@ internal sealed class Vp9InterPrediction
             ref byte pass = ref MemoryMarshal.GetArrayDataReference(_pass);
             Vp9InterKernels.Filter(ref source, stride, 1, ref pass, 64, width, height + 7, filters.Slice(fractionX * 8, 8), false);
             Vp9InterKernels.Filter(ref pass, 64, 64, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average);
+        }
+    }
+
+    private void PredictUnscaled16(
+        ReadOnlySpan<ushort> window, int stride, int fractionX, int fractionY, int width, int height, int filter, Span<ushort> destination, int destinationStride, bool average, int max)
+    {
+        ReadOnlySpan<short> filters = Vp9Tables.SubpelFilters.Slice(filter * 16 * 8, 16 * 8);
+        ref ushort source = ref MemoryMarshal.GetReference(window);
+        ref ushort target = ref MemoryMarshal.GetReference(destination);
+
+        // The window starts at the first sample a pass needs: three before the block in each direction that is filtered.
+        if (fractionX == 0 && fractionY == 0)
+        {
+            ref ushort at = ref source;
+            if (average)
+            {
+                Vp9InterKernels16.Average(ref at, stride, ref target, destinationStride, width, height);
+                return;
+            }
+
+            for (int r = 0; r < height; r++)
+            {
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref target, r * destinationStride)),
+                    ref Unsafe.As<ushort, byte>(ref Unsafe.Add(ref at, r * stride)),
+                    (uint)width * 2);
+            }
+        }
+        else if (fractionY == 0)
+        {
+            Vp9InterKernels16.Filter(
+                ref source, stride, 1, ref target, destinationStride, width, height, filters.Slice(fractionX * 8, 8), average, max);
+        }
+        else if (fractionX == 0)
+        {
+            Vp9InterKernels16.Filter(
+                ref source, stride, stride, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average, max);
+        }
+        else
+        {
+            ref ushort pass = ref MemoryMarshal.GetArrayDataReference(_pass16 ??= new ushort[64 * 71]);
+            Vp9InterKernels16.Filter(ref source, stride, 1, ref pass, 64, width, height + 7, filters.Slice(fractionX * 8, 8), false, max);
+            Vp9InterKernels16.Filter(ref pass, 64, 64, ref target, destinationStride, width, height, filters.Slice(fractionY * 8, 8), average, max);
         }
     }
 }
