@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- CA5351: conformance vectors come with MD5 checksums. -->
+    <NoWarn>$(NoWarn);CA5351</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="RecursiveAI.OneMedia" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+    <Compile Include="../../tests/OneVideo.Tests/Conformance/PacketReaders.cs" Link="PacketReaders.cs" />
+    <Compile Include="../../tests/OneVideo.Tests/Conformance/ConformanceHarness.cs" Link="ConformanceHarness.cs" />
+  </ItemGroup>
+
+</Project>
