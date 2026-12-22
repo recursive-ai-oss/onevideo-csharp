@@ -22,6 +22,9 @@ public class RealMediaTests
     [InlineData("vp8-alpha-opus.webm")]
     [InlineData("vp9-opus.webm")]
     [InlineData("vp9-aac.mp4")]
+    [InlineData("late-opus.webm")]
+    [InlineData("late-vorbis.webm")]
+    [InlineData("late-aac.mkv")]
     public void SeekingGivesTheFrameAtThatTime(string name)
     {
         (string path, List<Frame> frames) = Media(name);
@@ -64,11 +67,18 @@ public class RealMediaTests
     [InlineData("vp8-alpha-opus.webm")]
     [InlineData("vp9-opus.webm")]
     [InlineData("vp9-aac.mp4")]
+    [InlineData("late-opus.webm")]
+    [InlineData("late-vorbis.webm")]
+    [InlineData("late-aac.mkv")]
     public void PlaysEveryFrameOnceInStepWithTheSound(string name)
     {
         (string path, List<Frame> frames) = Media(name);
         float[] reference = Sound(path);
         double seconds = (double)reference.Length / Rate;
+
+        // A track that starts late has nothing to match until it does.
+        double sounds = (double)Array.FindIndex(reference, s => Math.Abs(s) > 0.001f) / Rate;
+        Assert.InRange(sounds, 0, name.StartsWith("late-", StringComparison.Ordinal) ? 1.6 : 0.1);
         using var rig = new Rig(lagFrames: DeviceQueue, recordSeconds: (int)seconds + 30, realCodecs: true);
         rig.Player.Open(path);
         rig.Player.Update();
@@ -113,7 +123,7 @@ public class RealMediaTests
         for (int i = 1; i < steps.Count; i += 53)
         {
             long heard = steps[i].Heard;
-            if (heard < Window || heard > recorded || steps[i].Time.TotalSeconds > seconds - 0.2)
+            if (heard < Window || heard > recorded || steps[i].Time.TotalSeconds < sounds + 0.2 || steps[i].Time.TotalSeconds > seconds - 0.2)
             {
                 continue;
             }
@@ -147,7 +157,7 @@ public class RealMediaTests
         // The same after seeking, both ways.
         worst = 0;
         double worstAppearing = 0;
-        foreach (double target in new[] { seconds * 0.7, seconds * 0.2, seconds * 0.5 })
+        foreach (double target in new[] { seconds * 0.7, (seconds * 0.2) + sounds, seconds * 0.5 })
         {
             rig.Seek(target);
             rig.Player.Play();

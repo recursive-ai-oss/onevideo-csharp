@@ -72,6 +72,26 @@ public sealed class EndOfDataTests
         Assert.Equal(Enumerable.Range(number, 90 - number), seen.Keys.Order().SkipWhile(k => k < number));
     }
 
+    // The VP9 decoder works on several frames at once, and holds them until more arrive.
+    [Fact]
+    public void EveryBufferedVp9FrameIsShownAndASeekToTheLastFinishes()
+    {
+        using var session = new Session();
+        SourceBuffer video = session.Source.AddSourceBuffer(Session.Vp9);
+        session.Append(video, [.. Session.Data("vp9-lo-init"), .. Session.Segments("vp9-lo", 1, 2)]);
+        session.Player.Play();
+        var seen = new Dictionary<int, ulong>();
+        session.Run(2500, () => Note(session, seen));
+        Assert.Equal(Enumerable.Range(0, 60), seen.Keys.Order());
+        session.Player.Pause();
+        foreach (int number in (int[])[0, 59])
+        {
+            session.Seek((number / 30.0) + 0.01);
+            Assert.False(session.Player.Seeking);
+            Assert.Equal((number, seen[number]), session.Frame());
+        }
+    }
+
     [Theory]
     [InlineData(0.2)]
     [InlineData(0.5)]

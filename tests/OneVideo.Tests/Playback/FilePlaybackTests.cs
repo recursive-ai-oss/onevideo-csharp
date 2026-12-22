@@ -106,6 +106,8 @@ public class FileAudioSeekTests
     [InlineData("late-vorbis.webm")]
     [InlineData("late-aac.mkv")]
     [InlineData("late-aac.mp4")]
+    [InlineData("late-flac.mkv")]
+    [InlineData("late-mp3.mkv")]
     public async Task SeeksLandOnTheRightSound(string name)
     {
         var done = Task.Run(() =>
@@ -141,5 +143,27 @@ public class FileAudioSeekTests
         }
 
         return all;
+    }
+}
+
+/// <summary>Noise from half a second in: the decoder's first frame must land there, not where its first packet does.</summary>
+public class FileAudioStartTests
+{
+    [Theory]
+    [InlineData("late-noise-aac.mkv")]
+    [InlineData("late-noise-opus.mp4")]
+    public void LateSoundStartsOnTime(string name)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Playback", "Data", name);
+        using var feed = new FileAudioFeed(() => RecursiveAI.OneMedia.Media.Open(path), 1);
+        var samples = new float[feed.SampleRate * feed.Channels];
+        int at = 0;
+        while (at < samples.Length && feed.Read(samples.AsSpan(at), out int frames) == FeedStatus.Data)
+        {
+            at += frames * feed.Channels;
+        }
+
+        int onset = Array.FindIndex(samples, s => Math.Abs(s) > 0.02f) / feed.Channels;
+        Assert.InRange((double)onset / feed.SampleRate, 0.498, 0.503);
     }
 }

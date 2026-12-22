@@ -40,9 +40,11 @@ public sealed class Vp9ConformanceTests
         string[] expected = ConformanceHarness.ParseChecksums(File.ReadAllText(Corpus.Require($"vp9/{vector}.md5")));
 
         // The large scaling vector is 20400 samples wide, and one of its copies is WebM under an .ivf name.
-        VideoDecoderOptions options = vector.Contains("largescaling", StringComparison.Ordinal)
-            ? new VideoDecoderOptions { MaxWidth = 32768 }
-            : VideoDecoderOptions.Default;
+        VideoDecoderOptions options = new()
+        {
+            ThreadCount = int.TryParse(Environment.GetEnvironmentVariable("ONEVIDEO_THREADS"), out int threads) ? threads : 0,
+            MaxWidth = vector.Contains("largescaling", StringComparison.Ordinal) ? 32768 : VideoDecoderOptions.Default.MaxWidth,
+        };
         using IVideoDecoder decoder = Vp9TestStreams.CreateDecoder(options);
 
         Assert.Null(ConformanceHarness.CompareFrameMd5(Vp9TestStreams.Packets(stream), decoder, expected));

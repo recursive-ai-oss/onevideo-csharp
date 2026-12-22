@@ -147,6 +147,7 @@ internal sealed unsafe partial class SliceDecoder
                     DecodeMacroblock();
                 }
 
+                FinishMacroblock();
                 if (_cabac.Terminate() != 0)
                 {
                     break;
@@ -171,6 +172,7 @@ internal sealed unsafe partial class SliceDecoder
                 {
                     StartMacroblock(address++);
                     DecodeSkip();
+                    FinishMacroblock();
                 }
 
                 if (run > 0 && _bits.BitPosition >= end)
@@ -186,10 +188,29 @@ internal sealed unsafe partial class SliceDecoder
 
             StartMacroblock(address++);
             DecodeMacroblock();
+            FinishMacroblock();
             if (_bits.BitPosition >= end)
             {
                 break;
             }
+        }
+    }
+
+    /// <summary>
+    /// Deblocks a row as soon as the row below it is complete, while its samples are still in the cache. Rows behind a gap
+    /// wait for the end of the picture.
+    /// </summary>
+    private void FinishMacroblock()
+    {
+        if (_address != _state.Decoded)
+        {
+            return;
+        }
+
+        _state.Decoded++;
+        if (_mbX == _state.WidthInMbs - 1)
+        {
+            Deblocker.FilterRows(_state, _picture, _mbY, _chromaQpOffsetCb, _chromaQpOffsetCr);
         }
     }
 

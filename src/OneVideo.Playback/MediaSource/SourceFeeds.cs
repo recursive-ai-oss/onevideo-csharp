@@ -382,8 +382,8 @@ internal sealed class SourceAudioFeed : IAudioFeed
     // The decoder has given all it will.
     private void Finish()
     {
-        // OneAudio 1.9.0: an Opus decoder stays ended once its source has returned false, so a decoder is never resumed.
-        // Once that is fixed, a source that only ran dry may carry on with the same decoder.
+        // OneAudio's Opus and Vorbis decoders stay ended once their source has returned false (still so in 1.9.1), so a
+        // decoder is never resumed: the next data gets a new one.
         Close();
         _discard = 0;
         if (_position > _openedAt)
