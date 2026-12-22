@@ -5,18 +5,37 @@ internal sealed unsafe partial class SliceDecoder
 {
     private void Reconstruct(ref MacroblockInfo info)
     {
-        int strideY = _picture.StrideY;
-        int strideC = _picture.StrideC;
-        byte* luma = _picture.Y + (_mbY * 16 * strideY) + (_mbX * 16);
-        int chromaOffset = (_mbY * 8 * strideC) + (_mbX * 8);
+        int strideY = _strideY;
+        int strideC = _strideC;
+        byte* luma = _dstY;
+        byte* chromaU = _dstU;
+        byte* chromaV = _dstV;
         bool intra = (info.Flags & MbFlags.Intra) != 0;
         ReadOnlySpan<byte> counts = _state.NonZero.AsSpan(_address * PictureState.BlocksPerMb, PictureState.BlocksPerMb);
         int qp = info.Qp;
         ReadOnlySpan<int> scale = _levelScale4x4.AsSpan((((intra ? 0 : 3) * 6) + (qp % 6)) * 16, 16);
 
-        bool left = UsableForIntra(_mbA);
         bool top = UsableForIntra(_mbB);
         bool topLeft = UsableForIntra(_mbD);
+
+        // One bit per line of the left edge: 16 of luma and 8 of each chroma plane.
+        int leftLines = UsableForIntra(_mbA) ? 0xffff : 0;
+        int chromaLines = leftLines & 0xff;
+        bool apart = _mbaff && intra;
+        byte* scratch = stackalloc byte[apart ? 3 * ScratchSize : 0];
+        if (apart)
+        {
+            // The neighbours of an MBAFF macroblock need not lie beside it in the picture: it is predicted on its own.
+            luma = scratch + ScratchOrigin;
+            chromaU = luma + ScratchSize;
+            chromaV = chromaU + ScratchSize;
+            strideY = strideC = ScratchStride;
+            GatherPairNeighbors(luma, _picture.Y, _picture.StrideY, 16, out leftLines);
+            GatherPairNeighbors(chromaU, _picture.U, _picture.StrideC, 8, out chromaLines);
+            GatherPairNeighbors(chromaV, _picture.V, _picture.StrideC, 8, out chromaLines);
+        }
+
+        bool left = leftLines == 0xffff;
 
         if (!intra)
         {
@@ -50,9 +69,9 @@ internal sealed unsafe partial class SliceDecoder
                 bool right = y == 0 ? (x < 3 ? top : topRight) : x < 3 && Tables.BlockRaster[raster - 3] < index;
                 byte* d = luma + (y * 4 * strideY) + (x * 4);
                 IntraPrediction.PredictNxN(d, strideY, 4, _state.IntraModes[(_address * 16) + raster], Edges(
-                    x > 0 || left,
+                    x > 0 || ((leftLines >> (4 * y)) & 15) == 15,
                     y > 0 || top,
-                    x > 0 ? y > 0 || top : y > 0 ? left : topLeft,
+                    x > 0 ? y > 0 || top : y > 0 ? (leftLines & (1 << ((4 * y) - 1))) != 0 : topLeft,
                     right));
                 if (counts[raster] != 0)
                 {
@@ -75,9 +94,9 @@ internal sealed unsafe partial class SliceDecoder
                 {
                     bool right = quadrant switch { 0 => top, 1 => topRight, 2 => true, _ => false };
                     IntraPrediction.PredictNxN(d, strideY, 8, _state.IntraModes[(_address * 16) + (y * 8) + (x * 2)], Edges(
-                        x > 0 || left,
+                        x > 0 || ((leftLines >> (8 * y)) & 255) == 255,
                         y > 0 || top,
-                        x > 0 ? y > 0 || top : y > 0 ? left : topLeft,
+                        x > 0 ? y > 0 || top : y > 0 ? (leftLines & (1 << 7)) != 0 : topLeft,
                         right));
                 }
 
@@ -106,10 +125,13 @@ internal sealed unsafe partial class SliceDecoder
         int chroma = info.Cbp >> 4;
         for (int component = 0; component < 2; component++)
         {
-            byte* plane = (component == 0 ? _picture.U : _picture.V) + chromaOffset;
+            byte* plane = component == 0 ? chromaU : chromaV;
             if (intra)
             {
-                IntraPrediction.PredictChroma(plane, strideC, info.ChromaMode, Edges(left, top, topLeft, false));
+                IntraPrediction.Neighbors edges = Edges(chromaLines == 0xff, top, topLeft, false)
+                    | ((chromaLines & 0x0f) == 0x0f ? IntraPrediction.Neighbors.LeftUpper : 0)
+                    | ((chromaLines & 0xf0) == 0xf0 ? IntraPrediction.Neighbors.LeftLower : 0);
+                IntraPrediction.PredictChroma(plane, strideC, info.ChromaMode, edges);
             }
 
             if (chroma == 0)
@@ -130,6 +152,63 @@ internal sealed unsafe partial class SliceDecoder
                     Transforms.Add4x4(plane + ((i >> 1) * 4 * strideC) + ((i & 1) * 4), strideC, block, chromaScale, qpc, hasDc: true);
                 }
             }
+        }
+
+        if (apart)
+        {
+            CopyBlock(luma, _dstY, _strideY, 16);
+            CopyBlock(chromaU, _dstU, _strideC, 8);
+            CopyBlock(chromaV, _dstV, _strideC, 8);
+        }
+    }
+
+    private const int ScratchStride = 32;
+    private const int ScratchOrigin = ScratchStride + 8;
+    private const int ScratchSize = 18 * ScratchStride;
+
+    // The first line of a macroblock in a plane, and the step from one of its lines to the next.
+    private byte* MacroblockLines(byte* plane, int stride, int size, int address, out int step)
+    {
+        int width = _state.WidthInMbs;
+        int gridY = address / width;
+        bool field = IsField(address);
+        step = field ? 2 * stride : stride;
+        int line = field ? ((gridY >> 1) * 2 * size) + (gridY & 1) : gridY * size;
+        return plane + (line * stride) + (address % width * size);
+    }
+
+    // Copies the samples of Table 6-4 around a block of one plane of the current MBAFF macroblock.
+    private void GatherPairNeighbors(byte* to, byte* plane, int stride, int size, out int leftLines)
+    {
+        leftLines = 0;
+        for (int y = -1; y < size; y++)
+        {
+            int mb = Locate(-1, y, size, out int row);
+            if (UsableForIntra(mb))
+            {
+                byte* from = MacroblockLines(plane, stride, size, mb, out int step);
+                to[(y * ScratchStride) - 1] = from[(row * step) + size - 1];
+                leftLines |= y < 0 ? 0 : 1 << y;
+            }
+        }
+
+        // Above, and above right: the latter only luma prediction reads.
+        for (int x = 0; x < (size == 16 ? 24 : size); x += 8)
+        {
+            int mb = Locate(x, -1, size, out int row);
+            if (UsableForIntra(mb))
+            {
+                byte* from = MacroblockLines(plane, stride, size, mb, out int step);
+                new ReadOnlySpan<byte>(from + (row * step) + (x % size), 8).CopyTo(new Span<byte>(to - ScratchStride + x, 8));
+            }
+        }
+    }
+
+    private static void CopyBlock(byte* from, byte* to, int stride, int size)
+    {
+        for (int y = 0; y < size; y++, from += ScratchStride, to += stride)
+        {
+            new ReadOnlySpan<byte>(from, size).CopyTo(new Span<byte>(to, size));
         }
     }
 

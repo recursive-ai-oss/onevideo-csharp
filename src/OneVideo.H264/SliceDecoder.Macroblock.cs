@@ -49,13 +49,13 @@ internal sealed unsafe partial class SliceDecoder
         if (intraType == 0)
         {
             bool is8x8 = _pps.Transform8x8Mode && ReadTransformSizeFlag();
-            info.Flags = is8x8 ? MbFlags.Intra8x8 | MbFlags.Transform8x8 : MbFlags.Intra4x4;
+            info.Flags |= is8x8 ? MbFlags.Intra8x8 | MbFlags.Transform8x8 : MbFlags.Intra4x4;
             ReadIntraModes(is8x8);
             info.ChromaMode = (byte)ReadChromaPredMode();
         }
         else if (intraType > 0)
         {
-            info.Flags = MbFlags.Intra16x16;
+            info.Flags |= MbFlags.Intra16x16;
             _intra16Mode = (intraType - 1) % 4;
             cbp = ((((intraType - 1) / 4) % 3) << 4) | (intraType >= 13 ? 15 : 0);
             _state.IntraModes.AsSpan(_address * 16, 16).Fill(2);
@@ -63,7 +63,7 @@ internal sealed unsafe partial class SliceDecoder
         }
         else
         {
-            info.Flags = MbFlags.Inter;
+            info.Flags |= MbFlags.Inter;
             _state.IntraModes.AsSpan(_address * 16, 16).Fill(2);
             smallPartitions = ReadInterPrediction(type, ref info);
         }
@@ -119,14 +119,14 @@ internal sealed unsafe partial class SliceDecoder
         _partitioning = Partitioning.P8x8;
         if (_header.Type == SliceType.B)
         {
-            info.Flags = MbFlags.Inter | MbFlags.Skip | MbFlags.Direct;
+            info.Flags |= MbFlags.Inter | MbFlags.Skip | MbFlags.Direct;
             info.Direct8x8 = 15;
             _direction.AsSpan().Clear();
             DeriveMotion();
         }
         else
         {
-            info.Flags = MbFlags.Inter | MbFlags.Skip;
+            info.Flags |= MbFlags.Inter | MbFlags.Skip;
             DerivePSkipMotion();
         }
     }
@@ -134,7 +134,7 @@ internal sealed unsafe partial class SliceDecoder
     private void DecodePcm()
     {
         ref MacroblockInfo info = ref _state.Info[_address];
-        info.Flags = MbFlags.Pcm;
+        info.Flags |= MbFlags.Pcm;
         info.Cbp = 0x2f;
         info.Qp = (byte)_qp;
         info.DcCoded = 7;
@@ -163,14 +163,13 @@ internal sealed unsafe partial class SliceDecoder
         ReadOnlySpan<byte> samples = data.AsSpan(at, 384);
         for (int y = 0; y < 16; y++)
         {
-            samples.Slice(y * 16, 16).CopyTo(new Span<byte>(_picture.Y + (((_mbY * 16) + y) * _picture.StrideY) + (_mbX * 16), 16));
+            samples.Slice(y * 16, 16).CopyTo(new Span<byte>(_dstY + (y * _strideY), 16));
         }
 
         for (int y = 0; y < 8; y++)
         {
-            int offset = (((_mbY * 8) + y) * _picture.StrideC) + (_mbX * 8);
-            samples.Slice(256 + (y * 8), 8).CopyTo(new Span<byte>(_picture.U + offset, 8));
-            samples.Slice(320 + (y * 8), 8).CopyTo(new Span<byte>(_picture.V + offset, 8));
+            samples.Slice(256 + (y * 8), 8).CopyTo(new Span<byte>(_dstU + (y * _strideC), 8));
+            samples.Slice(320 + (y * 8), 8).CopyTo(new Span<byte>(_dstV + (y * _strideC), 8));
         }
 
         if (_isCabac)
@@ -200,7 +199,19 @@ internal sealed unsafe partial class SliceDecoder
             int y = raster >> 2;
 
             // predIntra4x4PredMode (clause 8.3.1.1).
-            int left = x > 0 ? modes[raster - 1] : UsableForIntra(_mbA) ? _state.IntraModes[(_mbA * 16) + raster + 3] : -1;
+            int left = x > 0 ? modes[raster - 1] : -1;
+            if (x == 0 && UsableForIntra(_leftMb[y]))
+            {
+                // An 8x8 block takes the mode at one corner of the 8x8 block to its left (clause 8.3.2.1).
+                int row = _leftRow[y];
+                if (is8x8)
+                {
+                    row = (row & 2) + (y == 2 && !_field && _mixedLeft ? 1 : 0);
+                }
+
+                left = _state.IntraModes[(_leftMb[y] * 16) + (row * 4) + 3];
+            }
+
             int above = y > 0 ? modes[raster - 4] : UsableForIntra(_mbB) ? _state.IntraModes[(_mbB * 16) + 12 + x] : -1;
             int predicted = left < 0 || above < 0 ? 2 : Math.Min(left, above);
             int remaining = ReadIntraModeSyntax();
@@ -294,7 +305,7 @@ internal sealed unsafe partial class SliceDecoder
         int parts = PartitionCount;
         for (int list = 0; list < 2; list++)
         {
-            int count = list == 0 ? _header.NumRefIdxL0 : _header.NumRefIdxL1;
+            int count = _listCount[list];
             for (int i = 0; i < parts; i++)
             {
                 int reference = -1;

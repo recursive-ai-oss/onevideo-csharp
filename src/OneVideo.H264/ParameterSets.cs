@@ -267,11 +267,6 @@ internal sealed class Sps
         {
             throw new UnsupportedVideoException("H.264 lossless transform bypass");
         }
-
-        if (MbAdaptiveFrameField)
-        {
-            throw new UnsupportedVideoException("H.264 interlaced coding (MBAFF)");
-        }
     }
 
     /// <summary>MaxDpbFrames of clause A.3.1: how many frames of this size the level lets a stream hold.</summary>

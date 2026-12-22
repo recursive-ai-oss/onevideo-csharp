@@ -43,8 +43,11 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
     private readonly byte[]?[] _spsBytes = new byte[32][];
     private readonly byte[]?[] _ppsBytes = new byte[256][];
 
-    private readonly DecodedPicture?[] _list0 = new DecodedPicture?[33];
-    private readonly DecodedPicture?[] _list1 = new DecodedPicture?[33];
+    private readonly RefEntry[] _list0 = new RefEntry[32];
+    private readonly RefEntry[] _list1 = new RefEntry[32];
+
+    // A first field whose second may follow. It is in the buffer already; its job waits to be submitted.
+    private DecodedPicture? _firstField;
 
     private byte[] _rbsp = new byte[1 << 16];
     private SliceHeader _header = new();
@@ -297,6 +300,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
             case 11:
                 // End of sequence or stream: nothing later precedes what is waiting.
                 FinishPicture();
+                SubmitFirstField();
                 _dpb.OutputAll();
                 break;
         }
@@ -387,21 +391,33 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         }
 
         _lastFirstMb = header.FirstMb;
-        AddSlice(header, r);
+        AddSlice(header, r, sps, pps);
     }
 
     // Keeps the slice for the threads: its bytes, its header and its reference lists.
-    private void AddSlice(SliceHeader header, RbspReader r)
+    private void AddSlice(SliceHeader header, RbspReader r, Sps sps, Pps pps)
     {
         DecodedPicture current = _current!;
         PictureJob job = _job!;
-        _dpb.BuildReferenceLists(header, _activeSps!, current.Poc, _list0, _list1);
+        _dpb.BuildReferenceLists(header, sps, current, current.Poc, _list0, _list1);
         DecodedPicture missing = Missing(current);
+
+        // Whatever can fail comes before the record exists.
+        ScalingMatrices scaling = pps.ResolveScaling(sps, out int offsetCr);
         SliceRecord record = job.AddSlice();
+        record.Parity = ParityOf(header);
+        record.Sps = sps;
+        record.Pps = pps;
+        record.Scaling = scaling;
+        record.ChromaQpOffsetCr = offsetCr;
+        record.Poc = current.Poc;
+        record.TopPoc = current.TopPoc;
+        record.BottomPoc = current.BottomPoc;
+        job.IsReference |= header.NalRefIdc != 0 || header.IsIdr;
         for (int i = 0; i < 32; i++)
         {
-            Entry(job, _list0[i] ?? missing, record.List0, record.Poc0, record.LongTerm0, i);
-            Entry(job, _list1[i] ?? missing, record.List1, record.Poc1, record.LongTerm1, i);
+            Keep(job, _list0[i], missing, header, ref record.List0[i]);
+            Keep(job, _list1[i], missing, header, ref record.List1[i]);
         }
 
         // Every record grows to the largest slice seen, so that each grows once rather than as large slices happen to reach it.
@@ -421,14 +437,17 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         (record.Header, _header) = (_header, record.Header);
     }
 
-    private static void Entry(PictureJob job, DecodedPicture picture, DecodedPicture[] list, int[] pocs, bool[] longTerm, int index)
+    private static void Keep(PictureJob job, in RefEntry entry, DecodedPicture missing, SliceHeader header, ref RefEntry kept)
     {
-        list[index] = picture;
-        pocs[index] = picture.Poc;
-        longTerm[index] = picture.LongTerm;
-        if (job.Retained.Add(picture))
+        kept = entry;
+        if (kept.Picture is null)
         {
-            picture.Holders++;
+            kept = new RefEntry { Picture = missing, Field = header.FieldPic ? FieldsOf(header) : 0 };
+        }
+
+        if (kept.Picture != job.Picture && job.Retained.Add(kept.Picture!))
+        {
+            kept.Picture!.Holders++;
         }
     }
 
@@ -439,6 +458,8 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         || (next.NalRefIdc == 0) != (previous.NalRefIdc == 0)
         || next.IsIdr != previous.IsIdr
         || next.IdrPicId != previous.IdrPicId
+        || next.FieldPic != previous.FieldPic
+        || next.BottomField != previous.BottomField
         || next.PocLsb != previous.PocLsb
         || next.DeltaPocBottom != previous.DeltaPocBottom
         || next.DeltaPoc0 != previous.DeltaPoc0
@@ -448,6 +469,13 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
     {
         SliceHeader header = _pictureHeader;
         bool resized = _activeSps is not null && (_activeSps.WidthInMbs != sps.WidthInMbs || _activeSps.HeightInMbs != sps.HeightInMbs);
+        if (IsSecondField(header, resized))
+        {
+            StartSecondField(sps);
+            return;
+        }
+
+        SubmitFirstField();
         _options.CheckPictureSize(sps.WidthInMbs * 16, sps.HeightInMbs * 16);
         if (resized && !header.IsIdr)
         {
@@ -472,7 +500,10 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         bool complete = _dpb.FillFrameNumGap(header, sps, _newMissingFrame);
 
         DecodedPicture picture = NewPicture(clear: false);
-        picture.Poc = _dpb.ComputePoc(header, sps);
+        picture.Interlaced = !sps.FrameMbsOnly;
+        picture.CodedFields = header.FieldPic;
+        picture.Fields = FieldsOf(header);
+        picture.Poc = _dpb.ComputePoc(header, sps, picture);
         picture.FrameNum = header.FrameNum;
         picture.Corrupt = !complete;
 
@@ -486,11 +517,11 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
         PictureJob job = _freeJobs.Count > 0 ? _freeJobs.Dequeue() : new PictureJob();
         job.Start(picture);
-        job.Poc = picture.Poc;
-        job.State.Reset(sps.WidthInMbs, sps.HeightInMbs);
+        job.State.Reset(sps.WidthInMbs, sps.HeightInMbs, ParityOf(header), sps.MbAdaptiveFrameField && !header.FieldPic);
         try
         {
-            job.Slices.StartPicture(job.State, picture, sps, pps);
+            ScalingMatrices scaling = pps.ResolveScaling(sps, out int offsetCr);
+            job.Slices.StartPicture(job.State, picture, sps, pps, scaling, offsetCr);
         }
         catch (VideoException)
         {
@@ -503,6 +534,39 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         _job = job;
         _current = picture;
         _lastFirstMb = -1;
+    }
+
+    private static int FieldsOf(SliceHeader header) => !header.FieldPic ? 3 : header.BottomField ? 2 : 1;
+
+    private static int ParityOf(SliceHeader header) => !header.FieldPic ? -1 : header.BottomField ? 1 : 0;
+
+    /// <summary>Whether a picture is the other field of the first field waiting (clause 7.4.1.2.4).</summary>
+    private bool IsSecondField(SliceHeader header, bool resized) =>
+        _firstField is { } first && !resized && header.FieldPic && !header.IsIdr && (first.Fields & FieldsOf(header)) == 0
+        && header.FrameNum == first.FrameNum;
+
+    private void StartSecondField(Sps sps)
+    {
+        SliceHeader header = _pictureHeader;
+        DecodedPicture picture = _firstField!;
+        _activeSps = sps;
+        picture.Fields |= FieldsOf(header);
+        picture.Poc = _dpb.ComputePoc(header, sps, picture);
+        _current = picture;
+        _lastFirstMb = -1;
+    }
+
+    /// <summary>Submits the job of a first field that no second followed.</summary>
+    private void SubmitFirstField()
+    {
+        if (_firstField is not { } picture || _current is not null)
+        {
+            return;
+        }
+
+        _firstField = null;
+        Submit(_job!);
+        _dpb.Complete(picture);
     }
 
     /// <summary>A picture of the active size, outside the buffer. Cleared, it serves as a stand-in for a missing frame.</summary>
@@ -526,9 +590,11 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
         // Pictures are recycled in an order that depends on the thread count, so nothing may be left from the last use:
         // the stand-in for a missing frame keeps what is set here, and direct prediction and weighting read its order count.
-        picture.Poc = picture.FrameNum = picture.LongTermFrameIdx = 0;
+        picture.Poc = picture.TopPoc = picture.BottomPoc = picture.FrameNum = picture.LongTermFrameIdx = 0;
+        picture.Interlaced = !sps.FrameMbsOnly;
         if (clear)
         {
+            picture.Fields = 3;
             picture.ClearMotion();
             picture.Corrupt = true;
             picture.Progress = int.MaxValue;
@@ -554,7 +620,10 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         return _missing;
     }
 
-    /// <summary>Hands the current picture, its slices all there, to the threads, then marks and stores it.</summary>
+    /// <summary>
+    /// Ends the current frame or field, its slices all there: marks and stores it, and hands a picture that is whole to the
+    /// threads.
+    /// </summary>
     private void FinishPicture()
     {
         DecodedPicture? current = _current;
@@ -564,25 +633,50 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         }
 
         _current = null;
-        PictureJob job = _job!;
-        _job = null;
-        // As the marking decides it: an IDR picture becomes a reference even where a damaged stream says otherwise, and
-        // what is predicted from must have its borders.
-        job.IsReference = _pictureHeader.NalRefIdc != 0 || _pictureHeader.IsIdr;
-        job.ConcealSource = _dpb.LatestReference(current.Width, current.Height);
+        if (_pictureHeader.FieldPic && _firstField is null)
+        {
+            // The job holds the picture as the buffer does.
+            _firstField = current;
+            current.Holders++;
+            _job!.ConcealSource = null;
+            Conceals(_job);
+            _dpb.Store(current, _pictureHeader, _activeSps!);
+            return;
+        }
+
+        if (_firstField is null)
+        {
+            current.Holders++;
+            Conceals(_job!);
+        }
+
+        _firstField = null;
+        Submit(_job!);
+        _dpb.Store(current, _pictureHeader, _activeSps!);
+    }
+
+    // Chooses what missing macroblocks are copied from, before the picture itself becomes a reference.
+    private void Conceals(PictureJob job)
+    {
+        job.ConcealSource = _dpb.LatestReference(job.Picture.Width, job.Picture.Height);
         if (job.ConcealSource is { } source && job.Retained.Add(source))
         {
             source.Holders++;
         }
+    }
 
-        current.Holders++;
+    private void Submit(PictureJob job)
+    {
+        _job = null;
+        // As the marking decides it: an IDR picture becomes a reference even where a damaged stream says otherwise, and
+        // what is predicted from must have its borders.
+        job.IsReference |= _pictureHeader.NalRefIdc != 0 || _pictureHeader.IsIdr;
         lock (_threads.Sync)
         {
             _jobs.Add(job);
         }
 
         _threads.Run();
-        _dpb.Store(current, _pictureHeader, _activeSps!);
     }
 
     // Damaged packets can hold many pictures; no more than the usual number are decoded at once.
@@ -698,6 +792,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _drained = true;
+        SubmitFirstField();
         _dpb.OutputAll();
     }
 
@@ -726,6 +821,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
         _drained = false;
         _current = null;
+        _firstField = null;
         _errors.Clear();
         _dpb.Clear();
         while (_output.TryDequeue(out (VideoFrame Frame, DecodedPicture Picture) entry))

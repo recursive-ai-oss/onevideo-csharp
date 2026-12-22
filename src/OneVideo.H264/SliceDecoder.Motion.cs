@@ -13,56 +13,7 @@ internal sealed unsafe partial class SliceDecoder
     private readonly Mv[] _motionCache = new Mv[2 * CacheSize];
     private readonly sbyte[] _referenceCache = new sbyte[2 * CacheSize];
 
-    // The reference lists of the slice, with what the decoded picture buffer may change while the slice is being decoded.
-    private readonly DecodedPicture[][] _lists = [new DecodedPicture[32], new DecodedPicture[32]];
-    private readonly int[][] _pocs = [new int[32], new int[32]];
-    private readonly bool[][] _longTerm = [new bool[32], new bool[32]];
-    private readonly int[] _listCount = new int[2];
-    private readonly uint[] _usedEntries = new uint[2];
-    private bool _referencesComplete;
-    private int _currentPoc;
-
     private static int CacheIndex(int x, int y) => ((y + 1) * CacheStride) + x + 1;
-
-    /// <summary>
-    /// The reference picture lists of the next slice: RefPicList0 and RefPicList1 with their active lengths, every entry a
-    /// picture, and the order count of the current frame.
-    /// </summary>
-    public void SetReferences(SliceRecord record, int currentPoc)
-    {
-        _listCount[0] = record.Header.NumRefIdxL0;
-        _listCount[1] = record.Header.NumRefIdxL1;
-        record.List0.AsSpan(0, _listCount[0]).CopyTo(_lists[0]);
-        record.List1.AsSpan(0, _listCount[1]).CopyTo(_lists[1]);
-        record.Poc0.AsSpan(0, _listCount[0]).CopyTo(_pocs[0]);
-        record.Poc1.AsSpan(0, _listCount[1]).CopyTo(_pocs[1]);
-        record.LongTerm0.AsSpan(0, _listCount[0]).CopyTo(_longTerm[0]);
-        record.LongTerm1.AsSpan(0, _listCount[1]).CopyTo(_longTerm[1]);
-        _currentPoc = currentPoc;
-        _usedEntries[0] = _usedEntries[1] = 0;
-        _referencesComplete = true;
-        for (int list = 0; list < 2; list++)
-        {
-            for (int i = 0; i < _listCount[list]; i++)
-            {
-                _referencesComplete &= _lists[list][i].Progress == int.MaxValue;
-            }
-        }
-    }
-
-    /// <summary>Adds the pictures the slice predicted from.</summary>
-    public void CollectUsed(HashSet<DecodedPicture> used)
-    {
-        for (int list = 0; list < 2; list++)
-        {
-            for (uint left = _usedEntries[list]; left != 0; left &= left - 1)
-            {
-                used.Add(_lists[list][BitOperations.TrailingZeroCount(left)]);
-            }
-
-            _usedEntries[list] = 0;
-        }
-    }
 
     /// <summary>Whether RefPicList1[0] has the motion of a macroblock row, which direct prediction may read.</summary>
     private bool ColocatedReady(int row)
@@ -72,7 +23,7 @@ internal sealed unsafe partial class SliceDecoder
             return true;
         }
 
-        return Ready(_lists[1][0], (row * 16) + 12);
+        return Ready(_lists[1][0].Picture, (row * 16) + 12);
     }
 
     private bool Ready(DecodedPicture picture, int lines)
@@ -106,7 +57,7 @@ internal sealed unsafe partial class SliceDecoder
                         continue;
                     }
 
-                    DecodedPicture picture = _lists[list][reference];
+                    DecodedPicture picture = _lists[list][reference].Picture;
                     int lines = bottom + (_motionCache[at].Y >> 2);
 
                     // Below the picture lies the border, which is written last.
@@ -139,7 +90,7 @@ internal sealed unsafe partial class SliceDecoder
         // Vectors of blocks that do not use the list are stored as zero, as the cache wants them.
         if (_mbD >= 0)
         {
-            Load(references, motion, indices, vectors, CacheIndex(-1, -1), _mbD, 15);
+            Load(references, motion, indices, vectors, CacheIndex(-1, -1), _mbD, (_rowD * 4) + 3);
         }
 
         if (_mbC >= 0)
@@ -152,21 +103,47 @@ internal sealed unsafe partial class SliceDecoder
             vectors.AsSpan((_mbB * 16) + 12, 4).CopyTo(motion[CacheIndex(0, -1)..]);
             references[CacheIndex(0, -1)] = references[CacheIndex(1, -1)] = indices[(_mbB * 4) + 2];
             references[CacheIndex(2, -1)] = references[CacheIndex(3, -1)] = indices[(_mbB * 4) + 3];
+            if (_mbaff && IsField(_mbB) != _field)
+            {
+                for (int x = 0; x < 4; x++)
+                {
+                    Convert(ref references[CacheIndex(x, -1)], ref motion[CacheIndex(x, -1)]);
+                }
+            }
         }
 
-        if (_mbA >= 0)
+        for (int y = 0; y < 4; y++)
         {
-            for (int y = 0; y < 4; y++)
+            if (_leftMb[y] >= 0)
             {
-                Load(references, motion, indices, vectors, CacheIndex(-1, y), _mbA, (y * 4) + 3);
+                Load(references, motion, indices, vectors, CacheIndex(-1, y), _leftMb[y], (_leftRow[y] * 4) + 3);
             }
         }
     }
 
-    private static void Load(Span<sbyte> references, Span<Mv> motion, sbyte[] indices, Mv[] vectors, int cell, int macroblock, int block)
+    private void Load(Span<sbyte> references, Span<Mv> motion, sbyte[] indices, Mv[] vectors, int cell, int macroblock, int block)
     {
         references[cell] = indices[(macroblock * 4) + ((block >> 3) * 2) + ((block & 3) >> 1)];
         motion[cell] = vectors[(macroblock * 16) + block];
+        if (_mbaff && IsField(macroblock) != _field)
+        {
+            Convert(ref references[cell], ref motion[cell]);
+        }
+    }
+
+    // A neighbour coded the other way counts in the units of the current macroblock (clause 8.4.1.3.1).
+    private void Convert(ref sbyte reference, ref Mv mv)
+    {
+        if (_field)
+        {
+            mv.Y = (short)(mv.Y / 2);
+            reference = (sbyte)(reference >= 0 ? reference * 2 : reference);
+        }
+        else
+        {
+            mv.Y = (short)(mv.Y * 2);
+            reference = (sbyte)(reference >= 0 ? reference >> 1 : reference);
+        }
     }
 
     /// <summary>The four neighbours that predicting a 16x16 partition reads: left, above, above right and above left.</summary>
@@ -176,12 +153,12 @@ internal sealed unsafe partial class SliceDecoder
         Span<Mv> motion = _motionCache.AsSpan(0, CacheSize);
         sbyte[] indices = _picture.RefIndex[0];
         Mv[] vectors = _picture.Motion[0];
-        Neighbor(references, motion, indices, vectors, CacheIndex(-1, 0), _mbA, 3);
+        Neighbor(references, motion, indices, vectors, CacheIndex(-1, 0), _leftMb[0], (_leftRow[0] * 4) + 3);
         Neighbor(references, motion, indices, vectors, CacheIndex(0, -1), _mbB, 12);
         Neighbor(references, motion, indices, vectors, CacheIndex(4, -1), _mbC, 12);
-        Neighbor(references, motion, indices, vectors, CacheIndex(-1, -1), _mbD, 15);
+        Neighbor(references, motion, indices, vectors, CacheIndex(-1, -1), _mbD, (_rowD * 4) + 3);
 
-        static void Neighbor(Span<sbyte> references, Span<Mv> motion, sbyte[] indices, Mv[] vectors, int cell, int macroblock, int block)
+        void Neighbor(Span<sbyte> references, Span<Mv> motion, sbyte[] indices, Mv[] vectors, int cell, int macroblock, int block)
         {
             if (macroblock >= 0)
             {
@@ -222,6 +199,10 @@ internal sealed unsafe partial class SliceDecoder
         if (_referenceCache[diagonal] == NotAvailable)
         {
             diagonal = above - 1;
+            if (_mixedLeft && x == 0 && y > 0)
+            {
+                diagonal = LoadDiagonal(list, y);
+            }
         }
 
         int a = _referenceCache[left];
@@ -257,6 +238,21 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         return new Mv((short)Median(mvA.X, mvB.X, mvC.X), (short)Median(mvA.Y, mvB.Y, mvC.Y));
+    }
+
+    // Above left of a partition on the left edge, where the left pair is coded the other way, goes into an unused cell.
+    private int LoadDiagonal(int list, int y)
+    {
+        const int Spare = CacheStride - 1;
+        int at = (list * CacheSize) + Spare;
+        _referenceCache[at] = NotAvailable;
+        _motionCache[at] = default;
+        if (_diagonalMb[y] >= 0)
+        {
+            Load(_referenceCache, _motionCache, _picture.RefIndex[list], _picture.Motion[list], at, _diagonalMb[y], (_diagonalRow[y] * 4) + 3);
+        }
+
+        return at;
     }
 
     private void DerivePSkipMotion()
@@ -297,6 +293,11 @@ internal sealed unsafe partial class SliceDecoder
         }
 
         int parts = PartitionCount;
+        if (isB && _state.Info[_address].Direct8x8 != 0)
+        {
+            FindColocated();
+        }
+
         int spatialReference0 = -1;
         int spatialReference1 = -1;
         Mv spatial0 = default;
@@ -394,39 +395,6 @@ internal sealed unsafe partial class SliceDecoder
         _picture.Intra[_address] = true;
     }
 
-    /// <summary>An entry the macroblock predicts from, noted so that damage travels with it.</summary>
-    private DecodedPicture Reference(int list, int index)
-    {
-        _usedEntries[list] |= 1u << index;
-        return _lists[list][index];
-    }
-
-    /// <summary>The motion of the block of RefPicList1[0] that direct prediction takes its cue from (clause 8.4.1.2.1).</summary>
-    private void Colocated(int block, out Mv mv, out int reference, out int referenceId)
-    {
-        DecodedPicture picture = Reference(1, 0);
-        mv = default;
-        reference = -1;
-        referenceId = -1;
-        if (picture.Intra[_address])
-        {
-            return;
-        }
-
-        int quadrant = ((block >> 3) * 2) + ((block & 3) >> 1);
-        for (int list = 0; list < 2; list++)
-        {
-            int index = picture.RefIndex[list][(_address * 4) + quadrant];
-            if (index >= 0)
-            {
-                reference = index;
-                referenceId = picture.RefId[list][(_address * 4) + quadrant];
-                mv = picture.Motion[list][(_address * 16) + block];
-                return;
-            }
-        }
-    }
-
     private static int MinPositive(int a, int b) => a >= 0 && b >= 0 ? Math.Min(a, b) : Math.Max(a, b);
 
     private void PredictSpatialDirect(out int reference0, out Mv mv0, out int reference1, out Mv mv1)
@@ -471,8 +439,7 @@ internal sealed unsafe partial class SliceDecoder
 
     private void ApplySpatialDirect(int quadrant, int reference0, Mv mv0, int reference1, Mv mv1)
     {
-        Reference(1, 0);
-        bool shortTerm = !_longTerm[1][0];
+        bool shortTerm = !_lists[1][0].LongTerm;
 
         // With direct_8x8_inference_flag one corner block speaks for the whole quadrant.
         int size = _sps.Direct8x8Inference ? 2 : 1;
@@ -488,34 +455,24 @@ internal sealed unsafe partial class SliceDecoder
 
     private void ApplyTemporalDirect(int quadrant)
     {
-        Reference(1, 0);
         int size = _sps.Direct8x8Inference ? 2 : 1;
         for (int part = 0; part < 4; part += size * size)
         {
             int block = QuadrantBlock(quadrant, part);
             Colocated(size == 2 ? CornerBlock(quadrant) : block, out Mv col, out int colReference, out int colId);
-            int reference = 0;
-            if (colReference >= 0)
+            int reference = colReference >= 0 ? MapColocated(colId) : 0;
+            ref readonly RefPlanes first = ref Reference(0, reference);
+            if (_colScale != VerticalScale.OneToOne)
             {
-                while (reference < _listCount[0] && _lists[0][reference].Id != colId)
-                {
-                    reference++;
-                }
-
-                if (reference == _listCount[0])
-                {
-                    _picture.Corrupt = true;
-                    reference = 0;
-                }
+                col.Y = (short)(_colScale == VerticalScale.FrameToField ? col.Y / 2 : col.Y * 2);
             }
 
-            Reference(0, reference);
             Mv mv0 = col;
             Mv mv1 = default;
-            int td = Math.Clamp(_pocs[1][0] - _pocs[0][reference], -128, 127);
-            if (!_longTerm[0][reference] && td != 0)
+            int td = Math.Clamp(_lists[1][0].Poc - first.Poc, -128, 127);
+            if (!first.LongTerm && td != 0)
             {
-                int scale = DistanceScale(_pocs[0][reference], td);
+                int scale = DistanceScale(first.Poc, td);
                 mv0 = new Mv((short)(((scale * col.X) + 128) >> 8), (short)(((scale * col.Y) + 128) >> 8));
                 mv1 = new Mv((short)(mv0.X - col.X), (short)(mv0.Y - col.Y));
             }
@@ -605,12 +562,12 @@ internal sealed unsafe partial class SliceDecoder
         int at = CacheIndex(x, y);
         int reference0 = _referenceCache[at];
         int reference1 = _referenceCache[CacheSize + at];
-        int strideY = _picture.StrideY;
-        int strideC = _picture.StrideC;
-        byte* luma = _picture.Y + (((_mbY * 16) + (y * 4)) * strideY) + (_mbX * 16) + (x * 4);
-        int chromaOffset = (((_mbY * 8) + (y * 2)) * strideC) + (_mbX * 8) + (x * 2);
-        byte* u = _picture.U + chromaOffset;
-        byte* v = _picture.V + chromaOffset;
+        int strideY = _strideY;
+        int strideC = _strideC;
+        byte* luma = _dstY + (y * 4 * strideY) + (x * 4);
+        int chromaOffset = (y * 2 * strideC) + (x * 2);
+        byte* u = _dstU + chromaOffset;
+        byte* v = _dstV + chromaOffset;
         int lumaWidth = width * 4;
         int lumaHeight = height * 4;
         int chromaWidth = width * 2;
@@ -628,7 +585,7 @@ internal sealed unsafe partial class SliceDecoder
 
         if (reference1 >= 0)
         {
-            DecodedPicture picture = Reference(1, reference1);
+            ref readonly RefPlanes picture = ref Reference(1, reference1);
             Mv mv = _motionCache[CacheSize + at];
             if (both)
             {
@@ -644,17 +601,20 @@ internal sealed unsafe partial class SliceDecoder
         if (isExplicit)
         {
             SliceHeader h = _header;
+
+            // Field macroblocks of MBAFF frames use the weights of the frame each field is part of.
+            int shift = _mbaff && _field ? 1 : 0;
             if (both)
             {
-                int w0 = reference0 * 3;
-                int w1 = (32 + reference1) * 3;
+                int w0 = (reference0 >> shift) * 3;
+                int w1 = (32 + (reference1 >> shift)) * 3;
                 InterPrediction.WeightBoth(luma, strideY, other, 16, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w0], h.Weights[w1], (h.Offsets[w0] + h.Offsets[w1] + 1) >> 1);
                 InterPrediction.WeightBoth(u, strideC, otherU, 8, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 1], h.Weights[w1 + 1], (h.Offsets[w0 + 1] + h.Offsets[w1 + 1] + 1) >> 1);
                 InterPrediction.WeightBoth(v, strideC, otherV, 8, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 2], h.Weights[w1 + 2], (h.Offsets[w0 + 2] + h.Offsets[w1 + 2] + 1) >> 1);
             }
             else
             {
-                int w = (reference0 >= 0 ? reference0 : 32 + reference1) * 3;
+                int w = (reference0 >= 0 ? reference0 >> shift : 32 + (reference1 >> shift)) * 3;
                 InterPrediction.Weight(luma, strideY, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w], h.Offsets[w]);
                 InterPrediction.Weight(u, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 1], h.Offsets[w + 1]);
                 InterPrediction.Weight(v, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 2], h.Offsets[w + 2]);
@@ -671,9 +631,9 @@ internal sealed unsafe partial class SliceDecoder
         if (_pps.WeightedBipredIdc == 2 && _header.Type == SliceType.B)
         {
             // Implicit weights by temporal distance (clause 8.4.3).
-            int first = _pocs[0][reference0];
-            int td = Math.Clamp(_pocs[1][reference1] - first, -128, 127);
-            if (td != 0 && !_longTerm[0][reference0] && !_longTerm[1][reference1])
+            int first = _lists[0][reference0].Poc;
+            int td = Math.Clamp(_lists[1][reference1].Poc - first, -128, 127);
+            if (td != 0 && !_lists[0][reference0].LongTerm && !_lists[1][reference1].LongTerm)
             {
                 int weight1 = DistanceScale(first, td) >> 2;
                 if (weight1 is >= -64 and <= 128 && weight1 != 32)
@@ -691,7 +651,7 @@ internal sealed unsafe partial class SliceDecoder
         InterPrediction.Average(v, strideC, otherV, 8, chromaWidth, chromaHeight);
     }
 
-    private void Predict(DecodedPicture reference, Mv mv, int x, int y, int width, int height, byte* luma, int lumaStride, byte* u, byte* v, int chromaStride)
+    private void Predict(in RefPlanes reference, Mv mv, int x, int y, int width, int height, byte* luma, int lumaStride, byte* u, byte* v, int chromaStride)
     {
         byte* edges = stackalloc byte[21 * 21];
 
@@ -700,27 +660,30 @@ internal sealed unsafe partial class SliceDecoder
         const int Border = DecodedPicture.Border;
         int stride = reference.StrideY;
         byte* source;
-        if (left - 2 >= -Border && left + width + 3 <= reference.Width + Border
-            && top - 2 >= -Border && top + height + 3 <= reference.Height + Border)
+        int referenceWidth = reference.Picture.Width;
+        if (left - 2 >= -Border && left + width + 3 <= referenceWidth + Border
+            && top - 2 >= -reference.BorderY && top + height + 3 <= reference.Height + reference.BorderY)
         {
             source = reference.Y + (top * stride) + left;
         }
         else
         {
-            Extend(reference.Y, stride, reference.Width, reference.Height, left - 2, top - 2, width + 5, height + 5, edges, 21);
+            Extend(reference.Y, stride, referenceWidth, reference.Height, left - 2, top - 2, width + 5, height + 5, edges, 21);
             source = edges + (2 * 21) + 2;
             stride = 21;
         }
 
         InterPrediction.Luma(source, stride, luma, lumaStride, width, height, mv.X & 3, mv.Y & 3);
 
-        // In 4:2:0 frames the chroma vector equals the luma vector, in eighths of a chroma sample.
+        // In 4:2:0 the chroma vector equals the luma vector, in eighths of a chroma sample. From one field to the other it
+        // moves a quarter of a sample to make up for where their chroma lines lie (Table 8-10).
+        int chromaY = mv.Y + (_field && reference.Field != 0 ? 2 * (_parity - (reference.Field - 1)) : 0);
         int chromaLeft = (_mbX * 8) + (x * 2) + (mv.X >> 3);
-        int chromaTop = (_mbY * 8) + (y * 2) + (mv.Y >> 3);
+        int chromaTop = (_mbY * 8) + (y * 2) + (chromaY >> 3);
         int chromaWidth = width / 2;
         int chromaHeight = height / 2;
-        bool inside = chromaLeft >= -Border / 2 && chromaLeft + chromaWidth + 1 <= (reference.Width + Border) / 2
-            && chromaTop >= -Border / 2 && chromaTop + chromaHeight + 1 <= (reference.Height + Border) / 2;
+        bool inside = chromaLeft >= -Border / 2 && chromaLeft + chromaWidth + 1 <= (referenceWidth + Border) / 2
+            && chromaTop >= -reference.BorderY / 2 && chromaTop + chromaHeight + 1 <= (reference.Height + reference.BorderY) / 2;
         for (int plane = 0; plane < 2; plane++)
         {
             byte* samples = plane == 0 ? reference.U : reference.V;
@@ -731,12 +694,12 @@ internal sealed unsafe partial class SliceDecoder
             }
             else
             {
-                Extend(samples, stride, reference.Width / 2, reference.Height / 2, chromaLeft, chromaTop, chromaWidth + 1, chromaHeight + 1, edges, 21);
+                Extend(samples, stride, referenceWidth / 2, reference.Height / 2, chromaLeft, chromaTop, chromaWidth + 1, chromaHeight + 1, edges, 21);
                 source = edges;
                 stride = 21;
             }
 
-            InterPrediction.Chroma(source, stride, plane == 0 ? u : v, chromaStride, chromaWidth, chromaHeight, mv.X & 7, mv.Y & 7);
+            InterPrediction.Chroma(source, stride, plane == 0 ? u : v, chromaStride, chromaWidth, chromaHeight, mv.X & 7, chromaY & 7);
         }
     }
 

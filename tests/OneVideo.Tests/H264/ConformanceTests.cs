@@ -12,20 +12,6 @@ public sealed class ConformanceTests
     /// <summary>The streams outside the decoder's scope, by what each needs.</summary>
     private static readonly (string Feature, string Streams)[] Excluded =
     [
-        ("H.264 interlaced coding (field pictures)",
-            "CABREF3_Sand_D CAFI1_SVA_C CAPA1_TOSHIBA_B CVFI1_SVA_C CVFI1_Sony_D CVFI2_SVA_C CVFI2_Sony_H " +
-            "CVMP_MOT_FLD_L30_B CVMP_MOT_FRM_L31_B CVNLFI1_Sony_C CVNLFI2_Sony_H CVPA1_TOSHIBA_B FI1_Sony_E " +
-            "HCAFF1_HHI_B HPCAFLNL_BRCM_C HPCAFL_BRCM_C HPCVFLNL_BRCM_A HPCVFL_BRCM_A HVLCFI0_Sony_B " +
-            "HVLCPFF0_Sony_B MR6_BT_B MR7_BT_B MR8_BT_B Sharp_MP_Field_1_B Sharp_MP_Field_2_B Sharp_MP_Field_3_B " +
-            "Sharp_MP_PAFF_1r2 Sharp_MP_PAFF_2r brcm_freh10 brcm_freh11 brcm_freh4 brcm_freh6 cabac_mot_fld0_full " +
-            "cabac_mot_picaff0_full cavlc_mot_fld0_full_B cavlc_mot_picaff0_full_B freh7_b"),
-        ("H.264 interlaced coding (MBAFF)",
-            "CAMA1_Sony_C CAMA1_TOSHIBA_B CAMA3_Sand_E CAMACI3_Sony_C CAMANL1_TOSHIBA_B CAMANL2_TOSHIBA_B " +
-            "CAMANL3_Sand_E CAMASL3_Sony_B CAMP_MOT_MBAFF_L30 CAMP_MOT_MBAFF_L31 CANLMA2_Sony_C CANLMA3_Sony_C " +
-            "CAPAMA3_Sand_F CVCANLMA2_Sony_C CVMA1_Sony_D CVMA1_TOSHIBA_B CVMANL1_TOSHIBA_B CVMANL2_TOSHIBA_B " +
-            "CVMAPAQP3_Sony_E CVMAQP2_Sony_G CVMAQP3_Sony_D FREXT01_JVC_D FREXT02_JVC_C FRExt2_Panasonic_C " +
-            "FRExt4_Panasonic_B HCAMFF1_HHI_B HCHP3_HHI_A HPCAMAPALQ_BRCM_B HVLCMFF0_Sony_B MR9_BT_B brcm_freh5 " +
-            "cabac_mot_mbaff0_full cama1_vtc_c cama2_vtc_b cama3_vtc_b cavlc_mot_mbaff0_full_B"),
         ("H.264 flexible macroblock ordering (FMO)",
             "FM1_BT_B FM1_FT_E FM2_SVA_C"),
         ("H.264 monochrome",

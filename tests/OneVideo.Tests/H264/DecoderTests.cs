@@ -158,7 +158,6 @@ public sealed class DecoderTests
     [InlineData("-pix_fmt yuv422p", "H.264 4:2:2 chroma")]
     [InlineData("-pix_fmt yuv420p10le", "H.264 10-bit video (High 10 and above)")]
     [InlineData("-pix_fmt gray", "H.264 monochrome")]
-    [InlineData("-pix_fmt yuv420p -x264-params interlaced=1", "H.264 interlaced coding (MBAFF)")]
     public void UnsupportedStreamsAreRefusedByName(string options, string feature)
     {
         using Scratch scratch = new();
@@ -204,6 +203,38 @@ public sealed class DecoderTests
         Assert.All(corrupt.Take(7), Assert.True);
         Assert.All(corrupt.Skip(7), Assert.False);
         Assert.Equal(checksums.Length - 3, corrupt.Count);
+    }
+
+    [Theory]
+    [InlineData("-vf setfield=tff -x264-params tff=1", VideoFieldOrder.TopFieldFirst)]
+    [InlineData("-vf setfield=bff -x264-params bff=1", VideoFieldOrder.BottomFieldFirst)]
+    [InlineData("", VideoFieldOrder.Progressive)]
+    public void FramesSayHowTheirFieldsAreOrdered(string options, VideoFieldOrder expected)
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, _) = Encode(scratch, "f", "160x128", 5, options);
+        using IVideoDecoder decoder = Create();
+        List<VideoFieldOrder> orders = [];
+        foreach (TestPacket packet in packets)
+        {
+            Assert.True(decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp)));
+            Take();
+        }
+
+        decoder.Drain();
+        Take();
+        Assert.Equal(Enumerable.Repeat(expected, 5), orders);
+
+        void Take()
+        {
+            while (decoder.TryReceive(out VideoFrame? frame))
+            {
+                using (frame)
+                {
+                    orders.Add(frame.FieldOrder);
+                }
+            }
+        }
     }
 
     // The frames a decoder gives when used as a player uses it, flushed and started again part way.
@@ -252,6 +283,9 @@ public sealed class DecoderTests
     [InlineData("-bf 3 -g 30 -x264-params ref=4:direct=temporal:weightp=2")]
     [InlineData("-bf 3 -g 30 -x264-params direct=spatial:b-pyramid=normal")]
     [InlineData("-profile:v baseline -g 25 -slices 3")]
+    [InlineData("-bf 3 -g 30 -x264-params tff=1:ref=4:direct=temporal:weightp=2")]
+    [InlineData("-bf 3 -g 30 -x264-params bff=1:direct=spatial:b-pyramid=normal:slices=3:constrained-intra=1")]
+    [InlineData("-g 30 -x264-params tff=1:cabac=0:8x8dct=1:cqm=jvt")]
     public void EveryThreadCountGivesTheSameFrames(string options)
     {
         using Scratch scratch = new();

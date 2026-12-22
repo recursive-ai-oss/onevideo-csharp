@@ -16,6 +16,9 @@ internal enum MbFlags : ushort
     Direct = 64,
     Transform8x8 = 128,
 
+    /// <summary>A field macroblock of an MBAFF frame or of a field picture.</summary>
+    Field = 256,
+
     IntraNxN = Intra4x4 | Intra8x8,
     Intra = IntraNxN | Intra16x16 | Pcm,
 }
@@ -53,6 +56,19 @@ internal sealed class PictureState
     public int WidthInMbs;
     public int HeightInMbs;
 
+    /// <summary>-1 for a frame, 0 or 1 for the top or bottom field of one.</summary>
+    public int Parity;
+
+    public bool Mbaff;
+
+    /// <summary>
+    /// The macroblock rows of the frame or field being decoded. <see cref="HeightInMbs"/> is that of the frame, and every
+    /// array is indexed by a macroblock's place in the frame's grid, where a field takes every other row.
+    /// </summary>
+    public int Rows => Parity < 0 ? HeightInMbs : HeightInMbs / 2;
+
+    public bool Holds(int address) => Parity < 0 || address / WidthInMbs % 2 == Parity;
+
     /// <summary>How many macroblocks, counted from the first without a gap, have been decoded.</summary>
     public int Decoded;
 
@@ -69,8 +85,10 @@ internal sealed class PictureState
 
     public readonly List<SliceParameters> Slices = new(64);
 
-    public void Reset(int widthInMbs, int heightInMbs)
+    public void Reset(int widthInMbs, int heightInMbs, int parity, bool mbaff)
     {
+        Parity = parity;
+        Mbaff = mbaff;
         WidthInMbs = widthInMbs;
         HeightInMbs = heightInMbs;
         int count = widthInMbs * heightInMbs;

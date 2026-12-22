@@ -17,6 +17,10 @@ internal static unsafe class IntraPrediction
         Top = 2,
         TopLeft = 4,
         TopRight = 8,
+
+        /// <summary>For chroma DC: only the upper or lower half of the left edge is there, as beside an MBAFF pair.</summary>
+        LeftUpper = 16,
+        LeftLower = 32,
     }
 
     /// <summary>Intra_4x4 and Intra_8x8 sample prediction (clauses 8.3.1.2 and 8.3.2.2); n is 4 or 8.</summary>
@@ -399,11 +403,21 @@ internal static unsafe class IntraPrediction
                         sumLeft += hasLeft ? d[((yo + i) * stride) - 1] : 0;
                     }
 
+                    bool left = hasLeft;
+                    if (!hasLeft && (available & (block < 2 ? Neighbors.LeftUpper : Neighbors.LeftLower)) != 0)
+                    {
+                        left = true;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            sumLeft += d[((yo + i) * stride) - 1];
+                        }
+                    }
+
                     bool both = block is 0 or 3;
                     bool preferTop = block == 1;
-                    values[block] = both && hasTop && hasLeft ? (sumTop + sumLeft + 4) >> 3
-                        : hasTop && (preferTop || !hasLeft) ? (sumTop + 2) >> 2
-                        : hasLeft ? (sumLeft + 2) >> 2
+                    values[block] = both && hasTop && left ? (sumTop + sumLeft + 4) >> 3
+                        : hasTop && (preferTop || !left) ? (sumTop + 2) >> 2
+                        : left ? (sumLeft + 2) >> 2
                         : 128;
                 }
 
