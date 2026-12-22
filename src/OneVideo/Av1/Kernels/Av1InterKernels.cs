@@ -93,6 +93,28 @@ internal static class Av1InterKernels
         }
     }
 
+    /// <summary>
+    /// <c>( sum of taps[t] * source[x + t * step] + rounding ) >> shift</c>, saturated to 16 bits, for a width that is a
+    /// multiple of 8.
+    /// </summary>
+    public static void Convolve(
+        ref ushort source, int sourceStride, int step, ref short destination, int destinationStride, int width, int height,
+        ref short taps, int shift, int rounding, int bits)
+    {
+        if (width >= 32 && bits >= 512 && width % 32 == 0)
+        {
+            Filter<Av1Lanes512, ushort>(ref source, sourceStride, step, ref destination, destinationStride, width, height, ref taps, shift, rounding);
+        }
+        else if (width >= 16 && bits >= 256 && width % 16 == 0)
+        {
+            Filter<Av1Lanes256, ushort>(ref source, sourceStride, step, ref destination, destinationStride, width, height, ref taps, shift, rounding);
+        }
+        else
+        {
+            Filter<Av1Lanes128, ushort>(ref source, sourceStride, step, ref destination, destinationStride, width, height, ref taps, shift, rounding);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Get<TPixel>(ref TPixel sample)
         where TPixel : unmanaged =>

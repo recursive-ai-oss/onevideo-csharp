@@ -135,7 +135,7 @@ internal static partial class Cdef
         }
     }
 
-    private static void Widen<T>(Span<T> source, Span<short> destination)
+    internal static void Widen<T>(Span<T> source, Span<short> destination)
         where T : unmanaged
     {
         if (Unsafe.SizeOf<T>() == 2)
