@@ -167,10 +167,11 @@ public sealed class MediaTypeSupport
 
     // What plays from a file beside those.
     private static bool IsFileContainer(string type) => type is "audio/mp3" or "audio/ogg" or "application/ogg" or "audio/flac" or "audio/x-flac"
-;
+        or "audio/wav" or "audio/wave" or "audio/x-wav";
 
     // Types that name their codec, so that none need be said.
-    private static bool IsSingleCodec(string type) => type is "audio/mpeg" or "audio/mp3" or "audio/aac" or "audio/flac" or "audio/x-flac";
+    private static bool IsSingleCodec(string type) =>
+        type is "audio/mpeg" or "audio/mp3" or "audio/aac" or "audio/flac" or "audio/x-flac" or "audio/wav" or "audio/wave" or "audio/x-wav";
 
     // "type/subtype; name=value; …" with the codecs value a comma separated list, quoted or not.
     private static bool TryParse(string text, out string container, out string[]? codecs)
@@ -253,6 +254,8 @@ public sealed class MediaTypeSupport
                 return codec is "opus" or "vorbis" or "flac" ? Audio : null;
             case "audio/flac" or "audio/x-flac":
                 return codec == "flac" ? Audio : null;
+            case "audio/wav" or "audio/wave" or "audio/x-wav":
+                return codec == "1" ? Audio : null; // integer PCM, by its WAVE format tag
         }
 
         switch (codec)

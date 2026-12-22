@@ -120,7 +120,7 @@ internal sealed class FileVideoFeed : IVideoFeed
     }
 }
 
-/// <summary>The audio track of a file, decoded by OneAudio.</summary>
+/// <summary>The audio track of a file, decoded by OneAudio. PCM is read only from WAVE files, by OneAudio's own reader.</summary>
 /// <remarks>
 /// A seek is the decoder's own, except where it has none: OneAudio decodes MP3 out of a container as a stream that cannot
 /// seek, so there a new decoder is read forward to the target.
@@ -129,6 +129,7 @@ internal sealed class FileAudioFeed : IAudioFeed
 {
     private const int SkipFrames = 4096;
 
+    private readonly IMediaSource? _source;
     private readonly Func<MediaFile> _open;
     private readonly int _trackIndex;
     private readonly long _start; // where the decoder's frame 0 lies: silence before it, or frames to skip when negative
@@ -140,8 +141,10 @@ internal sealed class FileAudioFeed : IAudioFeed
 
     /// <param name="open">Opens the file again, with its own reader.</param>
     /// <param name="trackIndex">The audio track.</param>
-    public FileAudioFeed(Func<MediaFile> open, int trackIndex)
+    /// <param name="source">The file's bytes, which a WAVE file's sound is read from directly.</param>
+    public FileAudioFeed(Func<MediaFile> open, int trackIndex, IMediaSource? source = null)
     {
+        _source = source;
         _open = open;
         _trackIndex = trackIndex;
         TimeSpan first;
@@ -257,7 +260,9 @@ internal sealed class FileAudioFeed : IAudioFeed
     {
         _file = _open();
         Only(_file, _trackIndex);
-        return _file.Decode(_file.Tracks[_trackIndex]);
+        return _source is not null && _file.Format == MediaFormatId.Wav
+            ? WavDecoder.Open(new SourceStream(_source))
+            : _file.Decode(_file.Tracks[_trackIndex]);
     }
 
     private void CloseDecoder()
@@ -267,4 +272,48 @@ internal sealed class FileAudioFeed : IAudioFeed
     }
 
     private long Frames(TimeSpan time) => (long)Math.Round(time.TotalSeconds * _decoder.Format.SampleRate);
+}
+
+/// <summary>A file's bytes as a stream with a position of its own.</summary>
+internal sealed class SourceStream(IMediaSource source) : Stream
+{
+    private long _position;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => true;
+
+    public override bool CanWrite => false;
+
+    public override long Length => source.Length;
+
+    public override long Position
+    {
+        get => _position;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _position = value;
+        }
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        int read = source.Read(_position, buffer);
+        _position += read;
+        return read;
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) =>
+        Position = offset + (origin == SeekOrigin.Begin ? 0 : origin == SeekOrigin.Current ? _position : Length);
+
+    public override void Flush()
+    {
+    }
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

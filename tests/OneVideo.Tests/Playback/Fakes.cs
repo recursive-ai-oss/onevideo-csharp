@@ -167,10 +167,10 @@ internal sealed class FakeCodecFactory(VideoCodec codec) : IVideoDecoderFactory
     }
 }
 
-/// <summary>A player on a manual clock and a simulated audio device, decoding on the test's thread.</summary>
+/// <summary>A player on a manual clock and a simulated audio device, decoding on the test's thread unless asked not to.</summary>
 internal sealed class Rig : IDisposable
 {
-    public Rig(bool audio = true, int lagFrames = 0, int recordSeconds = 0, ManualBackend? backend = null, bool recordEvents = true, bool realCodecs = false)
+    public Rig(bool audio = true, int lagFrames = 0, int recordSeconds = 0, ManualBackend? backend = null, bool recordEvents = true, bool realCodecs = false, bool threads = false)
     {
         Backend = backend ?? new ManualBackend(recordFrames: 48_000 * recordSeconds) { LagFrames = lagFrames };
         var decoders = new VideoDecoderRegistry();
@@ -192,7 +192,7 @@ internal sealed class Rig : IDisposable
             Audio = audio,
             AudioBackend = Backend,
             Clock = Clock,
-            DecodeOnCallerThread = true,
+            DecodeOnCallerThread = !threads,
         });
         if (recordEvents)
         {
