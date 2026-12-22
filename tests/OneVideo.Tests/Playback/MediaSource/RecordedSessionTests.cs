@@ -175,10 +175,14 @@ public sealed class RecordedSessionTests
         float[] actual = ReadAll(feed);
 
         Assert.InRange(actual.Length, reference.Length - 4800, reference.Length + 4800);
+        // This Opus stream's first block time less its CodecDelay is zero, so as a file its sound starts a pre-skip (312
+        // samples) later (RFC 9559); the source buffer puts the first sound at the coded frame's own time.
+        int lead = codec == "opus" ? 312 * 2 : 0;
+
         // The first transform block of a stream has nothing to overlap with, so it is left out.
-        for (int i = 2048 * 2; i < Math.Min(actual.Length, reference.Length) - 4800; i++)
+        for (int i = 2048 * 2; i < Math.Min(actual.Length, reference.Length - lead) - 4800; i++)
         {
-            Assert.True(Math.Abs(actual[i] - reference[i]) < 0.02, $"Sample {i}: {actual[i]} for {reference[i]}");
+            Assert.True(Math.Abs(actual[i] - reference[i + lead]) < 0.02, $"Sample {i}: {actual[i]} for {reference[i + lead]}");
         }
     }
 

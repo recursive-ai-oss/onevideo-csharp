@@ -35,11 +35,23 @@ ffmpeg $q -ss 200 -t $length -i "$tos" \
     -f lavfi -i "$(noise 3)" -filter_complex '[0:v]scale=320:134,format=yuv420p[c];[c][1:v]alphamerge,fps=24[v]' \
     -map '[v]' -map 2:a -ac 2 -c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -g 96 -b:v 500k -deadline good -cpu-used 4 -c:a libopus -b:a 96k "$out/vp8-alpha-opus.webm"
 
-for file in h264-aac.mp4 vp8-opus.webm vp8-vorbis.webm vp9-opus.webm vp9-aac.mp4 vp8-alpha-opus.webm; do
+# Sound that starts a second and a half after the picture.
+late() {
+    name=$1 seed=$2
+    shift 2
+    ffmpeg $q -ss 400 -t $length -i "$sintel" -itsoffset 1.5 -f lavfi -i "$(noise $seed)" -vf scale=320:136 -map 0:v -map 1:a -ac 2 \
+        -c:v libvpx -g 120 -b:v 300k -deadline good -cpu-used 5 -t $length "$@" "$out/$name"
+}
+late late-opus.webm 8 -c:a libopus -b:a 96k
+late late-vorbis.webm 9 -c:a libvorbis -q:a 3
+late late-aac.mkv 10 -c:a aac -b:a 128k
+
+for file in h264-aac.mp4 vp8-opus.webm vp8-vorbis.webm vp9-opus.webm vp9-aac.mp4 vp8-alpha-opus.webm late-opus.webm late-vorbis.webm late-aac.mkv; do
     pixels=yuv420p
     decoder=
     # libvpx, because ffmpeg's own VP8 decoder leaves the alpha out.
     [ $file = vp8-alpha-opus.webm ] && pixels=yuva420p && decoder='-c:v libvpx'
     ffmpeg $q -copyts $decoder -i "$out/$file" -map 0:v -fps_mode passthrough -enc_time_base -1 -pix_fmt $pixels -f framemd5 "$out/${file%.*}.framemd5"
-    ffmpeg $q -i "$out/$file" -map 0:a -ac 2 -ar 48000 -f f32le "$out/${file%.*}.f32"
+    # The sound on the file's timeline from zero: silence up to where a late track starts, nothing from before zero.
+    ffmpeg $q -copyts -i "$out/$file" -map 0:a -af aresample=first_pts=0 -ac 2 -ar 48000 -f f32le "$out/${file%.*}.f32"
 done
