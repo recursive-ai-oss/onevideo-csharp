@@ -117,71 +117,67 @@ internal sealed class CabacDecoder
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Renormalize(ref CabacEngine engine, uint range)
+    private void Renormalize(ref ulong value, ref uint range, ref int bits)
     {
         // RenormD (clause 9.3.3.2.2).
         int shift = BitOperations.LeadingZeroCount(range) - 23;
-        engine.Range = range << shift;
-        int bits = engine.Bits - shift;
+        range <<= shift;
+        bits -= shift;
         if (bits < 0)
         {
-            ulong value = engine.Value;
             Refill(ref value, ref bits);
-            engine.Value = value;
         }
-
-        engine.Bits = bits;
     }
 
-    /// <summary>DecodeDecision (clause 9.3.3.2.1).</summary>
+    /// <summary>
+    /// DecodeDecision (clause 9.3.3.2.1) on registers the caller holds, so that a loop over many bins can keep them in locals:
+    /// the three parts of a <see cref="CabacEngine"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Decision(ref CabacEngine engine, int context)
+    public int Decision(ref ulong value, ref uint range, ref int bits, int context)
     {
         ref byte entry = ref _states[context];
         int state = entry;
-        uint range = engine.Range;
+        uint r = range;
 
         // Both tables are indexed by a packed state below 128, which is all that either ever holds.
-        uint lps = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Lps), (nint)(((range & 0xc0) << 1) + (uint)state));
-        range -= lps;
-        ulong scaled = (ulong)range << engine.Bits;
+        uint lps = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Lps), (nint)(((r & 0xc0) << 1) + (uint)state));
+        r -= lps;
+        ulong scaled = (ulong)r << bits;
 
         // All ones for the least probable symbol, without a branch on a bin that is hard to predict.
-        int mask = (int)((long)(scaled - engine.Value - 1) >> 63);
-        engine.Value -= scaled & (ulong)(long)mask;
-        range ^= (range ^ lps) & (uint)mask;
+        int mask = (int)((long)(scaled - value - 1) >> 63);
+        value -= scaled & (ulong)(long)mask;
+        r ^= (r ^ lps) & (uint)mask;
         state ^= mask;
         entry = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Next), 128 + state);
-        Renormalize(ref engine, range);
+        range = r;
+        Renormalize(ref value, ref range, ref bits);
         return state & 1;
     }
 
-    public int Decision(int context) => Decision(ref Engine, context);
+    public int Decision(int context) => Decision(ref Engine.Value, ref Engine.Range, ref Engine.Bits, context);
 
-    /// <summary>DecodeBypass (clause 9.3.3.2.3).</summary>
+    /// <summary>DecodeBypass (clause 9.3.3.2.3), on registers the caller holds.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Bypass(ref CabacEngine engine)
+    public int Bypass(ref ulong value, uint range, ref int bits)
     {
-        if (--engine.Bits < 0)
+        if (--bits < 0)
         {
-            ulong value = engine.Value;
-            int bits = engine.Bits;
             Refill(ref value, ref bits);
-            engine.Value = value;
-            engine.Bits = bits;
         }
 
-        ulong scaled = (ulong)engine.Range << engine.Bits;
-        if (engine.Value >= scaled)
+        ulong scaled = (ulong)range << bits;
+        if (value >= scaled)
         {
-            engine.Value -= scaled;
+            value -= scaled;
             return 1;
         }
 
         return 0;
     }
 
-    public int Bypass() => Bypass(ref Engine);
+    public int Bypass() => Bypass(ref Engine.Value, Engine.Range, ref Engine.Bits);
 
     /// <summary>DecodeTerminate (clause 9.3.3.2.4).</summary>
     public int Terminate()
@@ -192,7 +188,7 @@ internal sealed class CabacDecoder
             return 1;
         }
 
-        Renormalize(ref Engine, Engine.Range);
+        Renormalize(ref Engine.Value, ref Engine.Range, ref Engine.Bits);
         return 0;
     }
 

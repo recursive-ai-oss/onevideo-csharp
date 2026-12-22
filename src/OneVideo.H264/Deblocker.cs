@@ -155,21 +155,20 @@ internal static unsafe class Deblocker
             return true;
         }
 
+        // Vectors are compared with the one that predicts from the same picture; when both lists name the same picture,
+        // the edge is filtered only if neither pairing matches. A list that is not used has a zero vector.
         int p = (mbP * 16) + blockP;
         int q = (mbQ * 16) + blockQ;
-        Mv a0 = p0 >= 0 ? picture.Motion[0][p] : default;
-        Mv a1 = p1 >= 0 ? picture.Motion[1][p] : default;
-        Mv b0 = q0 >= 0 ? picture.Motion[0][q] : default;
-        Mv b1 = q1 >= 0 ? picture.Motion[1][q] : default;
-
-        // Vectors are compared with the one that predicts from the same picture; when both lists name the same picture,
-        // the edge is filtered only if neither pairing matches.
-        bool straightDiffers = !straight || Far(a0, b0) || Far(a1, b1);
-        bool crossedDiffers = !crossed || Far(a0, b1) || Far(a1, b0);
-        return straightDiffers && crossedDiffers;
+        Mv a0 = picture.Motion[0][p];
+        Mv a1 = picture.Motion[1][p];
+        Mv b0 = picture.Motion[0][q];
+        Mv b1 = picture.Motion[1][q];
+        return (!straight || Far(a0, b0) || Far(a1, b1)) && (!crossed || Far(a0, b1) || Far(a1, b0));
     }
 
-    private static bool Far(Mv a, Mv b) => Math.Abs(a.X - b.X) >= 4 || Math.Abs(a.Y - b.Y) >= 4;
+    /// <summary>Whether two vectors differ by a whole sample or more in either component.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Far(Mv a, Mv b) => ((uint)(a.X - b.X + 3) > 6) | ((uint)(a.Y - b.Y + 3) > 6);
 
     /// <summary>Clause 8.7.2 along one 16 (luma) or 8 (chroma) sample edge. <c>q</c> is the first sample after the edge.</summary>
     [SkipLocalsInit]

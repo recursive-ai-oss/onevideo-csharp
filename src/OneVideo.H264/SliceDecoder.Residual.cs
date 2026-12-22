@@ -186,10 +186,12 @@ internal sealed unsafe partial class SliceDecoder
         bool is8x8 = category == BlockCategory.Luma8x8;
         int kind = (int)category;
         CabacDecoder cabac = _cabac;
-        CabacEngine engine = cabac.Engine;
-        if (!is8x8 && cabac.Decision(ref engine, 85 + (4 * kind) + codedContext) == 0)
+        ulong value = cabac.Engine.Value;
+        uint range = cabac.Engine.Range;
+        int bits = cabac.Engine.Bits;
+        if (!is8x8 && cabac.Decision(ref value, ref range, ref bits, 85 + (4 * kind) + codedContext) == 0)
         {
-            cabac.Engine = engine;
+            cabac.Engine = new CabacEngine { Value = value, Range = range, Bits = bits };
             return 0;
         }
 
@@ -205,13 +207,13 @@ internal sealed unsafe partial class SliceDecoder
         int i = 0;
         for (; i < maxCoefficients - 1; i++)
         {
-            if (cabac.Decision(ref engine, significant + (is8x8 ? Tables.Significant8x8[i] : i)) == 0)
+            if (cabac.Decision(ref value, ref range, ref bits, significant + (is8x8 ? Tables.Significant8x8[i] : i)) == 0)
             {
                 continue;
             }
 
             positions[count++] = (byte)i;
-            if (cabac.Decision(ref engine, last + (is8x8 ? Tables.Last8x8[i] : i)) != 0)
+            if (cabac.Decision(ref value, ref range, ref bits, last + (is8x8 ? Tables.Last8x8[i] : i)) != 0)
             {
                 break;
             }
@@ -228,20 +230,21 @@ internal sealed unsafe partial class SliceDecoder
         for (int k = count - 1; k >= 0; k--)
         {
             int level = 1;
-            if (cabac.Decision(ref engine, levels + (larger != 0 ? 0 : Math.Min(4, 1 + ones))) != 0)
+            if (cabac.Decision(ref value, ref range, ref bits, levels + (larger != 0 ? 0 : Math.Min(4, 1 + ones))) != 0)
             {
                 int context = levels + 5 + Math.Min(cap, larger);
                 level = 2;
-                while (level < 15 && cabac.Decision(ref engine, context) != 0)
+                while (level < 15 && cabac.Decision(ref value, ref range, ref bits, context) != 0)
                 {
                     level++;
                 }
 
                 if (level == 15)
                 {
-                    cabac.Engine = engine;
+                    cabac.Engine = new CabacEngine { Value = value, Range = range, Bits = bits };
                     level += cabac.ExpGolombBypass(0);
-                    engine = cabac.Engine;
+                    value = cabac.Engine.Value;
+                    bits = cabac.Engine.Bits;
                 }
 
                 larger++;
@@ -251,10 +254,10 @@ internal sealed unsafe partial class SliceDecoder
                 ones++;
             }
 
-            block[scan[positions[k]]] = cabac.Bypass(ref engine) != 0 ? -level : level;
+            block[scan[positions[k]]] = cabac.Bypass(ref value, range, ref bits) != 0 ? -level : level;
         }
 
-        cabac.Engine = engine;
+        cabac.Engine = new CabacEngine { Value = value, Range = range, Bits = bits };
         return count;
     }
 }
