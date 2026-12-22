@@ -221,7 +221,7 @@ internal sealed partial class Vp9TileDecoder(Vp9ParseState state, Vp9TokenPool t
             Vp9Reference reference = _frame.References[index];
             if (!reference.Usable)
             {
-                throw new VideoDataException("A reference picture too different in size to predict from.");
+                throw new VideoDataException("A reference picture of another bit depth, or too different in size to predict from.");
             }
 
             Vp9SubMvs mvs = list == 0 ? _block.Mvs0 : _block.Mvs1;

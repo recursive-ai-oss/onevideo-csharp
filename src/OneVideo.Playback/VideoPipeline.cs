@@ -190,7 +190,6 @@ internal sealed class VideoPipeline : IDisposable
         catch (VideoDataException e)
         {
             Interlocked.Increment(ref _corrupt);
-            _havePacket = false;
             if (++_errors < MaxConsecutiveErrors)
             {
                 return true;
@@ -329,9 +328,16 @@ internal sealed class VideoPipeline : IDisposable
             _havePacket = true;
         }
 
-        if (_decoder.TrySend(_feed.Current))
+        try
         {
+            _havePacket = !_decoder.TrySend(_feed.Current);
+        }
+        catch (VideoDataException)
+        {
+            // The packet that caused the error is consumed. An error from TryReceive is an earlier packet's, and one still
+            // waiting to be sent is kept.
             _havePacket = false;
+            throw;
         }
 
         return true;

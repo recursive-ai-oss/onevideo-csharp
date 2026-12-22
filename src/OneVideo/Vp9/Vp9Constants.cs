@@ -3,7 +3,6 @@ namespace RecursiveAI.OneVideo.Vp9;
 /// <summary>Constants of the VP9 specification, section 3, and the decode trees of section 9.3.</summary>
 internal static class Vp9Constants
 {
-    public const int BitDepth = 8;
     public const int Block8x8 = 3;
     public const int Block16x16 = 6;
     public const int Block64x64 = 12;

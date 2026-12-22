@@ -4,7 +4,7 @@ using RecursiveAI.OneVideo.Vp9;
 namespace RecursiveAI.OneVideo.Tests.Vp9;
 
 /// <summary>
-/// The WebM project's VP9 profile 0 test vectors (<c>vp90-2-*</c>), compared frame by frame with the published MD5s. Each frame
+/// The WebM project's VP9 profile 0 and profile 2 test vectors (<c>vp90-2-*</c>, <c>vp92-2-*</c>), compared frame by frame with the published MD5s. Each frame
 /// is hashed at its own size, so the resizing vectors check the size of every frame too.
 /// </summary>
 /// <remarks>The <c>vp90-0*</c> files published beside them predate the final bitstream and are not decodable as VP9.</remarks>
@@ -17,7 +17,8 @@ public sealed class Vp9ConformanceTests
         string directory = Path.Combine(root ?? "", "vp9");
         if (!string.IsNullOrEmpty(root) && Directory.Exists(directory))
         {
-            foreach (string path in Directory.EnumerateFiles(directory, "vp90-2-*.md5").Order(StringComparer.Ordinal))
+            foreach (string path in Directory.EnumerateFiles(directory, "vp9?-2-*.md5")
+                .Where(path => Path.GetFileName(path)[3] is '0' or '2').Order(StringComparer.Ordinal))
             {
                 data.Add(Path.GetFileNameWithoutExtension(path));
             }

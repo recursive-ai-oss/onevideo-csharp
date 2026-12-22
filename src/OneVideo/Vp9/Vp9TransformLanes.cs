@@ -24,6 +24,9 @@ internal interface ITransformLanes<TSelf>
     /// <summary>Adds Round2( residual, shift ) to <see cref="Count"/> samples and clips them to 8 bits.</summary>
     static abstract void AddClipped(TSelf residual, int shift, ref byte samples);
 
+    /// <summary>The same for 16-bit samples of at most <paramref name="max"/>.</summary>
+    static abstract void AddClipped16(TSelf residual, int shift, int max, ref byte samples);
+
     static abstract TSelf operator +(TSelf a, TSelf b);
 
     static abstract TSelf operator -(TSelf a, TSelf b);
@@ -58,6 +61,16 @@ internal readonly struct TransformLanes4(Vector128<int> value) : ITransformLanes
         sum = Vector128.Min(Vector128.Max(sum, Vector128<int>.Zero), Vector128.Create(255));
         Vector128<ushort> words = Vector128.Narrow(sum.AsUInt32(), sum.AsUInt32());
         Unsafe.WriteUnaligned(ref samples, Vector128.Narrow(words, words).AsUInt32().ToScalar());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void AddClipped16(TransformLanes4 residual, int shift, int max, ref byte samples)
+    {
+        Vector128<int> add = (residual._value + Vector128.Create(1 << (shift - 1))) >> shift;
+        Vector128<ushort> words = Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref samples)).AsUInt16();
+        Vector128<int> sum = Vector128.WidenLower(words).AsInt32() + add;
+        sum = Vector128.Min(Vector128.Max(sum, Vector128<int>.Zero), Vector128.Create(max));
+        Unsafe.WriteUnaligned(ref samples, Vector128.Narrow(sum.AsUInt32(), sum.AsUInt32()).AsUInt64().ToScalar());
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -101,6 +114,16 @@ internal readonly struct TransformLanes8(Vector256<int> value) : ITransformLanes
         Vector256<int> sum = Vector256.Min(Vector256.Max(held + add, Vector256<int>.Zero), Vector256.Create(255));
         Vector128<ushort> words = Vector128.Narrow(sum.GetLower().AsUInt32(), sum.GetUpper().AsUInt32());
         Unsafe.WriteUnaligned(ref samples, Vector128.Narrow(words, words).AsUInt64().ToScalar());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void AddClipped16(TransformLanes8 residual, int shift, int max, ref byte samples)
+    {
+        Vector256<int> add = (residual._value + Vector256.Create(1 << (shift - 1))) >> shift;
+        Vector128<ushort> words = Vector128.LoadUnsafe(ref samples).AsUInt16();
+        Vector256<int> held = Vector256.Create(Vector128.WidenLower(words), Vector128.WidenUpper(words)).AsInt32();
+        Vector256<int> sum = Vector256.Min(Vector256.Max(held + add, Vector256<int>.Zero), Vector256.Create(max));
+        Vector128.Narrow(sum.GetLower().AsUInt32(), sum.GetUpper().AsUInt32()).AsByte().StoreUnsafe(ref samples);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -148,6 +171,16 @@ internal readonly struct TransformLanes16(Vector512<int> value) : ITransformLane
         Vector512<int> sum = Vector512.Min(Vector512.Max(held + add, Vector512<int>.Zero), Vector512.Create(255));
         Vector256<ushort> words = Vector256.Narrow(sum.GetLower().AsUInt32(), sum.GetUpper().AsUInt32());
         Vector128.Narrow(words.GetLower(), words.GetUpper()).StoreUnsafe(ref samples);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void AddClipped16(TransformLanes16 residual, int shift, int max, ref byte samples)
+    {
+        Vector512<int> add = (residual._value + Vector512.Create(1 << (shift - 1))) >> shift;
+        Vector256<ushort> words = Vector256.LoadUnsafe(ref samples).AsUInt16();
+        Vector512<int> held = Vector512.Create(Vector256.WidenLower(words), Vector256.WidenUpper(words)).AsInt32();
+        Vector512<int> sum = Vector512.Min(Vector512.Max(held + add, Vector512<int>.Zero), Vector512.Create(max));
+        Vector256.Narrow(sum.GetLower().AsUInt32(), sum.GetUpper().AsUInt32()).AsByte().StoreUnsafe(ref samples);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

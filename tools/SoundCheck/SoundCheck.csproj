@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A check to run by hand (run.sh), not a test: it takes real time and a private sound server. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+    <ProjectReference Include="../../src/OneVideo.H264/OneVideo.H264.csproj" />
+    <ProjectReference Include="../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
+  </ItemGroup>
+
+</Project>
