@@ -7,21 +7,23 @@ namespace RecursiveAI.OneVideo.Tests.Vp9;
 public sealed class Vp9DecoderTests
 {
     [Fact]
-    public void SupportsProfile0Only()
+    public void SupportsProfiles0And2()
     {
         Vp9DecoderFactory factory = new();
 
         Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9)));
         Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Profile = 0, BitDepth = 8, Subsampling = ChromaSubsampling.Yuv420 }));
+        Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Profile = 2, BitDepth = 12 }));
+        Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { BitDepth = 10 }));
         Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp8)));
-        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Profile = 2 }));
-        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { BitDepth = 10 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Profile = 0, BitDepth = 10 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Profile = 2, BitDepth = 8 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Profile = 1 }));
         Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9) { Subsampling = ChromaSubsampling.Yuv444 }));
     }
 
     [Theory]
     [InlineData(0xa0, "VP9 profile 1")]
-    [InlineData(0x90, "VP9 profile 2")]
     [InlineData(0xb0, "VP9 profile 3")]
     public void NamesAnUnsupportedProfile(int firstByte, string feature)
     {
@@ -156,7 +158,6 @@ public sealed class Vp9DecoderTests
 
     [Theory]
     [InlineData("vp91-2-04-yuv444.webm", "VP9 profile 1")]
-    [InlineData("vp92-2-20-10bit-yuv420.webm", "VP9 profile 2")]
     public void RefusesTheOtherProfilesVectors(string vector, string feature)
     {
         List<TestPacket> packets = Vp9TestStreams.Load(vector);

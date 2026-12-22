@@ -135,7 +135,7 @@ public class TestPatternTests
     public void RegistryPrefersTheLatestDecoderThatAccepts()
     {
         VideoDecoderRegistry registry = Registry();
-        Assert.False(registry.IsSupported(new VideoFormatQuery(VideoCodec.H264)));
+        Assert.False(registry.IsSupported(new VideoFormatQuery(VideoCodec.Hevc)));
         Assert.Equal("video codec hevc", Assert.Throws<UnsupportedVideoException>(() => registry.Create(new VideoCodecConfiguration(VideoCodec.Hevc))).Feature);
 
         HostFactory hevc = new(VideoCodec.Hevc);
