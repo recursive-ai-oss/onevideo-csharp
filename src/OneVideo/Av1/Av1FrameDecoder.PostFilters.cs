@@ -3,127 +3,113 @@ using Grain = RecursiveAI.OneVideo.Av1.PostFilter.FilmGrainParams;
 
 namespace RecursiveAI.OneVideo.Av1;
 
-// The stages after deblocking (sections 7.15 to 7.18): which run, on which frames.
+// The loop filter and the stages after it (sections 7.14 to 7.18), a row at a time.
 internal sealed partial class Av1FrameDecoder
 {
     private readonly FilmGrain _filmGrain = new();
-    private bool[] _skips = [];
     private readonly byte[][] _grainPoints = [new byte[16], new byte[16], new byte[16], new byte[16], new byte[16], new byte[16]];
     private readonly byte[][] _grainCoefficients = [new byte[25], new byte[25], new byte[25]];
 
-    // Takes the deblocked frame and returns LrFrame, the one that is kept as a reference and output. Takes over the reference to
-    // the input and gives the caller one to the result.
-    private VideoFrame PostFilter(VideoFrame current)
+    private static void Deblock(Av1FrameJob job, int band)
     {
-        FrameHeader h = Header;
-        VideoFrame cdef = current.AddRef();
-        VideoFrame? upscaledCurrent = null;
-        VideoFrame? upscaledCdef = null;
-        try
+        FrameHeader h = job.Header;
+        int end = Math.Min(h.MiRows, (band + 1) * 16);
+        if (job.Sequence.BitDepth > 8)
         {
-            if (h.CdefBits != 0 || h.CdefYPriStrength[0] != 0 || h.CdefYSecStrength[0] != 0 || h.CdefUvPriStrength[0] != 0
-                || h.CdefUvSecStrength[0] != 0)
-            {
-                VideoFrame output = _pool.Rent(current.Format, clear: false);
-                cdef.Dispose();
-                cdef = output;
-                ApplyCdef(current, output);
-            }
+            LoopFilter.ApplyRows<ushort>(h, job.Sequence, job.Blocks, job.Current!, Kernels.Av1InterKernels.VectorBits, band * 16, end);
+        }
+        else
+        {
+            LoopFilter.ApplyRows<byte>(h, job.Sequence, job.Blocks, job.Current!, Kernels.Av1InterKernels.VectorBits, band * 16, end);
+        }
+    }
 
-            if (h.UseSuperres)
+    private static void Enhance(Av1FrameJob job, int band)
+    {
+        FrameHeader h = job.Header;
+        if (job.UseCdef)
+        {
+            for (int row = band * 16; row < Math.Min(h.MiRows, (band + 1) * 16); row++)
             {
-                SuperresParams superres = new(h.FrameWidth, h.UpscaledWidth, h.FrameHeight);
-                VideoFrameFormat format = current.Format with { Width = (h.UpscaledWidth + 127) & ~127 };
-                upscaledCdef = _pool.Rent(format, clear: false);
-                SuperresUpscaler.Apply(superres, cdef, upscaledCdef);
-                if (h.UsesLr)
+                for (int col = 0; col < h.MiCols; col++)
                 {
-                    upscaledCurrent = _pool.Rent(format, clear: false);
-                    SuperresUpscaler.Apply(superres, current, upscaledCurrent);
+                    job.Skips[(row * h.MiCols) + col] = job.Blocks.At(row, col).Skip;
                 }
             }
-            else
-            {
-                upscaledCdef = cdef.AddRef();
-                upscaledCurrent = current.AddRef();
-            }
 
-            if (!h.UsesLr)
+            CdefParams parameters = new()
             {
-                return upscaledCdef.AddRef();
-            }
-
-            VideoFrame restored = _pool.Rent(upscaledCdef.Format, clear: false);
-            LoopRestorationParams restoration = new()
-            {
-                UpscaledWidth = h.UpscaledWidth,
+                FrameWidth = h.FrameWidth,
                 FrameHeight = h.FrameHeight,
-                Y = RestorationPlane(0),
-                U = Sequence.MonoChrome ? default : RestorationPlane(1),
-                V = Sequence.MonoChrome ? default : RestorationPlane(2),
+                CdefDamping = h.CdefDamping,
+                CdefYPriStrength = h.CdefYPriStrength,
+                CdefYSecStrength = h.CdefYSecStrength,
+                CdefUvPriStrength = h.CdefUvPriStrength,
+                CdefUvSecStrength = h.CdefUvSecStrength,
+                CdefIdx = job.Blocks.CdefIdx,
+                CdefIdxStride = job.Blocks.CdefStride,
+                Skips = job.Skips,
+                SkipsStride = h.MiCols,
             };
-            LoopRestoration.Apply(restoration, upscaledCurrent!, upscaledCdef, restored);
-            return restored;
+            Cdef.ApplyRow(parameters, job.Current!, job.Cdef!, band);
         }
-        finally
+
+        if (h.UseSuperres)
         {
-            cdef.Dispose();
-            upscaledCurrent?.Dispose();
-            upscaledCdef?.Dispose();
-            current.Dispose();
+            Upscale(job, job.Cdef!, job.UpscaledCdef!, band);
+            if (h.UsesLr)
+            {
+                Upscale(job, job.Current!, job.UpscaledCurrent!, band);
+            }
         }
     }
 
-    private LoopRestorationPlane RestorationPlane(int plane) => new()
+    private static void Upscale(Av1FrameJob job, VideoFrame input, VideoFrame output, int band)
     {
-        FrameRestorationType = (LoopRestorationType)Header.FrameRestorationType[plane],
-        LoopRestorationSize = Header.LoopRestorationSize[plane],
-        Units = Blocks.LrUnits[plane],
-        UnitStride = Blocks.LrUnitCols[plane],
+        FrameHeader h = job.Header;
+        SuperresParams superres = new(h.FrameWidth, h.UpscaledWidth, h.FrameHeight);
+        for (int plane = 0; plane < job.Sequence.NumPlanes; plane++)
+        {
+            int height = SuperresUpscaler.PlaneHeight(superres, input, (VideoPlane)plane);
+            int rows = 64 >> (plane == 0 ? 0 : job.Sequence.SubsamplingY);
+            int first = Math.Min(height, band * rows);
+            SuperresUpscaler.ApplyRows(superres, input, output, (VideoPlane)plane, first, Math.Min(rows, height - first));
+        }
+    }
+
+    private static void Restore(Av1FrameJob job, int stripe)
+    {
+        FrameHeader h = job.Header;
+        LoopRestorationParams restoration = new()
+        {
+            UpscaledWidth = h.UpscaledWidth,
+            FrameHeight = h.FrameHeight,
+            Y = RestorationPlane(job, 0),
+            U = job.Sequence.MonoChrome ? default : RestorationPlane(job, 1),
+            V = job.Sequence.MonoChrome ? default : RestorationPlane(job, 2),
+        };
+        LoopRestoration.ApplyStripe(restoration, job.UpscaledCurrent!, job.UpscaledCdef!, job.Restored!, stripe);
+    }
+
+    private static LoopRestorationPlane RestorationPlane(Av1FrameJob job, int plane) => new()
+    {
+        FrameRestorationType = (LoopRestorationType)job.Header.FrameRestorationType[plane],
+        LoopRestorationSize = job.Header.LoopRestorationSize[plane],
+        Units = job.Blocks.LrUnits[plane],
+        UnitStride = job.Blocks.LrUnitCols[plane],
     };
 
-    private void ApplyCdef(VideoFrame current, VideoFrame output)
-    {
-        FrameHeader h = Header;
-        int count = h.MiCols * h.MiRows;
-        if (_skips.Length < count)
-        {
-            _skips = new bool[count];
-        }
-
-        for (int row = 0; row < h.MiRows; row++)
-        {
-            for (int col = 0; col < h.MiCols; col++)
-            {
-                _skips[(row * h.MiCols) + col] = Blocks.At(row, col).Skip;
-            }
-        }
-
-        CdefParams parameters = new()
-        {
-            FrameWidth = h.FrameWidth,
-            FrameHeight = h.FrameHeight,
-            CdefDamping = h.CdefDamping,
-            CdefYPriStrength = h.CdefYPriStrength,
-            CdefYSecStrength = h.CdefYSecStrength,
-            CdefUvPriStrength = h.CdefUvPriStrength,
-            CdefUvSecStrength = h.CdefUvSecStrength,
-            CdefIdx = Blocks.CdefIdx,
-            CdefIdxStride = Blocks.CdefStride,
-            Skips = _skips,
-            SkipsStride = h.MiCols,
-        };
-        Cdef.Apply(parameters, current, output);
-    }
-
     // A frame to hand out: the decoded one, or a copy with film grain (section 7.18.3).
-    private VideoFrame Present(VideoFrame frame)
+    private VideoFrame Present(Av1Output output)
     {
-        FrameHeader h = Header;
-        ref global::RecursiveAI.OneVideo.Av1.FilmGrainParams g = ref h.FilmGrain;
+        VideoFrame frame = output.Frame!;
+        ref global::RecursiveAI.OneVideo.Av1.FilmGrainParams g = ref output.Grain;
         if (!g.ApplyGrain)
         {
-            return frame.ShareBuffer();
+            output.Frame = null;
+            frame.Timestamp = output.Timestamp;
+            frame.Duration = output.Duration;
+            return frame;
         }
 
         ((ReadOnlySpan<byte>)g.PointYValue).CopyTo(_grainPoints[0]);
@@ -165,7 +151,7 @@ internal sealed partial class Av1FrameDecoder
             CrOffset = g.CrOffset,
             OverlapFlag = g.OverlapFlag,
             ClipToRestrictedRange = g.ClipToRestrictedRange,
-            MatrixCoefficients = Sequence.MatrixCoefficients,
+            MatrixCoefficients = output.Matrix,
         };
         VideoFrame grained = _pool.Rent(frame.Format, clear: false);
         try
@@ -181,6 +167,8 @@ internal sealed partial class Av1FrameDecoder
         grained.SetVisible(frame.Visible);
         grained.Color = frame.Color;
         grained.PixelAspectRatio = frame.PixelAspectRatio;
+        grained.Timestamp = output.Timestamp;
+        grained.Duration = output.Duration;
         return grained;
     }
 }

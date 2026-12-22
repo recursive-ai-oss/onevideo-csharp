@@ -224,7 +224,7 @@ internal sealed partial class Av1FrameDecoder
         h.DisableFrameEndUpdateCdf = s.ReducedStillPictureHeader || h.DisableCdfUpdate || r.ReadBit();
         h.MiCols = 2 * ((h.FrameWidth + 7) >> 3);
         h.MiRows = 2 * ((h.FrameHeight + 7) >> 3);
-        RefPicture? primary = null;
+        _primary = null;
         if (h.PrimaryRefFrame == PrimaryRefNone)
         {
             Av1Cdf.DefaultNonCoefficient.CopyTo(FrameCdfs);
@@ -232,8 +232,7 @@ internal sealed partial class Av1FrameDecoder
         }
         else
         {
-            primary = Slots[h.RefFrameIdx[h.PrimaryRefFrame]]!;
-            LoadCdfs(primary);
+            RefPicture primary = _primary = Slots[h.RefFrameIdx[h.PrimaryRefFrame]]!;
             primary.GmParams.CopyTo(h.PrevGmParams, 0);
             primary.LoopFilterRefDeltas.CopyTo(h.LoopFilterRefDeltas, 0);
             primary.LoopFilterModeDeltas.CopyTo(h.LoopFilterModeDeltas, 0);
@@ -268,12 +267,11 @@ internal sealed partial class Av1FrameDecoder
             }
         }
 
-        if (primary is null)
+        if (_primary is null)
         {
             LoadCoefficientCdfs(h.BaseQIdx);
         }
 
-        LoadPreviousSegmentIds(primary);
         h.CodedLossless = true;
         for (int segment = 0; segment < MaxSegments; segment++)
         {
@@ -1139,15 +1137,6 @@ internal sealed partial class Av1FrameDecoder
         }
 
         return count;
-    }
-
-    private void LoadCdfs(RefPicture source)
-    {
-        source.Cdfs.CopyTo(FrameCdfs, 0);
-        foreach (ushort position in Av1Cdf.CounterPositions)
-        {
-            FrameCdfs[position] = 0;
-        }
     }
 
     private void LoadCoefficientCdfs(int baseQIdx)

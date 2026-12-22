@@ -135,7 +135,7 @@ internal sealed partial class TileDecoder
         }
 
         bool[] decoded = _blockDecoded[plane];
-        if (!_b.IsInter)
+        if (!_parsing && !_b.IsInter)
         {
             if (plane == 0 ? _b.PaletteSizeY != 0 : _b.PaletteSizeUv != 0)
             {
@@ -173,18 +173,30 @@ internal sealed partial class TileDecoder
 
         if (!_b.Skip)
         {
-            int eob = Coefficients(plane, startX, startY, txSz);
-            if (eob > 0)
+            if (!_parsing)
             {
                 Reconstruct(plane, startX, startY, txSz);
+            }
+            else if (Coefficients(plane, startX, startY, txSz) == 0)
+            {
+                _segment.ReserveSpace(_chunks)[_segment.Used++] = -1;
             }
         }
 
         FrameBlocks frame = _frame;
-        byte[] sizes = frame.LoopfilterTxSizes[plane];
+        if (_parsing)
+        {
+            byte[] sizes = frame.LoopfilterTxSizes[plane];
+            for (int i = 0; i < stepY; i++)
+            {
+                sizes.AsSpan((((row >> subY) + i) * frame.Stride) + (col >> subX), stepX).Fill((byte)txSz);
+            }
+
+            return;
+        }
+
         for (int i = 0; i < stepY; i++)
         {
-            sizes.AsSpan((((row >> subY) + i) * frame.Stride) + (col >> subX), stepX).Fill((byte)txSz);
             int flags = (((subBlockMiRow >> subY) + i + 1) * BlockDecodedStride) + (subBlockMiCol >> subX) + 1;
             decoded.AsSpan(flags, stepX).Fill(true);
         }
@@ -687,6 +699,9 @@ internal sealed partial class TileDecoder
 
         long limit = 1L << (7 + _bitDepth);
         int[] quant = _quant;
+        int[] chunk = _segment.ReserveSpace(_chunks);
+        int header = _segment.Used;
+        int at = header + 1;
         int last = 0;
         for (int c = 0; c < eob; c++)
         {
@@ -708,15 +723,34 @@ internal sealed partial class TileDecoder
             long dq = (long)value * q;
             long magnitude = (Math.Abs(dq) & 0xFFFFFF) / dqDenom;
             long dq2 = Math.Clamp(dq < 0 ? -magnitude : magnitude, -limit, limit - 1);
-            _dequant[((pos >> log2Tw) << 6) + (pos & ((1 << log2Tw) - 1))] = (int)dq2;
+
+            // The place in the 64 wide block in the low 12 bits, the value, of at most 20, above it.
+            chunk[at++] = ((int)dq2 << 12) | (((pos >> log2Tw) << 6) + (pos & ((1 << log2Tw) - 1)));
         }
 
-        _dequantRows = (last >> log2Tw) + 1;
-        _dcOnly = last == 0;
+        chunk[header] = (at - header - 1) | (_planeTxType << 11) | (((last >> log2Tw) + 1) << 15) | (last == 0 ? 1 << 22 : 0);
+        _segment.Used = at;
     }
 
+    // The next transform block's coefficients, as parsing left them.
     private void Reconstruct(int plane, int x, int y, int txSz)
     {
+        int[] chunk = _reader.ReserveSpace();
+        int header = chunk[_reader.Position++];
+        if (header < 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < (header & 0x7FF); i++)
+        {
+            int coefficient = chunk[_reader.Position++];
+            _dequant[coefficient & 0xFFF] = coefficient >> 12;
+        }
+
+        _planeTxType = (header >> 11) & 15;
+        _dequantRows = (header >> 15) & 127;
+        _dcOnly = (header >> 22) != 0;
         int log2W = T.TxWidthLog2[txSz];
         int log2H = T.TxHeightLog2[txSz];
         int w = 1 << log2W;
@@ -749,7 +783,7 @@ internal sealed partial class TileDecoder
     private void AddVector<TPixel>(int plane, int x, int y, int log2W, int log2H, int rowShift)
         where TPixel : unmanaged
     {
-        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int stride);
+        Span<TPixel> frame = Samples<TPixel>(_job.Current!, plane, out int stride);
         InverseTransform.AddVector(
             _dequant, _dequantRows, _dcOnly, _transformWork, log2W, log2H, rowShift, _planeTxType,
             frame[((y * stride) + x)..], stride, _bitDepth, _vectorBits);

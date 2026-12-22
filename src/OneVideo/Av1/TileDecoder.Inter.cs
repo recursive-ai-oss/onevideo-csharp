@@ -800,7 +800,7 @@ internal sealed partial class TileDecoder
 
     private bool IsScaled(int refFrame)
     {
-        RefPicture reference = _decoder.Reference(refFrame);
+        RefPicture reference = _job.Reference(refFrame);
         int xScale = ((reference.UpscaledWidth << 14) + (_header.FrameWidth / 2)) / _header.FrameWidth;
         int yScale = ((reference.FrameHeight << 14) + (_header.FrameHeight / 2)) / _header.FrameHeight;
         return xScale != 1 << 14 || yScale != 1 << 14;
@@ -888,8 +888,8 @@ internal sealed partial class TileDecoder
             _compoundType = CompoundAverage;
             if (_seq.EnableJntComp)
             {
-                int fwd = Math.Abs(_decoder.RelativeDistanceTo(_b.Ref0));
-                int bck = Math.Abs(_decoder.RelativeDistanceTo(_b.Ref1));
+                int fwd = Math.Abs(_job.RelativeDistanceTo(_b.Ref0));
+                int bck = Math.Abs(_job.RelativeDistanceTo(_b.Ref1));
                 int ctx = fwd == bck ? 3 : 0;
                 if (_availU)
                 {

@@ -73,6 +73,9 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         Assert.True(failures.Count == 0, $"{passed} of {files.Length} match.\n{string.Join('\n', failures)}");
     }
 
+    // ONEVIDEO_THREADS sets the decoders' thread count; unset, it is the processor count.
+    private static int Threads => int.TryParse(Environment.GetEnvironmentVariable("ONEVIDEO_THREADS"), out int threads) ? threads : 0;
+
     // Null when the decoder's output matches the published checksums, otherwise what differs.
     private static string? Check(string path)
     {
@@ -87,7 +90,7 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         try
         {
             using IVideoDecoder decoder = new Av1DecoderFactory().Create(
-                new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default with { MaxWidth = 65536, MaxHeight = 65536, MaxPixels = 1L << 27, MaxFrameMemory = 1L << 32 });
+                new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default with { MaxWidth = 65536, MaxHeight = 65536, MaxPixels = 1L << 27, MaxFrameMemory = 1L << 32, ThreadCount = Threads });
             ((Av1FrameDecoder)decoder).OutputAllLayers = argon;
             using IncrementalHash whole = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
             using MemoryStream bytes = new();
@@ -135,12 +138,13 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
                     {
                         Receive();
                     }
+
+                    // With threads a frame's error comes from here.
+                    Receive();
                 }
                 catch (VideoException) when (!checksummed)
                 {
                 }
-
-                Receive();
             }
 
             decoder.Drain();
