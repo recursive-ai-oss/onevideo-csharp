@@ -145,6 +145,32 @@ public sealed class Av1DecoderTests
         }
     }
 
+    private static readonly string[] FuzzStreams = ["inter", "screen", "tenbit", "filtered"];
+
+    private static readonly string[] FuzzSets =
+        ["av1", "argon/profile0_core/streams", "argon/profile0_core_special/streams", "argon/profile0_not_annexb/streams", "argon/profile_switching/streams"];
+
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        List<(string, Func<IEnumerable<TestPacket>>)> streams = [.. FuzzStreams
+            .Select(name => (name, (Func<IEnumerable<TestPacket>>)(() => PacketReaders.Ivf(Get(name).Stream))))];
+        string root = Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "";
+        foreach (string set in FuzzSets)
+        {
+            string directory = Path.Combine(root, set);
+            if (Directory.Exists(directory))
+            {
+                // The first pictures of the large Argon streams take too long to be worth their reach.
+                streams.AddRange(Directory.GetFiles(directory)
+                    .Where(f => Path.GetExtension(f) is ".ivf" or ".mkv" or ".obu" && new FileInfo(f).Length < 2_000_000).Order(StringComparer.Ordinal)
+                    .Select(f => (Path.GetFileName(f), (Func<IEnumerable<TestPacket>>)(() => Av1ConformanceTests.Packets(f)))));
+            }
+        }
+
+        Fuzzer.Run(new Av1DecoderFactory(), VideoCodec.Av1, streams, 40);
+    }
+
     private static TestPacket Damage(TestPacket packet, Random random)
     {
         byte[] data = [.. packet.Data];

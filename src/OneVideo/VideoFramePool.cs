@@ -21,8 +21,99 @@ internal sealed class FrameBuffer
 
     public int Capacity { get; }
 
+    /// <summary>The ranges no decoder may write, when the pool has a <see cref="FrameGuard"/>.</summary>
+    public List<(int Start, int Length)>? Guarded { get; set; }
+
     /// <summary>Number of frames viewing the buffer; guarded by the pool's lock.</summary>
     public int Frames { get; set; }
+}
+
+/// <summary>
+/// For fuzzing: pools made on a thread while <see cref="ForNewPools"/> is set surround every plane with guard bytes, fill what
+/// they hand out with <see cref="Poison"/>, so that a sample nothing wrote shows in the output, and report writes to the guards.
+/// </summary>
+internal sealed class FrameGuard(byte poison)
+{
+    public const int Size = 4096;
+    private const byte Fence = 0xC7;
+
+    [ThreadStatic]
+    public static FrameGuard? ForNewPools;
+
+    private readonly Lock _lock = new();
+    private readonly List<FrameBuffer> _buffers = [];
+    private string? _violation;
+
+    public byte Poison { get; } = poison;
+
+    // Checks what the buffer's last picture left, then lays it out for the next one.
+    public void Prepare(FrameBuffer buffer, in VideoFrameFormat format)
+    {
+        lock (_lock)
+        {
+            if (buffer.Guarded is null)
+            {
+                _buffers.Add(buffer);
+            }
+            else
+            {
+                Check(buffer);
+            }
+
+            Span<VideoPlaneLayout> planes = stackalloc VideoPlaneLayout[4];
+            Span<int> offsets = stackalloc int[4];
+            VideoFramePool.ComputeLayout(format, planes, offsets);
+            buffer.Guarded ??= [];
+            buffer.Guarded.Clear();
+            buffer.Data.AsSpan().Fill(Poison);
+            int start = 0;
+            int added = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                if (!format.HasPlane((VideoPlane)i))
+                {
+                    continue;
+                }
+
+                added += Size;
+                int plane = buffer.AlignmentOffset + offsets[i] + added;
+                buffer.Guarded.Add((start, plane - start));
+                start = plane + (planes[i].Stride * (planes[i].Height + (2 * planes[i].BorderY)) * format.BytesPerSample);
+            }
+
+            buffer.Guarded.Add((start, buffer.Data.Length - start));
+            foreach ((int from, int length) in buffer.Guarded)
+            {
+                buffer.Data.AsSpan(from, length).Fill(Fence);
+            }
+        }
+    }
+
+    /// <summary>The first write outside a plane seen so far, or null.</summary>
+    public string? Verify()
+    {
+        lock (_lock)
+        {
+            foreach (FrameBuffer buffer in _buffers)
+            {
+                Check(buffer);
+            }
+
+            return _violation;
+        }
+    }
+
+    private void Check(FrameBuffer buffer)
+    {
+        foreach ((int start, int length) in buffer.Guarded!)
+        {
+            int at = buffer.Data.AsSpan(start, length).IndexOfAnyExcept(Fence);
+            if (at >= 0)
+            {
+                _violation ??= $"write outside a plane: byte {at} of the {length} guard bytes at {start} of {buffer.Data.Length}";
+            }
+        }
+    }
 }
 
 /// <summary>Recycles frames. Thread-safe. Once it has warmed up, renting allocates nothing.</summary>
@@ -38,6 +129,7 @@ public sealed class VideoFramePool : IDisposable
     private readonly Stack<VideoFrame> _frames = new(32);
     private readonly long _maxBytes;
     private long _bytes;
+    private readonly FrameGuard? _guard = FrameGuard.ForNewPools;
     private bool _disposed;
 
     /// <param name="maxBytes">Most pixel memory the pool will hold, in use and idle together.</param>
@@ -69,12 +161,18 @@ public sealed class VideoFramePool : IDisposable
     public VideoFrame Rent(in VideoFrameFormat format, bool clear = true)
     {
         int size = Validate(format);
+        if (_guard is not null)
+        {
+            size += 5 * FrameGuard.Size;
+        }
+
         VideoFrame frame;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             FrameBuffer buffer = TakeBuffer(size);
             buffer.Frames = 1;
+            _guard?.Prepare(buffer, format);
             frame = _frames.Count > 0 ? _frames.Pop() : new VideoFrame(this);
             frame.Attach(buffer, format);
         }
@@ -97,6 +195,8 @@ public sealed class VideoFramePool : IDisposable
             _bytes = 0;
         }
     }
+
+    internal bool Guarded => _guard is not null;
 
     internal VideoFrame Share(VideoFrame source)
     {

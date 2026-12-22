@@ -77,6 +77,26 @@ public sealed class FuzzTests
         }
     }
 
+    // Every stream of the corpus: progressive, field, macroblock-adaptive and monochrome.
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        string directory = Path.Combine(Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "", "h264");
+        Assert.SkipUnless(Directory.Exists(directory), "No H.264 corpus.");
+        List<(string, Func<IEnumerable<TestPacket>>)> streams = [];
+        foreach (string folder in Directory.GetDirectories(directory).Order(StringComparer.Ordinal))
+        {
+            foreach (string file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".264" or ".h264" or ".jsv" or ".jvt" or ".avc" or ".26l" or ".bit" or ".jm" && !f.Contains("__MACOSX", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal).Take(1))
+            {
+                streams.Add((Path.GetFileName(folder), () => PacketReaders.AnnexB(File.ReadAllBytes(file))));
+            }
+        }
+
+        Fuzzer.Run(new H264DecoderFactory(), VideoCodec.H264, streams, 40);
+    }
+
     private static int Setting(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : 0;
 
     private static List<string> Run(List<TestPacket[]> streams, int first, Random random, VideoDecoderOptions options, out bool flushed)

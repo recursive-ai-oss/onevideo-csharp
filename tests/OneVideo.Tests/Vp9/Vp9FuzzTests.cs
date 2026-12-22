@@ -88,6 +88,26 @@ public sealed class Vp9FuzzTests
         }
     }
 
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        List<(string, Func<IEnumerable<TestPacket>>)> streams =
+        [
+            ("alpha", () => Vp8.Vp8DecoderTests.WebM(Vp9Streams.Alpha)),
+            ("10-bit", () => Vp8.Vp8DecoderTests.WebM(Vp9Streams.Depth10)),
+            ("12-bit", () => Vp8.Vp8DecoderTests.WebM(Vp9Streams.Depth12)),
+        ];
+        string directory = Path.Combine(Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "", "vp9");
+        if (Directory.Exists(directory))
+        {
+            streams.AddRange(Directory.GetFiles(directory)
+                .Where(f => Path.GetExtension(f) is ".webm" or ".ivf").Order(StringComparer.Ordinal)
+                .Select(f => (Path.GetFileName(f), (Func<IEnumerable<TestPacket>>)(() => Vp9TestStreams.Packets(f)))));
+        }
+
+        Fuzzer.Run(new RecursiveAI.OneVideo.Vp9.Vp9DecoderFactory(), VideoCodec.Vp9, streams, 40);
+    }
+
     private static int Setting(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : fallback;
 
