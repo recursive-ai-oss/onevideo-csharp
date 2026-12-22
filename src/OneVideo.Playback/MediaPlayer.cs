@@ -241,12 +241,24 @@ public sealed partial class MediaPlayer : IDisposable
     }
 
     /// <summary>Opens a seekable stream, replacing what was open.</summary>
-    /// <param name="stream">The media; read from the decoding threads until the player closes it.</param>
+    /// <remarks>
+    /// <para>
+    /// A read may block until its data arrives. The player then waits as a media element does (<c>waiting</c>, a lower
+    /// <see cref="ReadyState"/>, the position held) and carries on by itself. Opening is done on a thread of its own: a stream
+    /// that does not answer at once is still loading when this returns, and <see cref="Update"/> raises what follows.
+    /// </para>
+    /// <para>
+    /// A read under way cannot be called off, so a seek made while one is blocked completes after it returns. Closing does not
+    /// wait for it: a stream that is not left open is disposed at once, and one that is may still be read until the read
+    /// returns. With <see cref="MediaPlayerOptions.DecodeOnCallerThread"/> the reads are made, and block, in the calls.
+    /// </para>
+    /// </remarks>
+    /// <param name="stream">The media; read from other threads until the player closes it.</param>
     /// <param name="leaveOpen">Leave the stream open afterwards.</param>
     public void Open(Stream stream, bool leaveOpen = false)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        Load(() => new StreamMediaSource(stream, leaveOpen));
+        Load(() => new StreamSource(stream, leaveOpen));
     }
 
     /// <summary>
@@ -256,7 +268,7 @@ public sealed partial class MediaPlayer : IDisposable
     public void Close()
     {
         ThrowIfDisposed();
-        bool had = _video is not null || _audio is not null || _mse is not null || Error is not null;
+        bool had = _video is not null || _audio is not null || _mse is not null || _opening is not null || Error is not null;
         bool abort = had && Error?.Code != MediaErrorCode.SourceNotSupported;
         bool moved = had && _position != TimeSpan.Zero;
         Release();
@@ -381,7 +393,7 @@ public sealed partial class MediaPlayer : IDisposable
         if (ReadyState == MediaReadyState.HaveNothing || Error is not null)
         {
             // HTML's default playback start position: a media source often loads after the page has chosen where to start.
-            _startAt = _mse is not null && Error is null ? (time < TimeSpan.Zero ? TimeSpan.Zero : time) : null;
+            _startAt = (_mse is not null || _opening is not null) && Error is null ? (time < TimeSpan.Zero ? TimeSpan.Zero : time) : null;
             return;
         }
 
@@ -421,6 +433,11 @@ public sealed partial class MediaPlayer : IDisposable
     /// <summary>Moves the position and states forward to now and raises the events that follow.</summary>
     public void Update()
     {
+        if (!_disposed && _opening is not null)
+        {
+            FinishOpening();
+        }
+
         // What calls made since the last update queued goes out first, so handlers see the state those calls left.
         for (int round = 0; round < 4 && _events.Count > 0; round++)
         {
@@ -503,54 +520,6 @@ public sealed partial class MediaPlayer : IDisposable
         catch (Exception e)
         {
             Fail(e, loading: true);
-        }
-    }
-
-    private void Load(Func<IMediaSource> open)
-    {
-        Close();
-        StartLoad();
-        FileVideoFeed? video = null;
-        FileAudioFeed? audio = null;
-        MediaFile? file = null;
-        try
-        {
-            _source = open();
-            var options = new MediaOpenOptions { LeaveOpen = true };
-            file = MediaFile.Open(_source, options: options);
-            MediaTrack? videoTrack = file.Video;
-            MediaTrack? audioTrack = _options.Audio ? file.Audio : null;
-            TimeSpan? duration = file.Duration;
-            int rotation = 0;
-            if (videoTrack is not null)
-            {
-                var feed = new FileVideoFeed(file, videoTrack);
-                video = feed;
-                rotation = feed.RotationDegrees;
-                file = null;
-            }
-
-            if (audioTrack is not null)
-            {
-                // Audio reads through its own demuxer.
-                IMediaSource source = _source;
-                audio = new FileAudioFeed(() => MediaFile.Open(source, options: options), audioTrack.Index);
-            }
-
-            RotationDegrees = rotation;
-            (FileVideoFeed? v, FileAudioFeed? a) = (video, audio);
-            (video, audio) = (null, null);
-            Attach(v, a, duration);
-        }
-        catch (Exception e)
-        {
-            video?.Dispose();
-            audio?.Dispose();
-            Fail(e, loading: true);
-        }
-        finally
-        {
-            file?.Dispose();
         }
     }
 
@@ -707,6 +676,12 @@ public sealed partial class MediaPlayer : IDisposable
             _position += elapsed * _rate;
         }
 
+        // While the stream owes us data, time does not run past what has been decoded.
+        if (_stream is { Blocked: true } && _video is { Ended: false, DecodedEnd: { } decoded } && _position > decoded)
+        {
+            _position = decoded > before ? decoded : before;
+        }
+
         _position = WithinBuffered(before, _position);
         if (MediaEnd() is { } end && _position > end)
         {
@@ -837,7 +812,9 @@ public sealed partial class MediaPlayer : IDisposable
         }
 
         AudioPipeline? audio = _deviceLost ? null : _audio;
-        bool stalled = (_video?.Stalled(_position) ?? false) || (audio?.Stalled ?? false);
+        // A stream that has not answered a read starves whatever has run out.
+        bool blocked = _stream is { Blocked: true };
+        bool stalled = (_video?.Stalled(_position, blocked) ?? false) || (audio is not null && (audio.Stalled || (blocked && audio.Empty)));
         bool videoReady = _video?.Primed ?? true;
         bool audioReady = audio is null || (!_audioSeekPending && audio.Primed);
         if (stalled)
@@ -849,8 +826,8 @@ public sealed partial class MediaPlayer : IDisposable
             _primed = true;
         }
 
-        bool waiting = (_video?.Waiting ?? false) || (audio?.Waiting ?? false);
-        bool current = _primed || (_video is { } v ? v.HasFrame : audioReady);
+        bool waiting = (_video?.Waiting ?? false) || (audio?.Waiting ?? false) || (blocked && stalled);
+        bool current = _primed || (_video is { } v ? v.HasFrame : audioReady || (blocked && _loadedData && !Seeking));
         bool atEnd = false;
         if (_mse is { } source)
         {
@@ -1095,13 +1072,45 @@ public sealed partial class MediaPlayer : IDisposable
     private void Release()
     {
         _output?.Dispose();
-        _videoWorker?.Dispose();
-        _audioWorker?.Dispose();
-        _video?.Dispose();
-        _audio?.Dispose();
-        _source?.Dispose();
+        if (_opening is { } opening)
+        {
+            opening.Abandon();
+            (_opening, _source, _stream) = (null, null, null);
+        }
+
+        Stop(_videoWorker, _audioWorker, _video, _audio, _source, _stream);
         DetachSource();
-        (_output, _videoWorker, _audioWorker, _video, _audio, _source) = (null, null, null, null, null, null);
+        (_output, _videoWorker, _audioWorker, _video, _audio, _source, _stream) = (null, null, null, null, null, null, null);
+    }
+
+    // Ends the decoding threads and disposes what they used. A thread inside a read the stream is not answering cannot be
+    // waited for, so then the rest is left to a thread of its own.
+    private static void Stop(
+        Worker? videoWorker, Worker? audioWorker, VideoPipeline? video, AudioPipeline? audio, IMediaSource? source, StreamSource? stream)
+    {
+        videoWorker?.Stop();
+        audioWorker?.Stop();
+        stream?.Close();
+        while (stream is not null && !((videoWorker?.Join(5) ?? true) && (audioWorker?.Join(5) ?? true)))
+        {
+            if (stream.Blocked)
+            {
+                stream.Dispose();
+                new Thread(Finish) { IsBackground = true, Name = "OneVideo close" }.Start();
+                return;
+            }
+        }
+
+        Finish();
+
+        void Finish()
+        {
+            videoWorker?.Dispose();
+            audioWorker?.Dispose();
+            video?.Dispose();
+            audio?.Dispose();
+            source?.Dispose();
+        }
     }
 
     private void Reset()

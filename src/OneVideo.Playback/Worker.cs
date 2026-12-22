@@ -17,10 +17,18 @@ internal sealed class Worker : IDisposable
 
     public void Wake() => _wake.Set();
 
-    public void Dispose()
+    /// <summary>Asks the thread to end once its step returns.</summary>
+    public void Stop()
     {
         _stop = true;
         _wake.Set();
+    }
+
+    public bool Join(int milliseconds) => _thread.Join(milliseconds);
+
+    public void Dispose()
+    {
+        Stop();
         _thread.Join();
         _wake.Dispose();
     }

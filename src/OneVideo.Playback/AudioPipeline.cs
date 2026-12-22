@@ -70,6 +70,9 @@ internal sealed class AudioPipeline : IDisposable
 
     public bool Stalled => Waiting && Buffered == 0;
 
+    /// <summary>Nothing is left to play, and the track has more.</summary>
+    public bool Empty => !Finished && Buffered == 0;
+
     /// <summary>After the track ends, silence is produced up to this time so the audio clock keeps running; negative for no limit.</summary>
     public TimeSpan PadUntil
     {
