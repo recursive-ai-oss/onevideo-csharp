@@ -66,7 +66,7 @@ public sealed class MediaTypeSupportTests
     [InlineData("audio/ogg", "maybe")]
     [InlineData("audio/ogg; codecs=\"opus\"", "probably")]
     [InlineData("audio/ogg; codecs=\"theora\"", "")]
-    [InlineData("audio/wav", "maybe")]
+    [InlineData("audio/wav", "")]
     public void FileOnlyTypesAreNotMediaSourceTypes(string type, string canPlay)
     {
         MediaTypeSupport types = Types(VideoCodec.Vp9);

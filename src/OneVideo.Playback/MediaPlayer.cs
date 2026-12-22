@@ -695,15 +695,16 @@ public sealed partial class MediaPlayer : IDisposable
 
         bool waiting = (_video?.Waiting ?? false) || (audio?.Waiting ?? false);
         bool current = _primed || (_video is { } v ? v.HasFrame : audioReady);
+        bool atEnd = false;
         if (_mse is { } source)
         {
-            MonitorSource(source, ref current, ref waiting);
+            MonitorSource(source, ref current, ref waiting, ref atEnd);
         }
 
         bool seekDone = Seeking && _primed;
         SetReadyState(Seeking && !_primed ? MediaReadyState.HaveMetadata
             : !current ? MediaReadyState.HaveMetadata
-            : !_primed ? MediaReadyState.HaveCurrentData
+            : !_primed || atEnd ? MediaReadyState.HaveCurrentData
             : waiting ? MediaReadyState.HaveFutureData
             : MediaReadyState.HaveEnoughData);
         if (seekDone)

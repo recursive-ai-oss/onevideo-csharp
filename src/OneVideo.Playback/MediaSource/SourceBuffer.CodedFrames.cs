@@ -218,9 +218,9 @@ public sealed partial class SourceBuffer
                 return;
             }
 
-            if (end <= windowStart + Sliver)
+            if (end <= windowStart + TimeSpan.TicksPerMicrosecond)
             {
-                (frame.Pts, frame.Dts, frame.End) = (pts, dts, end);
+                (frame.Pts, frame.Dts, frame.End, frame.Full) = (pts, dts, end, duration);
                 KeepBeforeWindow(track, frame);
                 return;
             }
@@ -281,6 +281,11 @@ public sealed partial class SourceBuffer
         else if (highest <= pts)
         {
             track.Remove(highest, end);
+        }
+
+        if (frame.Full == 0)
+        {
+            frame.Full = end - pts + frame.Trim;
         }
 
         frame.Pts = pts;
@@ -359,35 +364,43 @@ public sealed partial class SourceBuffer
             frame.Lead = track.LeadThrough(at);
         }
 
+        track.DropReplaced();
+        foreach (CodedFrame old in track.LeadThrough(at))
+        {
+            track.KeepReplaced(old);
+        }
+
         track.CutShort(at, pts, track.CopiesAfter(at, pts + Fade));
     }
 
-    // Sound that replaces only the front of an old frame leaves the rest of it, with what it takes to decode that.
+    // Sound that replaces only the front of an old frame leaves the rest of it. What is replaced is remembered, to prime the
+    // decoder that takes up the old sound again.
     private static void KeepRemainder(TrackBuffer track, long from, long end)
     {
-        int at = track.Find(end, 0);
-        if (at < 0)
+        for (int at = track.LowerBound(from); at < track.Count && track[at].Pts < end; at++)
         {
+            CodedFrame old = track[at];
+            if (old.Pts < from)
+            {
+                continue;
+            }
+
+            if (old.End - end < Sliver)
+            {
+                track.KeepReplaced(old.Copy());
+                continue;
+            }
+
+            CodedFrame rest = old.Copy();
+            rest.Trim = old.Trim + (end - old.Pts);
+            rest.Pts = rest.Dts = end;
+            rest.Cut = old.Cut;
+            rest.Tail = [.. old.Tail.Select(static f => f.Copy())];
+            rest.Lead = track.Replaced.Count > 0 ? [.. track.Replaced.Select(static f => f.Copy())] : [.. old.Lead.Select(static f => f.Copy())];
+            track.Remove(old.Pts, old.Pts + 1);
+            track.Insert(rest);
             return;
         }
-
-        CodedFrame old = track[at];
-        if (old.Pts < from || old.Pts >= end || old.End - end < Sliver)
-        {
-            return;
-        }
-
-        CodedFrame rest = old.Copy();
-        rest.Trim = old.Trim + (end - old.Pts);
-        rest.Pts = rest.Dts = end;
-        rest.Cut = old.Cut;
-        rest.Tail = [.. old.Tail.Select(static f => f.Copy())];
-        CodedFrame[] lead = old.Lead.Length == 0 && at > 0 && Math.Abs(old.Pts - track[at - 1].End) <= TrackBuffer.Seam
-            ? track.LeadThrough(at - 1)
-            : [.. old.Lead.Select(static f => f.Copy())];
-        rest.Lead = lead;
-        track.Remove(old.Pts, old.Pts + 1);
-        track.Insert(rest);
     }
 
     private void SetOffset(long offset)

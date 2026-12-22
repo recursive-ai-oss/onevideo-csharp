@@ -256,9 +256,10 @@ internal sealed class SourceAudioFeed : IAudioFeed
             // Sound appended over this stretch takes over at a time of its own.
             if (_packets?.SpliceAt(Ticks(_position)) is long splice)
             {
-                int allowed = (int)Math.Clamp(Frames(splice) - _position, 0, room);
-                if (frames >= allowed)
+                long until = Math.Max(0, Frames(splice) - _position);
+                if (until <= frames)
                 {
+                    int allowed = (int)until;
                     Mix(destination[..(allowed * Channels)]);
                     CaptureTail(destination[(allowed * Channels)..(frames * Channels)]);
                     _tailAt = Frames(splice);
@@ -441,14 +442,14 @@ internal sealed class SourceAudioFeed : IAudioFeed
             start = head.Pts - head.Trim;
             foreach (CodedFrame lead in head.Lead)
             {
-                start -= lead.End - lead.Pts;
+                start -= lead.Full;
             }
 
             // The first Vorbis packet of a stream only primes the decoder; the sound starts with the second.
             if (head.Config.Track.Codec == RecursiveAI.OneMedia.CodecId.Vorbis)
             {
                 CodedFrame? primer = head.Lead.Length > 0 ? head.Lead[0] : first + 1 < _track.Count ? head : null;
-                start += primer is null ? 0 : primer.End - primer.Pts + (head.Lead.Length == 0 ? head.Trim : 0);
+                start += primer is null ? 0 : primer.Full;
             }
         }
 

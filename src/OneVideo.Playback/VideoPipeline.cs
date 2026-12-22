@@ -437,6 +437,19 @@ internal sealed class VideoPipeline : IDisposable
             return true;
         }
 
+        // Pictures queued and not yet due may have others, only now here, to be shown before them.
+        long position = Volatile.Read(ref _position);
+        lock (_lock)
+        {
+            while (_count > 0 && _queue[(_head + _count - 1) % _queue.Length] is { } queued && queued.Timestamp.Ticks > position)
+            {
+                queued.Dispose();
+                _queue[(_head + _count - 1) % _queue.Length] = null!;
+                _count--;
+                _lastPushed = _count > 0 ? _queue[(_head + _count - 1) % _queue.Length].Timestamp : new TimeSpan(position);
+            }
+        }
+
         _skipThrough = _lastPushed;
         _feed.Seek(_lastPushed ?? _workingTarget);
         _needKeyframe = true;

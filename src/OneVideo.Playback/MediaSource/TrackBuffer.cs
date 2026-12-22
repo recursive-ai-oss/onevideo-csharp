@@ -55,6 +55,9 @@ internal sealed class CodedFrame
 
     public int Rate;
 
+    /// <summary>How long the packet's sound is, however little of it is played.</summary>
+    public long Full;
+
     // Sound only, around splices and the append window.
 
     /// <summary>How much of the packet's sound lies before <see cref="Pts"/> and is not played.</summary>
@@ -101,6 +104,7 @@ internal sealed class CodedFrame
             Length = Length,
             DiscardPadding = DiscardPadding,
             Config = Config,
+            Full = Full,
         };
         Data.AsSpan(0, Length).CopyTo(copy.Data);
         return copy;
@@ -168,6 +172,9 @@ internal sealed class TrackBuffer
     /// <summary>Sound from before the append window, waiting for the first frame inside it.</summary>
     public List<CodedFrame> BeforeWindow { get; } = [];
 
+    /// <summary>The sound being appended over, as far back as a decoder needs to take it up again.</summary>
+    public List<CodedFrame> Replaced { get; } = [];
+
     public long Bytes { get; private set; }
 
     public int Count => _frames.Count;
@@ -183,6 +190,35 @@ internal sealed class TrackBuffer
         NeedRandomAccessPoint = true;
         LastAppended = null;
         DropBeforeWindow();
+        DropReplaced();
+    }
+
+    public void DropReplaced()
+    {
+        foreach (CodedFrame frame in Replaced)
+        {
+            frame.Release();
+        }
+
+        Replaced.Clear();
+    }
+
+    public void KeepReplaced(CodedFrame copy)
+    {
+        Replaced.Add(copy);
+        long length = 0;
+        for (int i = Replaced.Count - 1; i >= 0; i--)
+        {
+            if (length >= Preroll)
+            {
+                Replaced[i].Release();
+                Replaced.RemoveAt(i);
+            }
+            else
+            {
+                length += Replaced[i].Full;
+            }
+        }
     }
 
     public void DropBeforeWindow()
@@ -311,11 +347,16 @@ internal sealed class TrackBuffer
         }
 
         var lead = new List<CodedFrame>();
-        long length = _frames[index].End - _frames[first].Pts;
+        long length = 0;
+        for (int i = first; i <= index; i++)
+        {
+            length += _frames[i].Full;
+        }
+
         CodedFrame[] before = _frames[first].Lead;
         for (int i = before.Length - 1; i >= 0 && length < Preroll; i--)
         {
-            length += before[i].End - before[i].Pts;
+            length += before[i].Full;
             lead.Add(before[i].Copy());
         }
 

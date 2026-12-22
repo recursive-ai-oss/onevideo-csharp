@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using RecursiveAI.OneMedia;
+using RecursiveAI.OneMedia.Audio;
 using RecursiveAI.OneVideo.Playback;
 using RecursiveAI.OneVideo.Tests.Conformance;
 
@@ -39,21 +40,16 @@ public sealed class HeAacTests
         }
     }
 
-    // What OneAudio makes of the file itself: stereo at 48 kHz.
+    // What OneAudio makes of the file itself, brought to 48 kHz stereo as a source buffer's sound is.
     private static float[] FromFile(string path)
     {
         using var stream = new StreamMediaSource(File.OpenRead(path), leaveOpen: false);
-        var options = new MediaOpenOptions { LeaveOpen = true };
-        using var feed = new FileAudioFeed(() => MediaFile.Open(stream, options: options), 0);
-        return Drain(new Resampled(feed));
-    }
-
-    private static float[] Drain(Resampled source)
-    {
+        using var file = MediaFile.Open(stream, options: new MediaOpenOptions { LeaveOpen = true });
+        using var decoder = new StereoDecoder(file.Decode(file.Audio!));
         var all = new List<float>();
         var block = new float[2048];
         int read;
-        while ((read = source.Read(block)) > 0)
+        while ((read = decoder.Read(block)) > 0)
         {
             all.AddRange(block.AsSpan(0, read * 2));
         }
@@ -61,66 +57,18 @@ public sealed class HeAacTests
         return [.. all];
     }
 
-    // A file feed's sound at the rate and layout a source buffer feed gives.
-    private sealed class Resampled(IAudioFeed feed)
-    {
-        private readonly ResamplingRateProcessor _processor = Create(feed.SampleRate);
-        private readonly float[] _raw = new float[4096 * 2];
-        private int _start;
-        private int _end;
-        private bool _ended;
-
-        public int Read(Span<float> destination)
-        {
-            while (true)
-            {
-                if (_start == _end && !_ended)
-                {
-                    var channels = new float[4096 * feed.Channels];
-                    int frames = 0;
-                    while (frames == 0 && !_ended)
-                    {
-                        _ended = feed.Read(channels, out frames) != FeedStatus.Data;
-                    }
-
-                    for (int i = 0; i < frames; i++)
-                    {
-                        _raw[i * 2] = channels[i * feed.Channels];
-                        _raw[(i * 2) + 1] = channels[(i * feed.Channels) + feed.Channels - 1];
-                    }
-
-                    (_start, _end) = (0, frames);
-                }
-
-                if (_start == _end)
-                {
-                    return _processor.Flush(destination);
-                }
-
-                _processor.Process(_raw.AsSpan(_start * 2, (_end - _start) * 2), destination, out int used, out int written);
-                _start += used;
-                if (written > 0)
-                {
-                    return written;
-                }
-            }
-        }
-
-        private static ResamplingRateProcessor Create(int rate)
-        {
-            var processor = new ResamplingRateProcessor();
-            processor.Reset(rate / 48_000.0);
-            return processor;
-        }
-    }
-
-    private static float[] Feed(MediaSource source, TrackBuffer track, Action? whenWaiting = null)
+    private static float[] Feed(MediaSource source, TrackBuffer track, Func<bool>? append = null)
     {
         using var feed = new SourceAudioFeed(source, track);
         var samples = new List<float>();
         var block = new float[2048];
         for (int i = 0; i < 100_000; i++)
         {
+            // As playback does, keep a second ahead of what is read; only the first read finds as little as there can be.
+            while (i > 0 && append is not null && track.Highest.End < (samples.Count / 2 * TimeSpan.TicksPerSecond / 48_000) + TimeSpan.TicksPerSecond && append())
+            {
+            }
+
             FeedStatus status = feed.Read(block, out int frames);
             if (status == FeedStatus.Ended)
             {
@@ -129,7 +77,7 @@ public sealed class HeAacTests
 
             if (status == FeedStatus.Waiting)
             {
-                whenWaiting!();
+                append!();
             }
 
             samples.AddRange(block.AsSpan(0, frames * 2));
@@ -146,12 +94,16 @@ public sealed class HeAacTests
         SourceBuffer buffer = source.AddSourceBuffer(type);
         var random = new Random(seed);
         int at = 0;
-        void More()
+        bool More()
         {
             if (at == stream.Length)
             {
-                source.EndOfStream();
-                return;
+                if (source.ReadyState == MediaSourceReadyState.Open)
+                {
+                    source.EndOfStream();
+                }
+
+                return false;
             }
 
             int length = Math.Min(stream.Length - at, random.Next(1, 700));
@@ -159,6 +111,7 @@ public sealed class HeAacTests
             source.RunTasks();
             Assert.Null(source.Failure);
             at += length;
+            return true;
         }
 
         while (buffer.Tracks.Count == 0 || buffer.Tracks[0].Count == 0)
@@ -170,14 +123,14 @@ public sealed class HeAacTests
     }
 
     // How far the two are apart, and how much of the reference lies above the AAC-LC core's band.
-    private static double Difference(float[] actual, float[] expected, int from, int to)
+    private static double Difference(float[] actual, float[] expected, int from, int to, int shift = 0)
     {
         double error = 0;
         double power = 0;
         for (int i = from; i < to; i++)
         {
-            error += (actual[i] - expected[i]) * (double)(actual[i] - expected[i]);
-            power += expected[i] * (double)expected[i];
+            error += (actual[i] - expected[i + shift]) * (double)(actual[i] - expected[i + shift]);
+            power += expected[i + shift] * (double)expected[i + shift];
         }
 
         return Math.Sqrt(error / power);
@@ -197,7 +150,8 @@ public sealed class HeAacTests
             float[] actual = Play(type, Repackage(path, format), seed);
             Assert.InRange(actual.Length, expected.Length - 9000, expected.Length + 9000);
             double difference = Difference(actual, expected, 9600, Math.Min(actual.Length, expected.Length) - 9600);
-            Assert.True(difference < 0.02, $"Seed {seed}: {difference:F4}");
+            int lag = Enumerable.Range(-6000, 12001).MinBy(l => Difference(actual, expected, 48000, 52000, 2 * l));
+            Assert.True(difference < 0.02, $"Seed {seed}: {difference:F4}, lengths {actual.Length} {expected.Length}, best lag {lag}: {Difference(actual, expected, 48000, 90000, 2 * lag):F4}");
         }
     }
 
@@ -224,7 +178,8 @@ public sealed class HeAacTests
         float[] actual = Feed(session.Source, audio.Tracks[0]);
         int twoSeconds = 2 * 48_000 * 2;
         double difference = Difference(actual, [.. new float[twoSeconds], .. expected], twoSeconds + 19200, (2 * twoSeconds) - 9600);
-        Assert.True(difference < 0.02, $"{difference:F4}");
+        int lag = Enumerable.Range(-3000, 6001).MinBy(l => Difference(actual, [.. new float[twoSeconds], .. expected], twoSeconds + 48000, twoSeconds + 52000, 2 * l));
+        Assert.True(difference < 0.02, $"{difference:F4} best lag {lag}: {Difference(actual, [.. new float[twoSeconds], .. expected], twoSeconds + 19200, (2 * twoSeconds) - 9600, 2 * lag):F4}");
         foreach (int from in (int[])[4800, (2 * twoSeconds) + 9600])
         {
             Assert.InRange(actual.AsSpan(from, 9600).ToArray().Max(), 0.05f, 0.2f);

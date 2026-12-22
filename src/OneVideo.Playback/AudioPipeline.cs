@@ -326,6 +326,8 @@ internal sealed class AudioPipeline : IDisposable
         {
             case 1:
                 return (f[0], f[0]);
+            case 2:
+                return (f[0], f[1]);
             case 3:
                 return (f[0] + (Half * f[2]), f[1] + (Half * f[2]));
             case 4:

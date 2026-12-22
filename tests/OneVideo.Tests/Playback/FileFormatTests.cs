@@ -8,6 +8,16 @@ namespace RecursiveAI.OneVideo.Tests.Playback;
 /// </summary>
 public sealed class FileFormatTests
 {
+    // PCM has no decoder on the player's path, so the player says it cannot play it.
+    [Fact]
+    public void WaveIsReportedAsItPlays()
+    {
+        using var player = new MediaPlayer(new MediaPlayerOptions { Decoders = new VideoDecoderRegistry(), Audio = true, AudioBackend = new OneAudio.Devices.ManualBackend(), Clock = new ManualClock(), DecodeOnCallerThread = true });
+        Assert.Equal("", player.CanPlayType("audio/wav"));
+        player.Open(Path.Combine(AppContext.BaseDirectory, "Playback", "Data", "steps.wav"));
+        Assert.Equal(MediaErrorCode.SourceNotSupported, player.Error!.Code);
+    }
+
     [Theory]
     [InlineData("steps.mp3", "audio/mpeg", "mp3")]
     [InlineData("cover.mp3", "audio/mp3", null)]
@@ -16,7 +26,6 @@ public sealed class FileFormatTests
     [InlineData("steps-opus.ogg", "audio/ogg", "opus")]
     [InlineData("steps-flac.ogg", "application/ogg", "flac")]
     [InlineData("steps.flac", "audio/flac", null)]
-    [InlineData("steps.wav", "audio/wav", "1")]
     public void PlaysSeeksAndEnds(string file, string type, string? codec)
     {
         var clock = new ManualClock();

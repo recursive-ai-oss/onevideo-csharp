@@ -24,7 +24,7 @@ public sealed class HostileAppendTests
     public void DamagedMpegAudioEndsInErrorsOnly(string type, string file)
     {
         byte[] bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Playback", "Data", file));
-        Smoke(type, [.. bytes.Chunk(bytes.Length / 5)]);
+        Smoke(type, [.. bytes.Chunk((bytes.Length + 4) / 5)]);
     }
 
     private static void Smoke(string type, byte[][] pieces)
