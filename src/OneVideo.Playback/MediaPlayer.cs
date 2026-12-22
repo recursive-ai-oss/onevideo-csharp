@@ -210,16 +210,36 @@ public sealed class MediaPlayer : IDisposable
         Load(() => new StreamMediaSource(stream, leaveOpen));
     }
 
-    /// <summary>Stops and forgets the source.</summary>
+    /// <summary>Stops and forgets the source. Events not yet raised are discarded, and the rate returns to 1.</summary>
     public void Close()
     {
         ThrowIfDisposed();
         bool had = _video is not null || _audio is not null || Error is not null;
+        bool abort = had && Error?.Code != MediaErrorCode.SourceNotSupported;
+        bool moved = had && _position != TimeSpan.Zero;
+        bool rateChanged = _rate != 1;
         Release();
         Reset();
+        _events.Clear();
+        if (abort)
+        {
+            Raise(MediaPlayerEvent.Abort);
+        }
+
         if (had)
         {
             Raise(MediaPlayerEvent.Emptied);
+        }
+
+        if (moved)
+        {
+            Raise(MediaPlayerEvent.TimeUpdate);
+        }
+
+        if (rateChanged)
+        {
+            _rate = 1;
+            Raise(MediaPlayerEvent.RateChange);
         }
     }
 
@@ -227,6 +247,11 @@ public sealed class MediaPlayer : IDisposable
     public void Play()
     {
         ThrowIfDisposed();
+        if (Error?.Code == MediaErrorCode.SourceNotSupported)
+        {
+            return;
+        }
+
         Tick();
         if (Ended)
         {
@@ -458,7 +483,11 @@ public sealed class MediaPlayer : IDisposable
         _ranges = duration is { } d ? [new MediaTimeRange(TimeSpan.Zero, d)] : [];
         ReadyState = MediaReadyState.HaveMetadata;
         SyncOutput();
-        Raise(MediaPlayerEvent.DurationChange);
+        if (duration is not null)
+        {
+            Raise(MediaPlayerEvent.DurationChange);
+        }
+
         if (_video is not null)
         {
             Raise(MediaPlayerEvent.Resize);
@@ -488,8 +517,9 @@ public sealed class MediaPlayer : IDisposable
             return;
         }
 
-        MediaErrorCode code = e is IOException or UnauthorizedAccessException ? MediaErrorCode.Network
-            : loading ? MediaErrorCode.SourceNotSupported : MediaErrorCode.Decode;
+        // HTML: whatever stops a source from loading, unreadable included, is "not supported"; later failures say which kind.
+        MediaErrorCode code = loading ? MediaErrorCode.SourceNotSupported
+            : e is IOException or UnauthorizedAccessException ? MediaErrorCode.Network : MediaErrorCode.Decode;
         Error = new MediaError(code, e.Message, e);
         Seeking = false;
         SyncOutput();
@@ -688,7 +718,7 @@ public sealed class MediaPlayer : IDisposable
                 Raise(MediaPlayerEvent.DurationChange);
             }
 
-            if (Loop && !Paused && end > TimeSpan.Zero)
+            if (Loop && end > TimeSpan.Zero)
             {
                 Seek(TimeSpan.Zero);
                 looped = true;

@@ -175,6 +175,7 @@ internal sealed class Rig : IDisposable
         decoders.Register(new TestPatternDecoderFactory());
         decoders.Register(new FakeCodecFactory(VideoCodec.Vp9));
         decoders.Register(new FakeCodecFactory(VideoCodec.H264));
+        decoders.Register(new Vp8DecoderFactory());
         Player = new MediaPlayer(new MediaPlayerOptions
         {
             Decoders = decoders,
