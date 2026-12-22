@@ -135,4 +135,30 @@ public class VideoFrameTests
         // The first ShareBuffer creates the second frame object.
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1000);
     }
+
+    [Fact]
+    public void ChromaRectangleCoversEveryVisibleLumaSample()
+    {
+        using VideoFramePool pool = new();
+        using VideoFrame frame = pool.Rent(new VideoFrameFormat(8, 8));
+        frame.SetVisible(new VideoRect(1, 1, 2, 3));
+        Assert.Equal(new VideoRect(0, 0, 2, 2), frame.GetVisible(VideoPlane.U));
+        frame.SetVisible(new VideoRect(2, 2, 3, 3));
+        Assert.Equal(new VideoRect(1, 1, 2, 2), frame.GetVisible(VideoPlane.V));
+    }
+
+    [Theory]
+    [InlineData(64, 8, 8)]
+    [InlineData(127, 80, 8)]
+    [InlineData(1920, 16, 10)]
+    public void RightBorderIsAtLeastAsWideAsTheLeft(int width, int border, int bitDepth)
+    {
+        using VideoFramePool pool = new();
+        using VideoFrame frame = pool.Rent(new VideoFrameFormat(width, 16, BitDepth: bitDepth, Border: border));
+        foreach (VideoPlane plane in new[] { VideoPlane.Y, VideoPlane.U, VideoPlane.V })
+        {
+            VideoPlaneLayout layout = frame.GetLayout(plane);
+            Assert.True(layout.Stride - layout.BorderX - layout.Width >= layout.BorderX);
+        }
+    }
 }

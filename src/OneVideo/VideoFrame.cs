@@ -112,7 +112,10 @@ public sealed class VideoFrame : IDisposable
 
         int sx = Format.ChromaShiftX;
         int sy = Format.ChromaShiftY;
-        return new VideoRect(Visible.X >> sx, Visible.Y >> sy, (Visible.Width + sx) >> sx, (Visible.Height + sy) >> sy);
+        // Every chroma sample that a visible luma sample falls on, also when the rectangle starts at an odd position.
+        int x = Visible.X >> sx;
+        int y = Visible.Y >> sy;
+        return new VideoRect(x, y, ((Visible.X + Visible.Width + sx) >> sx) - x, ((Visible.Y + Visible.Height + sy) >> sy) - y);
     }
 
     public VideoFrame AddRef()
