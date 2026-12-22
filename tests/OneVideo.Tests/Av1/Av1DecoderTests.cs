@@ -14,6 +14,7 @@ public sealed class Av1DecoderTests
     {
         "inter" => (Av1Streams.Inter, Av1Streams.InterChecksums),
         "screen" => (Av1Streams.Screen, Av1Streams.ScreenChecksums),
+        "filtered" => (Av1Streams.Filtered, Av1Streams.FilteredChecksums),
         _ => (Av1Streams.TenBit, Av1Streams.TenBitChecksums),
     };
 
@@ -21,6 +22,7 @@ public sealed class Av1DecoderTests
     [InlineData("inter")]
     [InlineData("screen")]
     [InlineData("tenbit")]
+    [InlineData("filtered")]
     public void OutputIsBitExact(string name)
     {
         (byte[] stream, string[] checksums) = Get(name);
@@ -81,6 +83,7 @@ public sealed class Av1DecoderTests
     [InlineData("inter")]
     [InlineData("screen")]
     [InlineData("tenbit")]
+    [InlineData("filtered")]
     public void DamagedStreamsEndOnlyInVideoExceptions(string name)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
@@ -122,10 +125,12 @@ public sealed class Av1DecoderTests
         }
     }
 
-    [Fact]
-    public void SteadyStateDecodingAllocatesNothing()
+    [Theory]
+    [InlineData("inter")]
+    [InlineData("filtered")]
+    public void SteadyStateDecodingAllocatesNothing(string name)
     {
-        List<TestPacket> packets = Packets(Av1Streams.Inter);
+        List<TestPacket> packets = Packets(Get(name).Stream);
         using IVideoDecoder decoder = Create();
         long allocated = 0;
         for (int round = 0; round < 4; round++)

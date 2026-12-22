@@ -257,7 +257,7 @@ internal sealed partial class TileDecoder
 
         int subSize = T.PartitionSubsize[(partition * 22) + bSize];
         int splitSize = T.PartitionSubsize[(3 * 22) + bSize];
-        if (subSize >= 22 || (_hasSubsampling && T.SubsampledSize[(subSize * 4) + (_ssx * 2) + _ssy] >= 22))
+        if (subSize >= 22 || (_numPlanes > 1 && T.SubsampledSize[(subSize * 4) + (_ssx * 2) + _ssy] >= 22))
         {
             throw new VideoDataException("Invalid AV1 block size.");
         }
@@ -331,8 +331,6 @@ internal sealed partial class TileDecoder
                 break;
         }
     }
-
-    private bool _hasSubsampling => _numPlanes > 1;
 
     // split_or_horz and split_or_vert: a two symbol CDF summed from the partition CDF, which is not adapted by it.
     private bool ReadSplitOr(Span<ushort> partitionCdf, int bSize, ReadOnlySpan<int> symbols)

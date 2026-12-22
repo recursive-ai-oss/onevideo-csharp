@@ -372,7 +372,6 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder
         if (_nextTile == 0)
         {
             int count = h.MiCols * h.MiRows;
-            Blocks.Prepare(h.MiCols, h.MiRows);
             if (_previousSegments is null)
             {
                 Array.Clear(Blocks.PrevSegmentIds, 0, count);
