@@ -85,6 +85,7 @@ void Measure(string path, List<TestPacket> packets, int threads)
     double cpu = 0;
     long allocated = 0;
     int frames = 0;
+    int count = 0;
     VideoRect size = default;
     for (int repeat = 0; repeat < repeats; repeat++)
     {
@@ -118,23 +119,25 @@ void Measure(string path, List<TestPacket> packets, int threads)
         decoder.Drain();
         Take();
         watch.Stop();
-        double fps = frames / watch.Elapsed.TotalSeconds;
+        int decoded = frames;
+        double fps = decoded / watch.Elapsed.TotalSeconds;
         if (fps > best)
         {
             best = fps;
+            count = decoded;
             cpu = (Process.GetCurrentProcess().TotalProcessorTime - cpuBefore).TotalSeconds / watch.Elapsed.TotalSeconds;
             allocated = Replay(decoder, packets, Take) / Math.Max(1, packets.Count);
         }
     }
 
-    Console.WriteLine($"{Path.GetFileName(path)} {size.Width}x{size.Height} threads={threads} frames={frames} fps={best:F1} cores={cpu:F1} alloc/frame(replay)={allocated}");
+    Console.WriteLine($"{Path.GetFileName(path)} {size.Width}x{size.Height} threads={threads} frames={count} fps={best:F1} cores={cpu:F1} alloc/frame(replay)={allocated}");
 }
 
 // What a second pass through the stream allocates, when every buffer has reached its size.
 long Replay(IVideoDecoder decoder, List<TestPacket> packets, Action take)
 {
     long allocated = 0;
-    for (int pass = 0; pass < 5; pass++)
+    for (int pass = 0; pass < 3; pass++)
     {
         decoder.Flush();
         long before = GC.GetTotalAllocatedBytes(precise: true);
