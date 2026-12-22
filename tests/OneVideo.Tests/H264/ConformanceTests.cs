@@ -28,8 +28,6 @@ public sealed class ConformanceTests
             "cabac_mot_mbaff0_full cama1_vtc_c cama2_vtc_b cama3_vtc_b cavlc_mot_mbaff0_full_B"),
         ("H.264 flexible macroblock ordering (FMO)",
             "FM1_BT_B FM1_FT_E FM2_SVA_C"),
-        ("H.264 4:2:2 chroma",
-            "FREXT1_TANDBERG_A FREXT2_TANDBERG_A FREXT3_TANDBERG_A"),
         ("H.264 monochrome",
             "HPCAMOLQ_BRCM_B HPCVMOLQ_BRCM_B"),
         ("H.264 SP and SI slices",
