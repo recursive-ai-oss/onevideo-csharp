@@ -7,6 +7,7 @@ namespace RecursiveAI.OneVideo.Av1;
 internal sealed partial class TileDecoder
 {
     private readonly int[] _quant = new int[1024];
+    private readonly byte[] _levels = new byte[36 * 36];
     private readonly int[] _dequant = new int[64 * 64];
     private readonly int[] _residual = new int[64 * 64];
     private readonly int[] _transformScratch = new int[2 * 64];
@@ -570,6 +571,10 @@ internal sealed partial class TileDecoder
         int width = 1 << bwl;
         int height = T.TxHeight[adjTxSz];
         int[] quant = _quant;
+
+        // The levels again, in rows with four zeros after them and four rows of zeros below, so that a neighbour needs no test.
+        int stride = width + 4;
+        byte[] levels = _levels;
         ReadOnlySpan<byte> offsets = T.CoeffBaseCtxOffset.Slice(txSz * 25, 25);
         int baseEobCdf = Av1Cdf.CoeffBaseEob + (((txSzCtx * 2) + ptype) * 4 * 4);
         int baseCdf = Av1Cdf.CoeffBase + (((txSzCtx * 2) + ptype) * 42 * 5);
@@ -588,21 +593,22 @@ internal sealed partial class TileDecoder
             else
             {
                 // Sig_Ref_Diff_Offset: two neighbours right and below for every class, three that depend on it.
-                int mag = Magnitude(row, col + 1, width, height, bwl, 3) + Magnitude(row + 1, col, width, height, bwl, 3);
+                int at = (row * stride) + col;
+                int mag = Math.Min((int)levels[at + 1], 3) + Math.Min((int)levels[at + stride], 3);
                 if (txClass == 0)
                 {
-                    mag += Magnitude(row + 1, col + 1, width, height, bwl, 3) + Magnitude(row, col + 2, width, height, bwl, 3)
-                        + Magnitude(row + 2, col, width, height, bwl, 3);
+                    mag += Math.Min((int)levels[at + stride + 1], 3) + Math.Min((int)levels[at + 2], 3)
+                        + Math.Min((int)levels[at + (2 * stride)], 3);
                 }
                 else if (txClass == 2)
                 {
-                    mag += Magnitude(row + 2, col, width, height, bwl, 3) + Magnitude(row + 3, col, width, height, bwl, 3)
-                        + Magnitude(row + 4, col, width, height, bwl, 3);
+                    mag += Math.Min((int)levels[at + (2 * stride)], 3) + Math.Min((int)levels[at + (3 * stride)], 3)
+                        + Math.Min((int)levels[at + (4 * stride)], 3);
                 }
                 else
                 {
-                    mag += Magnitude(row, col + 2, width, height, bwl, 3) + Magnitude(row, col + 3, width, height, bwl, 3)
-                        + Magnitude(row, col + 4, width, height, bwl, 3);
+                    mag += Math.Min((int)levels[at + 2], 3) + Math.Min((int)levels[at + 3], 3)
+                        + Math.Min((int)levels[at + 4], 3);
                 }
 
                 int ctx = Math.Min((mag + 1) >> 1, 4);
@@ -621,10 +627,11 @@ internal sealed partial class TileDecoder
 
             if (level > 2)
             {
-                int mag = Magnitude(row, col + 1, width, height, bwl, 15) + Magnitude(row + 1, col, width, height, bwl, 15)
-                    + (txClass == 0 ? Magnitude(row + 1, col + 1, width, height, bwl, 15)
-                        : txClass == 1 ? Magnitude(row, col + 2, width, height, bwl, 15)
-                        : Magnitude(row + 2, col, width, height, bwl, 15));
+                int at = (row * stride) + col;
+                int mag = Math.Min((int)levels[at + 1], 15) + Math.Min((int)levels[at + stride], 15)
+                    + (txClass == 0 ? Math.Min((int)levels[at + stride + 1], 15)
+                        : txClass == 1 ? Math.Min((int)levels[at + 2], 15)
+                        : Math.Min((int)levels[at + (2 * stride)], 15));
                 int ctx = Math.Min((mag + 1) >> 1, 6);
                 if (pos != 0)
                 {
@@ -645,11 +652,16 @@ internal sealed partial class TileDecoder
             }
 
             quant[pos] = level;
+            levels[(row * stride) + col] = (byte)level;
+        }
+
+        for (int c = 0; c < eob; c++)
+        {
+            int pos = scan[c];
+            int row = pos >> bwl;
+            levels[(row * stride) + pos - (row << bwl)] = 0;
         }
     }
-
-    private int Magnitude(int row, int col, int width, int height, int bwl, int limit) =>
-        row < height && col < width ? Math.Min(_quant[(row << bwl) + col], limit) : 0;
 
     // Step 1 of section 7.12.3, for the coefficients that were read; it also clears them.
     private void Dequantize(int plane, int txSz, ReadOnlySpan<ushort> scan, int eob)
