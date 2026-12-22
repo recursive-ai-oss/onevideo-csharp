@@ -61,6 +61,12 @@ internal interface IAv1Lanes<TSelf>
     static abstract TSelf ShiftRight(TSelf value, int count);
 
     static abstract TSelf ShiftRightLogical(TSelf value, int count);
+
+    /// <summary>The value, with 0 where it equals the marker.</summary>
+    static abstract TSelf ClearEqual(TSelf value, TSelf marker);
+
+    /// <summary>The first half of the lanes from one place, the second from another.</summary>
+    static abstract TSelf Halves(ref short first, ref short second);
 }
 
 internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lanes128>
@@ -203,6 +209,16 @@ internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lane
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Av1Lanes128 ShiftRightLogical(Av1Lanes128 value, int count) => new(Vector128.ShiftRightLogical(value._value, count));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes128 ClearEqual(Av1Lanes128 value, Av1Lanes128 marker) =>
+        new(Vector128.AndNot(value._value, Vector128.Equals(value._value, marker._value)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes128 Halves(ref short first, ref short second) =>
+        new(Vector128.Create(
+        Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<short, byte>(ref first)),
+        Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<short, byte>(ref second))).AsInt16());
 }
 
 internal readonly struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lanes256>
@@ -304,6 +320,14 @@ internal readonly struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lane
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Av1Lanes256 ShiftRightLogical(Av1Lanes256 value, int count) => new(Vector256.ShiftRightLogical(value._value, count));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes256 ClearEqual(Av1Lanes256 value, Av1Lanes256 marker) =>
+        new(Vector256.AndNot(value._value, Vector256.Equals(value._value, marker._value)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes256 Halves(ref short first, ref short second) =>
+        new(Vector256.Create(Vector128.LoadUnsafe(ref first), Vector128.LoadUnsafe(ref second)));
 }
 
 // Used only where Vector512 is accelerated, which in .NET means AVX-512BW is there too.
@@ -385,4 +409,12 @@ internal readonly struct Av1Lanes512(Vector512<short> value) : IAv1Lanes<Av1Lane
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Av1Lanes512 ShiftRightLogical(Av1Lanes512 value, int count) => new(Vector512.ShiftRightLogical(value._value, count));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes512 ClearEqual(Av1Lanes512 value, Av1Lanes512 marker) =>
+        new(Vector512.AndNot(value._value, Vector512.Equals(value._value, marker._value)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes512 Halves(ref short first, ref short second) =>
+        new(Vector512.Create(Vector256.LoadUnsafe(ref first), Vector256.LoadUnsafe(ref second)));
 }
