@@ -1,0 +1,538 @@
+namespace RecursiveAI.OneVideo.Av1.PostFilter;
+
+/// <summary>Working memory for one thread applying film grain. It grows to the widest frame seen and is then reused.</summary>
+internal sealed class FilmGrainScratch
+{
+    private short[][] _current = [[], [], []];
+    private short[][] _previous = [[], [], []];
+    private int[] _noise = [];
+
+    /// <summary>noiseStripe[ lumaNum ] of each plane.</summary>
+    internal short[][] Current => _current;
+
+    /// <summary>noiseStripe[ lumaNum - 1 ] of each plane.</summary>
+    internal short[][] Previous => _previous;
+
+    /// <summary>One row of noiseImage.</summary>
+    internal int[] Noise => _noise;
+
+    internal void Reserve(int stripeLength, int width)
+    {
+        if (_noise.Length >= width && _current[0].Length >= stripeLength)
+        {
+            return;
+        }
+
+        for (int plane = 0; plane < 3; plane++)
+        {
+            _current[plane] = new short[stripeLength];
+            _previous[plane] = new short[stripeLength];
+        }
+
+        _noise = new int[width];
+    }
+
+    internal void Swap() => (_current, _previous) = (_previous, _current);
+}
+
+/// <summary>The film grain synthesis process, AV1 section 7.18.3.</summary>
+/// <remarks>
+/// <para>
+/// Grain is added to a copy of the decoded frame: references stay grain free. <see cref="Apply"/> does a whole frame. To
+/// share a frame among threads, call <see cref="Prepare"/> once and then <see cref="ApplyStripes"/> for disjoint ranges,
+/// each thread with its own <see cref="FilmGrainScratch"/>.
+/// </para>
+/// <para>An instance holds the grain of one frame at a time and can be reused for every frame.</para>
+/// </remarks>
+internal sealed partial class FilmGrain
+{
+    private const int LumaGrainWidth = 82;
+    private const int LumaGrainHeight = 73;
+    private const int ChromaGrainWidth = 44; // With subsampling_x.
+    private const int ChromaGrainHeight = 38; // With subsampling_y.
+    private const int StripeRows = 34;
+
+    // A stripe's last blocks reach this far past the frame width.
+    private const int StripeMargin = 34;
+
+    private readonly short[][] _grain =
+    [
+        new short[LumaGrainWidth * LumaGrainHeight],
+        new short[ChromaGrainWidth * ChromaGrainHeight],
+        new short[ChromaGrainWidth * ChromaGrainHeight],
+    ];
+
+    private readonly byte[][] _scalingLut = [new byte[256], new byte[256], new byte[256]];
+    private readonly FilmGrainScratch _scratch = new();
+    private FilmGrainParams _params;
+    private int _bitDepth;
+    private int _numPlanes;
+
+    /// <summary>The number of stripes of 32 luma rows: the units <see cref="ApplyStripes"/> takes.</summary>
+    public static int StripeCount(int height) => (height + 31) >> 5;
+
+    public void Apply(in FilmGrainParams parameters, VideoFrame inputFrame, VideoFrame outputFrame)
+    {
+        ArgumentNullException.ThrowIfNull(inputFrame);
+        Prepare(parameters, inputFrame.Format.BitDepth, inputFrame.Format.Subsampling == ChromaSubsampling.Monochrome);
+        ApplyStripes(inputFrame, outputFrame, 0, StripeCount(parameters.Height), _scratch);
+    }
+
+    /// <summary>Generates the grain (section 7.18.3.3) and the scaling tables (7.18.3.4) of one frame.</summary>
+    public void Prepare(in FilmGrainParams parameters, int bitDepth, bool monochrome)
+    {
+        Validate(parameters, bitDepth, monochrome);
+        _params = parameters;
+        _bitDepth = bitDepth;
+        _numPlanes = monochrome ? 1 : 3;
+        GenerateGrain();
+        for (int plane = 0; plane < _numPlanes; plane++)
+        {
+            InitializeScaling(plane);
+        }
+    }
+
+    /// <summary>
+    /// The add noise synthesis process (section 7.18.3.5) for some stripes of the prepared frame: reads inputFrame and
+    /// writes every sample of those rows of outputFrame, in all planes.
+    /// </summary>
+    public void ApplyStripes(VideoFrame inputFrame, VideoFrame outputFrame, int firstStripe, int stripeCount, FilmGrainScratch scratch)
+    {
+        ArgumentNullException.ThrowIfNull(scratch);
+        PostFilterFrames.Check(inputFrame, outputFrame);
+        if (_bitDepth == 0)
+        {
+            throw new InvalidOperationException("Prepare has not been called.");
+        }
+
+        if (inputFrame.Format.BitDepth != _bitDepth || PostFilterFrames.NumPlanes(inputFrame) != _numPlanes)
+        {
+            throw new ArgumentException("The frame is not of the format the grain was prepared for.", nameof(inputFrame));
+        }
+
+        PostFilterFrames.CheckRange(firstStripe, 0, StripeCount(_params.Height), nameof(firstStripe));
+        PostFilterFrames.CheckRange(stripeCount, 0, StripeCount(_params.Height) - firstStripe, nameof(stripeCount));
+        if (_bitDepth == 8)
+        {
+            AddNoise<byte>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+        }
+        else
+        {
+            AddNoise<ushort>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+        }
+    }
+
+    private static void Validate(in FilmGrainParams p, int bitDepth, bool monochrome)
+    {
+        if (bitDepth is not (8 or 10))
+        {
+            throw new UnsupportedVideoException($"AV1 {bitDepth}-bit film grain");
+        }
+
+        PostFilterFrames.CheckFrameSize(p.Width, p.Height);
+        CheckPoints(p.NumYPoints, p.PointYValue, p.PointYScaling);
+        CheckPoints(p.NumCbPoints, p.PointCbValue, p.PointCbScaling);
+        CheckPoints(p.NumCrPoints, p.PointCrValue, p.PointCrScaling);
+        if ((uint)p.ArCoeffLag > 3 || (uint)p.ArCoeffShiftMinus6 > 3 || (uint)p.GrainScaleShift > 3 || (uint)p.GrainScalingMinus8 > 3)
+        {
+            throw new ArgumentOutOfRangeException(nameof(p), "A two-bit film grain parameter is out of range.");
+        }
+
+        if ((uint)p.CbMult > 255 || (uint)p.CbLumaMult > 255 || (uint)p.CbOffset > 511
+            || (uint)p.CrMult > 255 || (uint)p.CrLumaMult > 255 || (uint)p.CrOffset > 511)
+        {
+            throw new ArgumentOutOfRangeException(nameof(p), "A chroma multiplier or offset is out of range.");
+        }
+
+        int numPosLuma = 2 * p.ArCoeffLag * (p.ArCoeffLag + 1);
+        int numPosChroma = p.NumYPoints != 0 ? numPosLuma + 1 : numPosLuma;
+        if ((p.NumYPoints != 0 && p.ArCoeffsYPlus128.Length < numPosLuma)
+            || (!monochrome && (p.ChromaScalingFromLuma || p.NumCbPoints != 0) && p.ArCoeffsCbPlus128.Length < numPosChroma)
+            || (!monochrome && (p.ChromaScalingFromLuma || p.NumCrPoints != 0) && p.ArCoeffsCrPlus128.Length < numPosChroma))
+        {
+            throw new ArgumentException("Too few auto-regressive coefficients for ar_coeff_lag.", nameof(p));
+        }
+    }
+
+    private static void CheckPoints(int count, ReadOnlyMemory<byte> values, ReadOnlyMemory<byte> scalings)
+    {
+        // The syntax can code up to 15, although conformance stops at 14 (luma) and 10 (chroma).
+        if ((uint)count > 15 || values.Length < count || scalings.Length < count)
+        {
+            throw new ArgumentException("A film grain scaling function has an impossible number of points.");
+        }
+    }
+
+    private static int Round2(int value, int shift) => shift == 0 ? value : (value + (1 << (shift - 1))) >> shift;
+
+    /// <summary>The random number process, section 7.18.3.2.</summary>
+    private static int RandomNumber(ref int randomRegister, int bits)
+    {
+        int r = randomRegister;
+        int bit = (r ^ (r >> 1) ^ (r >> 3) ^ (r >> 12)) & 1;
+        r = (r >> 1) | (bit << 15);
+        randomRegister = r;
+        return (r >> (16 - bits)) & ((1 << bits) - 1);
+    }
+
+    private void WhiteNoise(Span<short> grain, int seed, bool present)
+    {
+        if (!present)
+        {
+            grain.Clear();
+            return;
+        }
+
+        int shift = 12 - _bitDepth + _params.GrainScaleShift;
+        int randomRegister = seed;
+        for (int i = 0; i < grain.Length; i++)
+        {
+            grain[i] = (short)Round2(GaussianSequence[RandomNumber(ref randomRegister, 11)], shift);
+        }
+    }
+
+    private void GenerateGrain()
+    {
+        ref readonly FilmGrainParams p = ref _params;
+        int grainCenter = 128 << (_bitDepth - 8);
+        int grainMin = -grainCenter;
+        int grainMax = (256 << (_bitDepth - 8)) - 1 - grainCenter;
+        int shift = p.ArCoeffShiftMinus6 + 6;
+        int lag = p.ArCoeffLag;
+
+        short[] luma = _grain[0];
+        WhiteNoise(luma, p.GrainSeed, p.NumYPoints > 0);
+        if (p.NumYPoints > 0)
+        {
+            ReadOnlySpan<byte> coeffs = p.ArCoeffsYPlus128.Span;
+            for (int y = 3; y < LumaGrainHeight; y++)
+            {
+                for (int x = 3; x < LumaGrainWidth - 3; x++)
+                {
+                    int s = 0;
+                    int pos = 0;
+                    for (int deltaRow = -lag; deltaRow <= 0; deltaRow++)
+                    {
+                        for (int deltaCol = -lag; deltaCol <= lag; deltaCol++)
+                        {
+                            if (deltaRow == 0 && deltaCol == 0)
+                            {
+                                break;
+                            }
+
+                            s += luma[((y + deltaRow) * LumaGrainWidth) + x + deltaCol] * (coeffs[pos] - 128);
+                            pos++;
+                        }
+                    }
+
+                    int at = (y * LumaGrainWidth) + x;
+                    luma[at] = (short)Math.Clamp(luma[at] + Round2(s, shift), grainMin, grainMax);
+                }
+            }
+        }
+
+        if (_numPlanes == 1)
+        {
+            return;
+        }
+
+        for (int plane = 1; plane < 3; plane++)
+        {
+            bool present = p.ChromaScalingFromLuma || (plane == 1 ? p.NumCbPoints : p.NumCrPoints) > 0;
+            short[] chroma = _grain[plane];
+            WhiteNoise(chroma, p.GrainSeed ^ (plane == 1 ? 0xb524 : 0x49d8), present);
+            if (!present)
+            {
+                continue;
+            }
+
+            ReadOnlySpan<byte> coeffs = (plane == 1 ? p.ArCoeffsCbPlus128 : p.ArCoeffsCrPlus128).Span;
+            for (int y = 3; y < ChromaGrainHeight; y++)
+            {
+                for (int x = 3; x < ChromaGrainWidth - 3; x++)
+                {
+                    int s = 0;
+                    int pos = 0;
+                    for (int deltaRow = -lag; deltaRow <= 0; deltaRow++)
+                    {
+                        for (int deltaCol = -lag; deltaCol <= lag; deltaCol++)
+                        {
+                            if (deltaRow == 0 && deltaCol == 0)
+                            {
+                                if (p.NumYPoints > 0)
+                                {
+                                    // The average of the 2x2 luma grain under this chroma position.
+                                    int lumaAt = ((((y - 3) << 1) + 3) * LumaGrainWidth) + ((x - 3) << 1) + 3;
+                                    int average = Round2(
+                                        luma[lumaAt] + luma[lumaAt + 1]
+                                            + luma[lumaAt + LumaGrainWidth] + luma[lumaAt + LumaGrainWidth + 1],
+                                        2);
+                                    s += average * (coeffs[pos] - 128);
+                                }
+
+                                break;
+                            }
+
+                            s += chroma[((y + deltaRow) * ChromaGrainWidth) + x + deltaCol] * (coeffs[pos] - 128);
+                            pos++;
+                        }
+                    }
+
+                    int at = (y * ChromaGrainWidth) + x;
+                    chroma[at] = (short)Math.Clamp(chroma[at] + Round2(s, shift), grainMin, grainMax);
+                }
+            }
+        }
+    }
+
+    /// <summary>The scaling lookup initialization process, section 7.18.3.4.</summary>
+    private void InitializeScaling(int plane)
+    {
+        ref readonly FilmGrainParams p = ref _params;
+        bool useLuma = plane == 0 || p.ChromaScalingFromLuma;
+        int numPoints = useLuma ? p.NumYPoints : plane == 1 ? p.NumCbPoints : p.NumCrPoints;
+        ReadOnlySpan<byte> xs = (useLuma ? p.PointYValue : plane == 1 ? p.PointCbValue : p.PointCrValue).Span;
+        ReadOnlySpan<byte> ys = (useLuma ? p.PointYScaling : plane == 1 ? p.PointCbScaling : p.PointCrScaling).Span;
+
+        Span<byte> lut = _scalingLut[plane];
+        if (numPoints == 0)
+        {
+            lut.Clear();
+            return;
+        }
+
+        lut[..xs[0]].Fill(ys[0]);
+        for (int i = 0; i < numPoints - 1; i++)
+        {
+            int deltaY = ys[i + 1] - ys[i];
+            int deltaX = xs[i + 1] - xs[i];
+            if (deltaX <= 0)
+            {
+                // Points out of order break a conformance requirement; the segment is empty.
+                continue;
+            }
+
+            int delta = deltaY * ((65536 + (deltaX >> 1)) / deltaX);
+            for (int x = 0; x < deltaX; x++)
+            {
+                lut[xs[i] + x] = (byte)(ys[i] + (((x * delta) + 32768) >> 16));
+            }
+        }
+
+        lut[xs[numPoints - 1]..].Fill(ys[numPoints - 1]);
+    }
+
+    /// <summary>scale_lut: the scaling function at a sample value of the stream's bit depth.</summary>
+    private int ScaleLut(byte[] lut, int index)
+    {
+        int shift = _bitDepth - 8;
+        int x = index >> shift;
+        int rem = index - (x << shift);
+        if (shift == 0 || x == 255)
+        {
+            return lut[x];
+        }
+
+        return lut[x] + Round2((lut[x + 1] - lut[x]) * rem, shift);
+    }
+
+    /// <summary>One stripe of noiseStripe, for every plane: grain blocks side by side, blended where they overlap.</summary>
+    private void BuildStripe(int lumaNum, short[][] stripe, int stripeStride)
+    {
+        int grainCenter = 128 << (_bitDepth - 8);
+        int grainMin = -grainCenter;
+        int grainMax = (256 << (_bitDepth - 8)) - 1 - grainCenter;
+        int randomRegister = _params.GrainSeed;
+        randomRegister ^= (((lumaNum * 37) + 178) & 255) << 8;
+        randomRegister ^= ((lumaNum * 173) + 105) & 255;
+        for (int x = 0; x < (_params.Width + 1) / 2; x += 16)
+        {
+            int rand = RandomNumber(ref randomRegister, 8);
+            int offsetX = rand >> 4;
+            int offsetY = rand & 15;
+            for (int plane = 0; plane < _numPlanes; plane++)
+            {
+                int sub = plane > 0 ? 1 : 0;
+                int planeOffsetX = sub != 0 ? 6 + offsetX : 9 + (offsetX * 2);
+                int planeOffsetY = sub != 0 ? 6 + offsetY : 9 + (offsetY * 2);
+                int grainStride = sub != 0 ? ChromaGrainWidth : LumaGrainWidth;
+                short[] grain = _grain[plane];
+                short[] noise = stripe[plane];
+                int left = sub != 0 ? x : x * 2;
+                for (int i = 0; i < StripeRows >> sub; i++)
+                {
+                    for (int j = 0; j < StripeRows >> sub; j++)
+                    {
+                        int g = grain[((planeOffsetY + i) * grainStride) + planeOffsetX + j];
+                        int at = (i * stripeStride) + left + j;
+                        if (_params.OverlapFlag && x > 0 && j < (sub != 0 ? 1 : 2))
+                        {
+                            int old = noise[at];
+                            if (sub != 0)
+                            {
+                                g = (old * 23) + (g * 22);
+                            }
+                            else
+                            {
+                                g = j == 0 ? (old * 27) + (g * 17) : (old * 17) + (g * 27);
+                            }
+
+                            g = Math.Clamp(Round2(g, 5), grainMin, grainMax);
+                        }
+
+                        noise[at] = (short)g;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>One row of noiseImage: the stripe's row, blended with the stripe above where they overlap.</summary>
+    private void NoiseRow(FilmGrainScratch scratch, int plane, int lumaNum, int i, int stripeStride, Span<int> row)
+    {
+        int sub = plane > 0 ? 1 : 0;
+        ReadOnlySpan<short> current = scratch.Current[plane].AsSpan(i * stripeStride, row.Length);
+        if (_params.OverlapFlag && lumaNum > 0 && i < (sub != 0 ? 1 : 2))
+        {
+            int grainCenter = 128 << (_bitDepth - 8);
+            int grainMin = -grainCenter;
+            int grainMax = (256 << (_bitDepth - 8)) - 1 - grainCenter;
+            ReadOnlySpan<short> above = scratch.Previous[plane].AsSpan((i + (32 >> sub)) * stripeStride, row.Length);
+            int oldWeight = sub != 0 ? 23 : (i == 0 ? 27 : 17);
+            int newWeight = sub != 0 ? 22 : (i == 0 ? 17 : 27);
+            for (int x = 0; x < row.Length; x++)
+            {
+                row[x] = Math.Clamp(Round2((above[x] * oldWeight) + (current[x] * newWeight), 5), grainMin, grainMax);
+            }
+        }
+        else
+        {
+            for (int x = 0; x < row.Length; x++)
+            {
+                row[x] = current[x];
+            }
+        }
+    }
+
+    private void AddNoise<T>(VideoFrame inputFrame, VideoFrame outputFrame, int firstStripe, int stripeCount, FilmGrainScratch scratch)
+        where T : unmanaged
+    {
+        ref readonly FilmGrainParams p = ref _params;
+        int w = p.Width;
+        int h = p.Height;
+        int chromaWidth = (w + 1) >> 1;
+        int chromaHeight = (h + 1) >> 1;
+        int stripeStride = w + StripeMargin;
+        scratch.Reserve(StripeRows * stripeStride, w);
+
+        int minValue;
+        int maxLuma;
+        int maxChroma;
+        if (p.ClipToRestrictedRange)
+        {
+            minValue = 16 << (_bitDepth - 8);
+            maxLuma = 235 << (_bitDepth - 8);
+            maxChroma = p.MatrixCoefficients == 0 ? maxLuma : 240 << (_bitDepth - 8);
+        }
+        else
+        {
+            minValue = 0;
+            maxLuma = (256 << (_bitDepth - 8)) - 1;
+            maxChroma = maxLuma;
+        }
+
+        int scalingShift = p.GrainScalingMinus8 + 8;
+        PlaneView<T> inputY = new(inputFrame, VideoPlane.Y, w, h);
+        PlaneView<T> outputY = new(outputFrame, VideoPlane.Y, w, h);
+        PlaneView<T> inputU = default, outputU = default, inputV = default, outputV = default;
+        if (_numPlanes > 1)
+        {
+            inputU = new(inputFrame, VideoPlane.U, chromaWidth, chromaHeight);
+            outputU = new(outputFrame, VideoPlane.U, chromaWidth, chromaHeight);
+            inputV = new(inputFrame, VideoPlane.V, chromaWidth, chromaHeight);
+            outputV = new(outputFrame, VideoPlane.V, chromaWidth, chromaHeight);
+        }
+
+        for (int lumaNum = firstStripe; lumaNum < firstStripe + stripeCount; lumaNum++)
+        {
+            // The stripe above is needed where the two overlap; after the first it is the one just built.
+            if (lumaNum == firstStripe)
+            {
+                if (p.OverlapFlag && lumaNum > 0)
+                {
+                    BuildStripe(lumaNum - 1, scratch.Previous, stripeStride);
+                }
+            }
+            else
+            {
+                scratch.Swap();
+            }
+
+            BuildStripe(lumaNum, scratch.Current, stripeStride);
+
+            // Chroma takes the luma of the input, not of the output with its noise.
+            for (int plane = 1; plane < _numPlanes; plane++)
+            {
+                PlaneView<T> input = plane == 1 ? inputU : inputV;
+                PlaneView<T> output = plane == 1 ? outputU : outputV;
+                int numPoints = plane == 1 ? p.NumCbPoints : p.NumCrPoints;
+                int mult = (plane == 1 ? p.CbMult : p.CrMult) - 128;
+                int lumaMult = (plane == 1 ? p.CbLumaMult : p.CrLumaMult) - 128;
+                int offset = ((plane == 1 ? p.CbOffset : p.CrOffset) - 256) << (_bitDepth - 8);
+                byte[] lut = _scalingLut[plane];
+                Span<int> noise = scratch.Noise.AsSpan(0, chromaWidth);
+                int end = Math.Min(chromaHeight, (lumaNum + 1) * 16);
+                for (int y = lumaNum * 16; y < end; y++)
+                {
+                    Span<T> source = input.Row(y);
+                    Span<T> destination = output.Row(y);
+                    if (numPoints == 0 && !p.ChromaScalingFromLuma)
+                    {
+                        source.CopyTo(destination);
+                        continue;
+                    }
+
+                    NoiseRow(scratch, plane, lumaNum, y - (lumaNum * 16), stripeStride, noise);
+                    Span<T> luma = inputY.Row(y << 1);
+                    for (int x = 0; x < chromaWidth; x++)
+                    {
+                        int lumaX = x << 1;
+                        int lumaNextX = Math.Min(lumaX + 1, w - 1);
+                        int averageLuma = Round2(Sample.Load(luma[lumaX]) + Sample.Load(luma[lumaNextX]), 1);
+                        int orig = Sample.Load(source[x]);
+                        int merged = averageLuma;
+                        if (!p.ChromaScalingFromLuma)
+                        {
+                            int combined = (averageLuma * lumaMult) + (orig * mult);
+                            merged = Math.Clamp((combined >> 6) + offset, 0, (256 << (_bitDepth - 8)) - 1);
+                        }
+
+                        int scaled = Round2(ScaleLut(lut, merged) * noise[x], scalingShift);
+                        destination[x] = Sample.Store<T>(Math.Clamp(orig + scaled, minValue, maxChroma));
+                    }
+                }
+            }
+
+            Span<int> lumaNoise = scratch.Noise.AsSpan(0, w);
+            int lumaEnd = Math.Min(h, (lumaNum + 1) * 32);
+            for (int y = lumaNum * 32; y < lumaEnd; y++)
+            {
+                Span<T> source = inputY.Row(y);
+                Span<T> destination = outputY.Row(y);
+                if (p.NumYPoints == 0)
+                {
+                    source.CopyTo(destination);
+                    continue;
+                }
+
+                NoiseRow(scratch, 0, lumaNum, y - (lumaNum * 32), stripeStride, lumaNoise);
+                for (int x = 0; x < w; x++)
+                {
+                    int orig = Sample.Load(source[x]);
+                    int scaled = Round2(ScaleLut(_scalingLut[0], orig) * lumaNoise[x], scalingShift);
+                    destination[x] = Sample.Store<T>(Math.Clamp(orig + scaled, minValue, maxLuma));
+                }
+            }
+        }
+    }
+}
