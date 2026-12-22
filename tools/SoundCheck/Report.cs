@@ -39,8 +39,8 @@ internal sealed class Report
     public void Write(TextWriter output, bool drift)
     {
         output.WriteLine();
-        output.WriteLine("A/V offset as each new frame appears while playing, ms (positive: sound ahead of picture). 'late' counts matched frames outside 40 ms.");
-        output.WriteLine("phase                 frames matched silent other  median     min     max  late  in-sync-after-s  longest-wait-s  position-minus-sound median/min/max");
+        output.WriteLine("A/V offset as each new frame appears while playing, ms (positive: sound ahead of picture). 'late' counts matched frames outside 40 ms; 'silent' frames came up where the sound was starting or stopping.");
+        output.WriteLine("phase                 frames matched silent other first-frame-s  median     min     max  late  in-sync-after-s  longest-wait-s  position-minus-sound median/min/max");
         for (int phase = 0; phase < _phases.Count; phase++)
         {
             List<Heard> all = _heard.Where(h => h.Frame.Phase == phase).ToList();
@@ -63,7 +63,7 @@ internal sealed class Report
                 previous = h.Frame.Time;
             }
 
-            output.WriteLine($"{_phases[phase].Label,-20} {all.Count,7} {matched.Count,7} {all.Count(h => h.Silent),6} {all.Count(h => !h.Silent && h.Media is null),5} "
+            output.WriteLine($"{_phases[phase].Label,-20} {all.Count,7} {matched.Count,7} {all.Count(h => h.Silent),6} {all.Count(h => !h.Silent && h.Media is null),5} {all[0].Frame.Time - start,13:F3} "
                 + $"{Middle(offsets),7:F1} {(offsets.Length > 0 ? offsets[0] : double.NaN),7:F1} {(offsets.Length > 0 ? offsets[^1] : double.NaN),7:F1} "
                 + $"{offsets.Count(o => Math.Abs(o) > Bar * 1000),5} {settled,16} {wait,15:F3}  "
                 + $"{Middle(position):F1} / {(position.Length > 0 ? position[0] : double.NaN):F1} / {(position.Length > 0 ? position[^1] : double.NaN):F1}");
@@ -156,7 +156,7 @@ internal sealed class Report
 
         ReadOnlySpan<float> window = recorder.Left.AsSpan((int)end - Window, Window);
         double loudness = Dot(window, window);
-        if (loudness / Window < 1e-5)
+        if (loudness / Window < 1e-5 || LongestSilence(window) >= Recorder.Rate * 2 / 1000)
         {
             return new Heard(frame, true, null, 0);
         }
@@ -169,6 +169,20 @@ internal sealed class Report
         }
 
         return new Heard(frame, false, score < 0.8 ? null : (double)best / Recorder.Rate, score);
+    }
+
+    // A window with a gap in it straddles a start or stop of the sound, and belongs to neither side.
+    private static int LongestSilence(ReadOnlySpan<float> samples)
+    {
+        int longest = 0;
+        int run = 0;
+        foreach (float sample in samples)
+        {
+            run = Math.Abs(sample) < 1e-4f ? run + 1 : 0;
+            longest = Math.Max(longest, run);
+        }
+
+        return longest;
     }
 
     private (int Best, double Score) Search(ReadOnlySpan<float> window, double loudness, int centre, int radius)

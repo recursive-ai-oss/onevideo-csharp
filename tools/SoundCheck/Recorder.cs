@@ -18,12 +18,12 @@ internal sealed class Recorder : IDisposable
     private double _origin = double.MaxValue;
     private float[] _left = [];
 
-    public Recorder(Stopwatch clock, string path)
+    public Recorder(Stopwatch clock, string path, double delay)
     {
         _clock = clock;
         _path = path;
         File.WriteAllBytes(path, []);
-        _process = Shell.Start($"exec parec --raw --device=nullsink.monitor --rate={Rate} --format=float32le --channels=2 --latency-msec=5 > '{path}'");
+        _process = Shell.Start($"sleep {delay.ToString(System.Globalization.CultureInfo.InvariantCulture)}; exec parec --raw --device=nullsink.monitor --rate={Rate} --format=float32le --channels=2 --latency-msec=5 > '{path}'");
         _poll = new Thread(Poll) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
         _poll.Start();
     }

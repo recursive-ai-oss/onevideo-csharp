@@ -65,7 +65,9 @@ switch (scenario)
         break;
     case "kill-server":
         Step("play", 5);
-        Step("kill-server", 6);
+        Step("kill-server", 4);
+        Step("restart-server", 8);
+        Step("kill-server", 3);
         break;
     default:
         Console.Error.WriteLine($"unknown scenario {scenario}");
@@ -76,7 +78,9 @@ var decoders = new VideoDecoderRegistry();
 decoders.Register(new H264DecoderFactory());
 decoders.Register(new Vp9DecoderFactory());
 var clock = Stopwatch.StartNew();
-var recorders = new List<Recorder> { new(clock, Path.Combine(output, $"{name}.0.raw")) };
+var recorders = new List<Recorder>();
+void Record(double delay) => recorders.Add(new Recorder(clock, Path.Combine(output, $"{name}.{recorders.Count}.raw"), delay));
+Record(delay: 0);
 var frames = new List<Appearance>();
 var samples = new List<Sample>();
 var phases = new List<(double Start, string Label)>();
@@ -185,18 +189,34 @@ foreach ((string action, double argument, double seconds) in steps)
             // The whole process stops, device thread included, while the sound server goes on consuming.
             _ = Shell.Start($"kill -STOP {Environment.ProcessId}; sleep {argument}; kill -CONT {Environment.ProcessId}");
             break;
+        // The server's commands run on their own, so that the player goes on being driven while they take effect.
         case "unplug":
             recorders[^1].Dispose();
-            Note(Shell.Run("pactl unload-module module-null-sink && echo sink removed"));
+            _ = Shell.Start("pactl unload-module module-null-sink && echo '         sink removed'");
             break;
         case "plug":
-            Note(Shell.Run("pactl load-module module-null-sink sink_name=nullsink rate=48000 channels=2 && pactl set-default-sink nullsink && echo sink back"));
-            recorders.Add(new Recorder(clock, Path.Combine(output, $"{name}.{recorders.Count}.raw")));
+            _ = Shell.Start("pactl load-module module-null-sink sink_name=nullsink rate=48000 channels=2 >/dev/null && pactl set-default-sink nullsink && echo '         sink back'");
+            Record(delay: 0.2);
             break;
         case "kill-server":
             recorders[^1].Dispose();
-            Note(Shell.Run($"kill -KILL {Environment.GetEnvironmentVariable("SOUNDCHECK_SERVER_PIDS")} && echo server killed"));
+            _ = Shell.Start("kill -KILL $(cat \"$SOUNDCHECK_SERVER_PIDS\") && echo '         server killed'");
             break;
+        case "restart-server":
+            _ = Shell.Start("$SOUNDCHECK_START_SERVER && echo '         server back'");
+            Record(delay: 1);
+            break;
+    }
+
+    if (phases.Count == 1)
+    {
+        // What the server runs the graph at: the measurement is no finer than this.
+        for (int i = 0; i < 300; i++)
+        {
+            Turn();
+        }
+
+        Note(Shell.Run("pw-top -b -n 2 | tail -6"));
     }
 
     for (double end = clock.Elapsed.TotalSeconds + seconds; clock.Elapsed.TotalSeconds < end && !player.Ended;)
