@@ -10,6 +10,11 @@ internal sealed partial class TileDecoder
     private readonly int[] _dequant = new int[64 * 64];
     private readonly int[] _residual = new int[64 * 64];
     private readonly int[] _transformScratch = new int[2 * 64];
+    private readonly int[] _transformWork = new int[InverseTransform.WorkSize];
+
+    // Of the block's coefficients: the rows they reach, and whether there is none but the first.
+    private int _dequantRows;
+    private bool _dcOnly;
     private int _planeTxType;
     private int _maxLumaW;
     private int _maxLumaH;
@@ -670,6 +675,7 @@ internal sealed partial class TileDecoder
 
         long limit = 1L << (7 + _bitDepth);
         int[] quant = _quant;
+        int last = 0;
         for (int c = 0; c < eob; c++)
         {
             int pos = scan[c];
@@ -680,6 +686,7 @@ internal sealed partial class TileDecoder
             }
 
             quant[pos] = 0;
+            last = Math.Max(last, pos);
             int q = pos == 0 ? dcQ : acQ;
             if (matrix >= 0)
             {
@@ -691,22 +698,48 @@ internal sealed partial class TileDecoder
             long dq2 = Math.Clamp(dq < 0 ? -magnitude : magnitude, -limit, limit - 1);
             _dequant[((pos >> log2Tw) << 6) + (pos & ((1 << log2Tw) - 1))] = (int)dq2;
         }
+
+        _dequantRows = (last >> log2Tw) + 1;
+        _dcOnly = last == 0;
     }
 
     private void Reconstruct(int plane, int x, int y, int txSz)
     {
         int log2W = T.TxWidthLog2[txSz];
         int log2H = T.TxHeightLog2[txSz];
-        InverseTransform.Transform(_dequant, _residual, _transformScratch, log2W, log2H, T.TransformRowShift[txSz], _planeTxType, _lossless, _bitDepth);
         int w = 1 << log2W;
         int h = 1 << log2H;
+        if (_vectorBits != 0 && !_lossless)
+        {
+            if (Wide)
+            {
+                AddVector<ushort>(plane, x, y, log2W, log2H, T.TransformRowShift[txSz]);
+            }
+            else
+            {
+                AddVector<byte>(plane, x, y, log2W, log2H, T.TransformRowShift[txSz]);
+            }
+        }
+        else
+        {
+            InverseTransform.Transform(_dequant, _residual, _transformScratch, log2W, log2H, T.TransformRowShift[txSz], _planeTxType, _lossless, _bitDepth);
+            bool flipUd = _planeTxType is FlipAdstDct or FlipAdstAdst or VFlipAdst or FlipAdstFlipAdst;
+            bool flipLr = _planeTxType is DctFlipAdst or AdstFlipAdst or HFlipAdst or FlipAdstFlipAdst;
+            AddResidual(plane, x, y, w, h, flipLr, flipUd);
+        }
+
         for (int i = 0; i < Math.Min(h, 32); i++)
         {
             _dequant.AsSpan(i * 64, Math.Min(w, 32)).Clear();
         }
+    }
 
-        bool flipUd = _planeTxType is FlipAdstDct or FlipAdstAdst or VFlipAdst or FlipAdstFlipAdst;
-        bool flipLr = _planeTxType is DctFlipAdst or AdstFlipAdst or HFlipAdst or FlipAdstFlipAdst;
-        AddResidual(plane, x, y, w, h, flipLr, flipUd);
+    private void AddVector<TPixel>(int plane, int x, int y, int log2W, int log2H, int rowShift)
+        where TPixel : unmanaged
+    {
+        Span<TPixel> frame = Samples<TPixel>(_decoder.Current, plane, out int stride);
+        InverseTransform.AddVector(
+            _dequant, _dequantRows, _dcOnly, _transformWork, log2W, log2H, rowShift, _planeTxType,
+            frame[((y * stride) + x)..], stride, _bitDepth, _vectorBits);
     }
 }

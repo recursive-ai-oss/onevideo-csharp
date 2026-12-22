@@ -3,7 +3,10 @@ using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>The inverse transforms of section 7.13.</summary>
-internal static class InverseTransform
+/// <remarks>
+/// Values are kept to 32 bits, which no valid stream exceeds (section 7.13.2); the vector code wraps the same way.
+/// </remarks>
+internal static partial class InverseTransform
 {
     private static int CosLookup(int angle)
     {
@@ -25,13 +28,15 @@ internal static class InverseTransform
 
     private static int Round2(long x, int n) => n == 0 ? (int)x : (int)((x + (1L << (n - 1))) >> n);
 
+    private static int Round12(int x) => (x + (1 << 11)) >> 12;
+
     // Butterfly rotation B( a, b, angle ).
     private static void B(Span<int> t, int a, int b, int angle)
     {
-        long x = ((long)t[a] * CosLookup(angle)) - ((long)t[b] * Sin(angle));
-        long y = ((long)t[a] * Sin(angle)) + ((long)t[b] * CosLookup(angle));
-        t[a] = Round2(x, 12);
-        t[b] = Round2(y, 12);
+        int x = (t[a] * CosLookup(angle)) - (t[b] * Sin(angle));
+        int y = (t[a] * Sin(angle)) + (t[b] * CosLookup(angle));
+        t[a] = Round12(x);
+        t[b] = Round12(y);
     }
 
     // Butterfly rotation with flip B( a, b, angle, flip ).
@@ -335,28 +340,28 @@ internal static class InverseTransform
 
     private static void Adst4(Span<int> t)
     {
-        const long S1 = 1321;
-        const long S2 = 2482;
-        const long S3 = 3344;
-        const long S4 = 3803;
-        long s0 = S1 * t[0];
-        long s1 = S2 * t[0];
-        long s2 = S3 * t[1];
-        long s3 = S4 * t[2];
-        long s4 = S1 * t[2];
-        long s5 = S2 * t[3];
-        long s6 = S4 * t[3];
-        long b7 = (long)t[0] - t[2] + t[3];
+        const int S1 = 1321;
+        const int S2 = 2482;
+        const int S3 = 3344;
+        const int S4 = 3803;
+        int s0 = S1 * t[0];
+        int s1 = S2 * t[0];
+        int s2 = S3 * t[1];
+        int s3 = S4 * t[2];
+        int s4 = S1 * t[2];
+        int s5 = S2 * t[3];
+        int s6 = S4 * t[3];
+        int b7 = t[0] - t[2] + t[3];
         s0 += s3;
         s1 -= s4;
         s3 = s2;
         s2 = S3 * b7;
         s0 += s5;
         s1 -= s6;
-        t[0] = Round2(s0 + s3, 12);
-        t[1] = Round2(s1 + s3, 12);
-        t[2] = Round2(s2, 12);
-        t[3] = Round2(s0 + s1 - s3, 12);
+        t[0] = Round12(s0 + s3);
+        t[1] = Round12(s1 + s3);
+        t[2] = Round12(s2);
+        t[3] = Round12(s0 + s1 - s3);
     }
 
     private static void AdstInput(Span<int> t, Span<int> copy, int n0)
@@ -494,9 +499,9 @@ internal static class InverseTransform
         {
             t[i] = n switch
             {
-                2 => Round2((long)t[i] * 5793, 12),
+                2 => Round12(t[i] * 5793),
                 3 => t[i] * 2,
-                4 => Round2((long)t[i] * 11586, 12),
+                4 => Round12(t[i] * 11586),
                 _ => t[i] * 4,
             };
         }

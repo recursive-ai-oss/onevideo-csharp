@@ -1,4 +1,10 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
+using RecursiveAI.OneVideo.Av1.Kernels;
 using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 
 namespace RecursiveAI.OneVideo.Av1;
@@ -120,12 +126,18 @@ internal static class WarpMotion
         return true;
     }
 
-    /// <summary>The block warp process for the 8x8 piece at (i8, j8) of a <paramref name="w"/> wide prediction.</summary>
+    /// <summary>
+    /// The block warp process for the 8x8 piece at (i8, j8) of a <paramref name="w"/> wide prediction; w and h are 8 or more.
+    /// Compound predictions are written less <see cref="Av1InterKernels.CompoundBias"/>.
+    /// </summary>
+    /// <param name="bits">0 for the specification's steps one sample at a time.</param>
     public static void Predict<TPixel>(
         ReadOnlySpan<TPixel> source, int stride, int lastX, int lastY, ReadOnlySpan<int> warpParams, int subX, int subY,
-        int x, int y, int i8, int j8, int w, int h, int round0, int round1, int[] intermediate, int[] pred)
+        int x, int y, int i8, int j8, int w, int h, int round1, InterScratch scratch, short[] pred, int bits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
+        const int round0 = Av1InterKernels.Round0;
+        int bias = round1 == Av1InterKernels.CompoundRound1 ? Av1InterKernels.CompoundBias : 0;
         long srcX = (long)(x + (j8 * 8) + 4) << subX;
         long srcY = (long)(y + (i8 * 8) + 4) << subY;
         long dstX = (warpParams[2] * srcX) + (warpParams[3] * srcY) + warpParams[0];
@@ -137,6 +149,20 @@ internal static class WarpMotion
         int sx4 = (int)(x4 & 0xFFFF);
         int iy4 = (int)(y4 >> 16);
         int sy4 = (int)(y4 & 0xFFFF);
+        if (bits != 0)
+        {
+            // Past the far edges, every column or row is that edge, so the position can be brought near the plane.
+            int left = Math.Clamp(ix4, -8, lastX + 8) - 7;
+            int top = Math.Clamp(iy4, -8, lastY + 8) - 7;
+            ReadOnlySpan<TPixel> window = InterPrediction.Window(source, stride, lastX, lastY, left, top, 15, 15, scratch, out int windowStride);
+            Vectors(
+                ref MemoryMarshal.GetReference(window), windowStride, sx4, sy4, alpha, beta, gamma, delta, round1, bias,
+                ref MemoryMarshal.GetArrayDataReference(scratch.Mid),
+                ref pred.AsSpan((i8 * 8 * w) + (j8 * 8), (7 * w) + 8)[0], w);
+            return;
+        }
+
+        int[] intermediate = scratch.Intermediate;
         ReadOnlySpan<short> filters = T.WarpedFilters;
         for (int i1 = -7; i1 < 8; i1++)
         {
@@ -167,8 +193,82 @@ internal static class WarpMotion
                     s += filters[(offs * 8) + i3] * intermediate[((i1 + i3 + 4) * 8) + i2 + 4];
                 }
 
-                pred[(((i8 * 8) + i1 + 4) * w) + (j8 * 8) + i2 + 4] = (s + (1 << (round1 - 1))) >> round1;
+                pred[(((i8 * 8) + i1 + 4) * w) + (j8 * 8) + i2 + 4] = (short)(((s + (1 << (round1 - 1))) >> round1) - bias);
             }
         }
+    }
+
+    // The same two passes, eight outputs at a time. The first pass's results are laid out by column, so that the second reads
+    // eight in a row too. The warp filters' numbers span the WarpedFilters table for every position a valid model reaches.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Vectors<TPixel>(
+        ref TPixel window, int windowStride, int sx4, int sy4, int alpha, int beta, int gamma, int delta, int round1, int bias,
+        ref short mid, ref short pred, int predStride)
+        where TPixel : unmanaged
+    {
+        const int round0 = Av1InterKernels.Round0;
+        ReadOnlySpan<short> filters = T.WarpedFilters;
+        for (int row = 0; row < 15; row++)
+        {
+            ref TPixel line = ref Unsafe.Add(ref window, row * windowStride);
+            int sx = sx4 + (beta * (row - 7)) - (4 * alpha) + 512 + (64 << 10);
+            Vector128<int> low = Sum4(ref line, 1, 0, sx, alpha, filters);
+            Vector128<int> high = Sum4(ref line, 1, 4, sx + (4 * alpha), alpha, filters);
+            Vector128<int> add = Vector128.Create(1 << (round0 - 1));
+            low = (low + add) >> round0;
+            high = (high + add) >> round0;
+            for (int i = 0; i < 4; i++)
+            {
+                Unsafe.Add(ref mid, (i * 16) + row) = (short)low.GetElement(i);
+                Unsafe.Add(ref mid, ((i + 4) * 16) + row) = (short)high.GetElement(i);
+            }
+        }
+
+        for (int row = 0; row < 8; row++)
+        {
+            ref short line = ref Unsafe.Add(ref mid, row);
+            int sy = sy4 + (delta * (row - 4)) - (4 * gamma) + 512 + (64 << 10);
+            Vector128<int> low = Sum4(ref line, 16, 0, sy, gamma, filters);
+            Vector128<int> high = Sum4(ref line, 16, 4, sy + (4 * gamma), gamma, filters);
+            Vector128<int> add = Vector128.Create((1 << (round1 - 1)) - (bias << round1));
+            low = (low + add) >> round1;
+            high = (high + add) >> round1;
+            Vector128<short> result = Av1Lanes128.Pack(new(low.AsInt16()), new(high.AsInt16())).Value;
+            result.StoreUnsafe(ref Unsafe.Add(ref pred, row * predStride));
+        }
+    }
+
+    // Outputs first to first + 3: each the eight samples from `advance` times its number on, under the filter of its position.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> Sum4<TPixel>(ref TPixel samples, int advance, int first, int position, int step, ReadOnlySpan<short> filters)
+        where TPixel : unmanaged
+    {
+        Vector128<int> a = Products(ref Unsafe.Add(ref samples, first * advance), position >> 10, filters);
+        Vector128<int> b = Products(ref Unsafe.Add(ref samples, (first + 1) * advance), (position + step) >> 10, filters);
+        Vector128<int> c = Products(ref Unsafe.Add(ref samples, (first + 2) * advance), (position + (2 * step)) >> 10, filters);
+        Vector128<int> d = Products(ref Unsafe.Add(ref samples, (first + 3) * advance), (position + (3 * step)) >> 10, filters);
+        if (Ssse3.IsSupported)
+        {
+            return Ssse3.HorizontalAdd(Ssse3.HorizontalAdd(a, b), Ssse3.HorizontalAdd(c, d));
+        }
+
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            return AdvSimd.Arm64.AddPairwise(AdvSimd.Arm64.AddPairwise(a, b), AdvSimd.Arm64.AddPairwise(c, d));
+        }
+
+        return Vector128.Create(Vector128.Sum(a), Vector128.Sum(b), Vector128.Sum(c), Vector128.Sum(d));
+    }
+
+    // The products of eight samples and the filter's taps, added in pairs.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> Products<TPixel>(ref TPixel samples, int filter, ReadOnlySpan<short> filters)
+        where TPixel : unmanaged
+    {
+        Av1Lanes128 values = Unsafe.SizeOf<TPixel>() == 1
+            ? Av1Lanes128.Widen(ref Unsafe.As<TPixel, byte>(ref samples))
+            : Av1Lanes128.Load(ref Unsafe.As<TPixel, short>(ref samples));
+        Vector128<short> taps = Vector128.Create(filters.Slice(filter * 8, 8));
+        return Av1Lanes128.Madd(values, new(taps)).Value.AsInt32();
     }
 }

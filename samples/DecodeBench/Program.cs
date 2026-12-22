@@ -1,9 +1,10 @@
 using System.Diagnostics;
 using RecursiveAI.OneVideo;
+using RecursiveAI.OneVideo.Av1;
 using RecursiveAI.OneVideo.Tests.Conformance;
 using RecursiveAI.OneVideo.Vp9;
 
-// Decoding speed of a WebM or IVF file, without container reading:
+// Decoding speed of a WebM or IVF file of VP9 or AV1, without container reading:
 //   DecodeBench <file> [--threads 1,4,8] [--frames N] [--repeat N]
 //   DecodeBench --check <file>... [--threads 1,8]
 // The packets are read into memory first; the best of the repeats is reported. --check compares every frame with <file>.md5.
@@ -40,23 +41,27 @@ if (paths.Count == 0)
     return 1;
 }
 
-Vp9DecoderFactory factory = new();
 int failures = 0;
 foreach (string path in paths)
 {
-    byte[] head = new byte[4];
+    byte[] head = new byte[12];
     using (FileStream file = File.OpenRead(path))
     {
         file.ReadExactly(head);
     }
 
-    List<TestPacket> packets = [.. (head.AsSpan().SequenceEqual("DKIF"u8) ? PacketReaders.Ivf(File.ReadAllBytes(path)) : PacketReaders.WebM(path)).Take(limit)];
+    List<TestPacket> packets = [.. (head.AsSpan(0, 4).SequenceEqual("DKIF"u8) ? PacketReaders.Ivf(File.ReadAllBytes(path)) : PacketReaders.WebM(path)).Take(limit)];
+
+    // IVF names its codec; the WebM files measured here are VP9.
+    bool av1 = head.AsSpan(8, 4).SequenceEqual("AV01"u8);
+    IVideoDecoderFactory factory = av1 ? new Av1DecoderFactory() : new Vp9DecoderFactory();
+    VideoCodec codec = av1 ? VideoCodec.Av1 : VideoCodec.Vp9;
     foreach (int threads in threadCounts)
     {
         if (check)
         {
             using IVideoDecoder decoder = factory.Create(
-                new VideoCodecConfiguration(VideoCodec.Vp9),
+                new VideoCodecConfiguration(codec),
                 new VideoDecoderOptions { ThreadCount = threads, MaxWidth = 32768 });
             Mismatch? mismatch = ConformanceHarness.CompareFrameMd5(packets, decoder, ConformanceHarness.ParseChecksums(File.ReadAllText(path + ".md5")));
             if (mismatch is not null)
@@ -67,7 +72,7 @@ foreach (string path in paths)
         }
         else
         {
-            Measure(path, packets, threads);
+            Measure(path, factory, codec, packets, threads);
         }
     }
 }
@@ -79,7 +84,7 @@ if (check)
 
 return failures == 0 ? 0 : 1;
 
-void Measure(string path, List<TestPacket> packets, int threads)
+void Measure(string path, IVideoDecoderFactory factory, VideoCodec codec, List<TestPacket> packets, int threads)
 {
     double best = 0;
     double cpu = 0;
@@ -90,7 +95,7 @@ void Measure(string path, List<TestPacket> packets, int threads)
     for (int repeat = 0; repeat < repeats; repeat++)
     {
         using IVideoDecoder decoder = factory.Create(
-            new VideoCodecConfiguration(VideoCodec.Vp9),
+            new VideoCodecConfiguration(codec),
             new VideoDecoderOptions { ThreadCount = threads });
         frames = 0;
         TimeSpan cpuBefore = Process.GetCurrentProcess().TotalProcessorTime;
