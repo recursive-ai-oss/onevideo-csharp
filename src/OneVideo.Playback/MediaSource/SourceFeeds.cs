@@ -144,6 +144,8 @@ internal sealed class SourceVideoFeed : IVideoFeed
         return _track[at];
     }
 
+    // The key flag is all that decides where decoding can start. That would not do for WebM alpha, whose two streams have their
+    // own keyframes and need both (alpha does not come through a source buffer yet).
     private FeedStatus Restart(CodedFrame frame)
     {
         _config = frame.Config;

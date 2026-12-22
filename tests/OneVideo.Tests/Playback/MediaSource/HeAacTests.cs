@@ -15,8 +15,21 @@ public sealed class HeAacTests
     private static byte[] Repackage(string source, string format)
     {
         string target = Path.Combine(Path.GetTempPath(), $"heaac-{Guid.NewGuid():N}");
+        try
+        {
+            Ffmpeg(["-i", source, "-c:a", "copy", "-movflags", "empty_moov+default_base_moof", "-frag_duration", "500000", "-f", format, target]);
+            return File.ReadAllBytes(target);
+        }
+        finally
+        {
+            File.Delete(target);
+        }
+    }
+
+    private static void Ffmpeg(string[] arguments)
+    {
         var start = new ProcessStartInfo("ffmpeg") { RedirectStandardError = true };
-        foreach (string argument in (string[])["-v", "error", "-i", source, "-c:a", "copy", "-movflags", "empty_moov+default_base_moof", "-frag_duration", "500000", "-f", format, target])
+        foreach (string argument in (string[])["-v", "error", .. arguments])
         {
             start.ArgumentList.Add(argument);
         }
@@ -27,16 +40,10 @@ public sealed class HeAacTests
             string errors = process.StandardError.ReadToEnd();
             process.WaitForExit();
             Assert.True(process.ExitCode == 0, errors);
-            return File.ReadAllBytes(target);
         }
         catch (System.ComponentModel.Win32Exception)
         {
             Assert.Skip("ffmpeg is not installed.");
-            throw;
-        }
-        finally
-        {
-            File.Delete(target);
         }
     }
 
@@ -153,6 +160,64 @@ public sealed class HeAacTests
             int lag = Enumerable.Range(-6000, 12001).MinBy(l => Difference(actual, expected, 48000, 52000, 2 * l));
             Assert.True(difference < 0.02, $"Seed {seed}: {difference:F4}, lengths {actual.Length} {expected.Length}, best lag {lag}: {Difference(actual, expected, 48000, 90000, 2 * lag):F4}");
         }
+    }
+
+    // The decoder opens on sound that shows no SBR at all, under the very configuration the HE-AAC that follows has.
+    [Fact]
+    public void SbrThatShowsOnlyLaterIsHeard()
+    {
+        string path = Corpus.Require("aac/al_sbr_e_44_2.mp4");
+        float[] expected = FromFile(path);
+        string plain = Path.Combine(Path.GetTempPath(), $"lc-{Guid.NewGuid():N}.m4a");
+        byte[] lc;
+        try
+        {
+            Ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=1", "-ac", "2", "-c:a", "aac", plain]);
+            lc = Repackage(plain, "mp4");
+        }
+        finally
+        {
+            File.Delete(plain);
+        }
+
+        using var source = new MediaSource(new MediaSourceOptions { Types = new MediaTypeSupport(new VideoDecoderRegistry()) });
+        source.Attach();
+        SourceBuffer buffer = source.AddSourceBuffer(Session.Aac);
+        void Append(byte[] bytes)
+        {
+            buffer.AppendBuffer(bytes);
+            source.RunTasks();
+            Assert.Null(source.Failure);
+        }
+
+        Append(lc);
+        using var feed = new SourceAudioFeed(source, buffer.Tracks[0]);
+        var block = new float[2048];
+        var samples = new List<float>();
+
+        // Half a second in, the decoder is open and has seen plain AAC-LC only.
+        while (samples.Count < 48_000)
+        {
+            Assert.Equal(FeedStatus.Data, feed.Read(block, out int frames));
+            samples.AddRange(block.AsSpan(0, frames * 2));
+        }
+
+        double joint = buffer.Buffered[^1].End.TotalSeconds;
+        buffer.TimestampOffset = joint;
+        Append(Repackage(path, "mp4"));
+        source.EndOfStream();
+        for (FeedStatus status = FeedStatus.Data; status == FeedStatus.Data;)
+        {
+            status = feed.Read(block, out int frames);
+            samples.AddRange(block.AsSpan(0, frames * 2));
+        }
+
+        // Well into the HE-AAC, with its high band, it is what the file gives.
+        int shift = 2 * (int)Math.Round(joint * 48_000);
+        float[] actual = [.. samples];
+        Assert.True(actual.Length > 10 * 48_000, $"{actual.Length} samples");
+        double difference = Enumerable.Range(-1500, 3001).Min(lag => Difference(actual, expected, 8 * 48_000, (8 * 48_000) + 4000, (2 * lag) - shift));
+        Assert.True(difference < 0.05, $"{difference:F4}");
     }
 
     [Theory]

@@ -148,6 +148,9 @@ internal sealed class TrackBuffer
     /// <summary>Sound frames this close follow on from one another.</summary>
     public const long Seam = 5 * TimeSpan.TicksPerMillisecond;
 
+    // More packets than any codec needs for a preroll: a bound on what frames of no length can make a splice copy.
+    private const int MostCopied = 128;
+
     private readonly List<CodedFrame> _frames = [];
     private readonly List<MediaTimeRange> _ranges = [];
     private bool _rangesStale;
@@ -209,7 +212,7 @@ internal sealed class TrackBuffer
         long length = 0;
         for (int i = Replaced.Count - 1; i >= 0; i--)
         {
-            if (length >= Preroll)
+            if (length >= Preroll || Replaced.Count - i > MostCopied)
             {
                 Replaced[i].Release();
                 Replaced.RemoveAt(i);
@@ -340,7 +343,7 @@ internal sealed class TrackBuffer
     public CodedFrame[] LeadThrough(int index)
     {
         int first = index;
-        while (first > 0 && _frames[first].Lead.Length == 0 && _frames[index].End - _frames[first - 1].Pts <= Preroll
+        while (first > 0 && index - first < MostCopied && _frames[first].Lead.Length == 0 && _frames[index].End - _frames[first - 1].Pts <= Preroll
             && !_frames[first - 1].Cut && Math.Abs(_frames[first].Pts - _frames[first - 1].End) <= Seam)
         {
             first--;
@@ -354,7 +357,7 @@ internal sealed class TrackBuffer
         }
 
         CodedFrame[] before = _frames[first].Lead;
-        for (int i = before.Length - 1; i >= 0 && length < Preroll; i--)
+        for (int i = before.Length - 1; i >= 0 && length < Preroll && lead.Count < MostCopied; i--)
         {
             length += before[i].Full;
             lead.Add(before[i].Copy());
@@ -373,7 +376,7 @@ internal sealed class TrackBuffer
     public CodedFrame[] CopiesAfter(int index, long until)
     {
         var copies = new List<CodedFrame>();
-        for (int i = index + 1; i < _frames.Count && _frames[i].Pts < until && Math.Abs(_frames[i].Pts - _frames[i - 1].End) <= Seam; i++)
+        for (int i = index + 1; i < _frames.Count && copies.Count < MostCopied && _frames[i].Pts < until && Math.Abs(_frames[i].Pts - _frames[i - 1].End) <= Seam; i++)
         {
             copies.Add(_frames[i].Copy());
         }
