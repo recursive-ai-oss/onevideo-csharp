@@ -36,6 +36,33 @@ public sealed class Vp9FuzzTests
         }
     }
 
+    // The 10 and 12-bit paths, and packets whose alpha data is damaged, missing or another frame's.
+    [Theory]
+    [InlineData(10, 1)]
+    [InlineData(10, 8)]
+    [InlineData(12, 8)]
+    [InlineData(8, 1)]
+    [InlineData(8, 8)]
+    public void SurvivesMutatedProfile2AndAlphaStreams(int depth, int threads)
+    {
+        List<TestPacket> packets = [.. Vp8.Vp8DecoderTests.WebM(depth == 10 ? Vp9Streams.Depth10 : depth == 12 ? Vp9Streams.Depth12 : Vp9Streams.Alpha)];
+        int iterations = Setting("ONEVIDEO_FUZZ_ITERATIONS", 1) * 250;
+        int seed = Setting("ONEVIDEO_FUZZ_SEED", 1);
+        VideoDecoderOptions options = Limits with { ThreadCount = threads };
+        for (int iteration = 0; iteration < iterations; iteration++)
+        {
+            Random random = new((seed * 1_000_003) + iteration);
+            try
+            {
+                Run(packets, random, options);
+            }
+            catch (Exception exception)
+            {
+                Assert.Fail($"Seed {seed}, iteration {iteration}: {exception}");
+            }
+        }
+    }
+
     [Fact]
     public void SurvivesNoise()
     {
@@ -64,9 +91,9 @@ public sealed class Vp9FuzzTests
     private static int Setting(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : fallback;
 
-    private static void Run(List<TestPacket> packets, Random random)
+    private static void Run(List<TestPacket> packets, Random random, VideoDecoderOptions? options = null)
     {
-        using IVideoDecoder decoder = Vp9TestStreams.CreateDecoder(Limits);
+        using IVideoDecoder decoder = Vp9TestStreams.CreateDecoder(options ?? Limits);
         int count = Math.Min(packets.Count, 4 + random.Next(20));
         for (int i = 0; i < count; i++)
         {
@@ -78,9 +105,15 @@ public sealed class Vp9FuzzTests
                 data = Mutate(data, packets, random);
             }
 
+            byte[]? alpha = packets[i].Alpha;
+            if (alpha is not null && random.Next(3) == 0)
+            {
+                alpha = random.Next(5) == 0 ? null : Mutate(alpha, packets, random);
+            }
+
             if (random.Next(16) != 0)
             {
-                Send(decoder, data);
+                Send(decoder, data, alpha);
             }
         }
     }
@@ -120,11 +153,11 @@ public sealed class Vp9FuzzTests
         return data;
     }
 
-    private static void Send(IVideoDecoder decoder, byte[] data)
+    private static void Send(IVideoDecoder decoder, byte[] data, byte[]? alpha = null)
     {
         try
         {
-            Assert.True(decoder.TrySend(new VideoPacket(data, default)));
+            Assert.True(decoder.TrySend(new VideoPacket(data, default, alphaData: alpha)));
         }
         catch (VideoException)
         {
