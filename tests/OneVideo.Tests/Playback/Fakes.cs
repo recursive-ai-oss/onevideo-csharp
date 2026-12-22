@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using OneAudio.Devices;
+using RecursiveAI.OneVideo.H264;
 using RecursiveAI.OneVideo.Playback;
+using RecursiveAI.OneVideo.Vp9;
 
 namespace RecursiveAI.OneVideo.Tests.Playback;
 
@@ -168,13 +170,21 @@ internal sealed class FakeCodecFactory(VideoCodec codec) : IVideoDecoderFactory
 /// <summary>A player on a manual clock and a simulated audio device, decoding on the test's thread.</summary>
 internal sealed class Rig : IDisposable
 {
-    public Rig(bool audio = true, int lagFrames = 0, int recordSeconds = 0, ManualBackend? backend = null, bool recordEvents = true)
+    public Rig(bool audio = true, int lagFrames = 0, int recordSeconds = 0, ManualBackend? backend = null, bool recordEvents = true, bool realCodecs = false)
     {
         Backend = backend ?? new ManualBackend(recordFrames: 48_000 * recordSeconds) { LagFrames = lagFrames };
         var decoders = new VideoDecoderRegistry();
         decoders.Register(new TestPatternDecoderFactory());
         decoders.Register(new FakeCodecFactory(VideoCodec.Vp9));
         decoders.Register(new FakeCodecFactory(VideoCodec.H264));
+        decoders.Register(new Vp8DecoderFactory());
+        if (realCodecs)
+        {
+            // The newest registration wins over the stand-ins.
+            decoders.Register(new Vp9DecoderFactory());
+            decoders.Register(new H264DecoderFactory());
+        }
+
         Player = new MediaPlayer(new MediaPlayerOptions
         {
             Decoders = decoders,

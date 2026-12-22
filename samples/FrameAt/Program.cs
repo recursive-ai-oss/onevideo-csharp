@@ -1,20 +1,25 @@
-// Writes the frame a video shows at a given time, as a one-frame YUV4MPEG2 file.
+// Writes the frame a video shows at a given time: a PNG (RGBA, rotation applied) when the output
+// name ends in .png, otherwise the decoded samples as a one-frame YUV4MPEG2 file.
 //
-//   FrameAt <video> <seconds> <out.y4m>
+//   FrameAt <video> <seconds> <out.png|out.y4m>
 using System.Globalization;
 using System.Text;
 using RecursiveAI.OneVideo;
+using RecursiveAI.OneVideo.H264;
 using RecursiveAI.OneVideo.Playback;
+using RecursiveAI.OneVideo.Vp9;
 
 if (args.Length != 3 || !double.TryParse(args[1], CultureInfo.InvariantCulture, out double seconds) || !double.IsFinite(seconds))
 {
-    Console.Error.WriteLine("usage: FrameAt <video> <seconds> <out.y4m>");
+    Console.Error.WriteLine("usage: FrameAt <video> <seconds> <out.png|out.y4m>");
     return 2;
 }
 
 var decoders = new VideoDecoderRegistry();
 
-// Register the codecs to read here: decoders.Register(...).
+decoders.Register(new Vp8DecoderFactory());
+decoders.Register(new Vp9DecoderFactory());
+decoders.Register(new H264DecoderFactory());
 using var player = new MediaPlayer(new MediaPlayerOptions
 {
     Decoders = decoders,
@@ -41,7 +46,15 @@ if (!player.TryGetFrame(out VideoFrame? frame))
 using (frame)
 {
     using FileStream output = File.Create(args[2]);
-    Write(output, frame);
+    if (args[2].EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+    {
+        Png.Write(output, frame, player.RotationDegrees);
+    }
+    else
+    {
+        Write(output, frame);
+    }
+
     Console.WriteLine($"{frame.Visible.Width}x{frame.Visible.Height} frame at {frame.Timestamp.TotalSeconds.ToString("F3", CultureInfo.InvariantCulture)} s written to {args[2]}");
 }
 

@@ -4,5 +4,6 @@ obj/
 TestResults/
 BenchmarkDotNet.Artifacts/
 .cache/
+.feed/
 .vs/
 *.user

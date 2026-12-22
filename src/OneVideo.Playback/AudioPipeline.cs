@@ -318,7 +318,7 @@ internal sealed class AudioPipeline : IDisposable
     }
 
     // WAVE channel order: front left and right, centre, low frequency, then surrounds (ITU-R BS.775 weights; LFE is left out).
-    private static (float Left, float Right) Downmix(ReadOnlySpan<float> f)
+    internal static (float Left, float Right) Downmix(ReadOnlySpan<float> f)
     {
         const float Half = 0.70710678f;
         switch (f.Length)

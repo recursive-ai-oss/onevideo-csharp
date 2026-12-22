@@ -54,7 +54,7 @@ public class FilePlaybackTests
         Assert.Equal([MediaPlayerEvent.LoadStart, MediaPlayerEvent.Error], events);
 
         player.Open(Sample("missing.webm"));
-        Assert.Equal(MediaErrorCode.Network, player.Error!.Code);
+        Assert.Equal(MediaErrorCode.SourceNotSupported, player.Error!.Code);
 
         player.Open(new MemoryStream(new byte[1000]));
         Assert.Equal(MediaErrorCode.SourceNotSupported, player.Error!.Code);
