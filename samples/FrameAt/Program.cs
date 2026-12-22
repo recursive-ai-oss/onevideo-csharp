@@ -7,6 +7,7 @@ using System.Text;
 using RecursiveAI.OneVideo;
 using RecursiveAI.OneVideo.H264;
 using RecursiveAI.OneVideo.Playback;
+using RecursiveAI.OneVideo.Vp9;
 
 if (args.Length != 3 || !double.TryParse(args[1], CultureInfo.InvariantCulture, out double seconds) || !double.IsFinite(seconds))
 {
@@ -17,6 +18,7 @@ if (args.Length != 3 || !double.TryParse(args[1], CultureInfo.InvariantCulture, 
 var decoders = new VideoDecoderRegistry();
 
 decoders.Register(new Vp8DecoderFactory());
+decoders.Register(new Vp9DecoderFactory());
 decoders.Register(new H264DecoderFactory());
 using var player = new MediaPlayer(new MediaPlayerOptions
 {
