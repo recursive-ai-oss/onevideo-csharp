@@ -5,7 +5,7 @@ namespace RecursiveAI.OneVideo.Tests.Playback.Media;
 
 /// <summary>
 /// Sessions as an adaptive player makes them, with segments ffmpeg wrote: two qualities each of video and sound, in fragmented
-/// MP4 (H.264, AAC) and WebM (VP9, Opus). Video is decoded by this library's decoders and, to say which frame is which, by a
+/// MP4 (H.264 or AV1, AAC) and WebM (VP9 or AV1, Opus). Video is decoded by this library's decoders and, to say which frame is which, by a
 /// stand-in that draws each packet's time; sound is decoded by OneAudio.
 /// </summary>
 public sealed class RecordedSessionTests
@@ -15,7 +15,13 @@ public sealed class RecordedSessionTests
     private static byte[] Data(string name) =>
         File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Playback", "MediaSource", "Data", name));
 
-    private static string VideoType(string codec) => codec == "h264" ? "video/mp4; codecs=\"avc1.4d400c\"" : "video/webm; codecs=\"vp9\"";
+    private static string VideoType(string codec) => codec switch
+    {
+        "h264" => "video/mp4; codecs=\"avc1.4d400c\"",
+        "av1mp4" => "video/mp4; codecs=\"av01.0.00M.08\"",
+        "av1webm" => "video/webm; codecs=\"av01.0.00M.08\"",
+        _ => "video/webm; codecs=\"vp9\"",
+    };
 
     private static string AudioType(string codec) => codec == "aac" ? "audio/mp4; codecs=\"mp4a.40.2\"" : "audio/webm; codecs=\"opus\"";
 
@@ -29,6 +35,7 @@ public sealed class RecordedSessionTests
         var decoders = new VideoDecoderRegistry();
         decoders.Register(real ? new RecursiveAI.OneVideo.H264.H264DecoderFactory() : new FakeCodecFactory(VideoCodec.H264));
         decoders.Register(real ? new RecursiveAI.OneVideo.Vp9.Vp9DecoderFactory() : new FakeCodecFactory(VideoCodec.Vp9));
+        decoders.Register(real ? new RecursiveAI.OneVideo.Av1.Av1DecoderFactory() : new FakeCodecFactory(VideoCodec.Av1));
         return decoders;
     }
 
@@ -37,6 +44,10 @@ public sealed class RecordedSessionTests
     [InlineData("vp9", "opus", false)]
     [InlineData("h264", "aac", true)]
     [InlineData("vp9", "opus", true)]
+    [InlineData("av1mp4", "aac", false)]
+    [InlineData("av1webm", "opus", false)]
+    [InlineData("av1mp4", "aac", true)]
+    [InlineData("av1webm", "opus", true)]
     public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec, bool realDecoder)
     {
         VideoDecoderRegistry decoders = Decoders(realDecoder);
