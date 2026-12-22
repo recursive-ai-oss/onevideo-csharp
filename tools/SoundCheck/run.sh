@@ -14,6 +14,18 @@ shift 2
 scenarios=${*:-drift seek underrun unplug kill-server}
 project=$(cd "$(dirname "$0")" && pwd)
 
+# A session can mount folders under its own directories, and deleting through a mount removes the files behind it.
+# So unmount first, and leave the directory alone if anything is still mounted or the mounts can't be read.
+mounts_under() { awk -v d="$1/" 'index($5 "/", d) == 1 { print $5 }' /proc/self/mountinfo; }
+remove_session() {
+    mounts=$(mounts_under "$1") || { echo "left $1: can't read the mounts" >&2; return 1; }
+    for mount in $(echo "$mounts" | sort -r); do
+        fusermount3 -u "$mount" 2>/dev/null || fusermount -u "$mount" 2>/dev/null || umount "$mount" 2>/dev/null || true
+    done
+    mounts=$(mounts_under "$1") && [ -z "$mounts" ] || { echo "left $1: still mounted: $mounts" >&2; return 1; }
+    rm -rf --one-file-system "$1"
+}
+
 if [ -z "${SOUNDCHECK_PRIVATE:-}" ]; then
     for tool in pipewire pipewire-pulse wireplumber pactl parec dbus-run-session; do
         command -v $tool >/dev/null || { echo "missing: $tool" >&2; exit 2; }
@@ -25,17 +37,18 @@ if [ -z "${SOUNDCHECK_PRIVATE:-}" ]; then
     for file in h264-aac.mp4 vp9-opus.webm; do
         for scenario in $scenarios; do
             private=$(mktemp -d)
-            mkdir -p "$private/run" "$private/config/wireplumber/wireplumber.conf.d" "$private/state" "$private/home"
+            mkdir -p "$private/run" "$private/config/wireplumber/wireplumber.conf.d" "$private/state" "$private/data" "$private/cache" "$private/home"
             chmod 700 "$private" "$private/run"
             echo "=== $file $scenario"
             env -u PIPEWIRE_REMOTE -u PULSE_SINK \
                 SOUNDCHECK_PRIVATE=1 XDG_RUNTIME_DIR="$private/run" PIPEWIRE_RUNTIME_DIR="$private/run" \
                 XDG_CONFIG_HOME="$private/config" XDG_STATE_HOME="$private/state" \
+                XDG_DATA_HOME="$private/data" XDG_CACHE_HOME="$private/cache" \
                 PULSE_SERVER="unix:$private/run/pulse/native" DOTNET_CLI_HOME="${DOTNET_CLI_HOME:-$HOME}" \
                 HOME="$private/home" private="$private" GVFS_DISABLE_FUSE=1 \
                 timeout 300 dbus-run-session -- sh "$project/run.sh" "$media" "$out" $file $scenario || { echo "exit $?"; status=1; }
             cp "$private/server.log" "$out/$file.$scenario.server.log" 2>/dev/null || true
-            rm -rf "$private" 2>/dev/null || true
+            remove_session "$private" || status=1
         done
     done
     exit $status
