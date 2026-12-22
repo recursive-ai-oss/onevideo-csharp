@@ -1,0 +1,263 @@
+using RecursiveAI.OneVideo.H264;
+using RecursiveAI.OneVideo.Tests.Conformance;
+using static RecursiveAI.OneVideo.Tests.H264.Mp4Tests;
+
+namespace RecursiveAI.OneVideo.Tests.H264;
+
+/// <summary>The decoder's behaviour around the stream: order, delay, seeking, size changes, refusals and allocation.</summary>
+public sealed class DecoderTests
+{
+    private static IVideoDecoder Create() =>
+        new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), VideoDecoderOptions.Default);
+
+    // An Annex B stream with a keyframe every ten frames, and the checksum of each frame.
+    private static (TestPacket[] Packets, string[] Checksums) Encode(Scratch scratch, string name, string size, int frames, string options)
+    {
+        string file = scratch.Path(name + ".h264");
+        Ffmpeg.Run($"-f lavfi -i testsrc2=size={size}:rate=30 -frames:v {frames} -pix_fmt yuv420p -c:v libx264 {options} -f h264 {file}");
+        return ([.. PacketReaders.AnnexB(File.ReadAllBytes(file))], Ffmpeg.FrameChecksums(file));
+    }
+
+    // Sends one packet and returns the checksums and timestamps of the frames it releases.
+    private static List<(string Md5, TimeSpan Time, VideoRect Visible)> Send(IVideoDecoder decoder, TestPacket packet)
+    {
+        VideoPacket view = new(packet.Data, packet.Timestamp);
+        Assert.True(decoder.TrySend(view));
+        return Receive(decoder);
+    }
+
+    private static List<(string Md5, TimeSpan Time, VideoRect Visible)> Receive(IVideoDecoder decoder)
+    {
+        List<(string, TimeSpan, VideoRect)> frames = [];
+        while (decoder.TryReceive(out VideoFrame? frame))
+        {
+            using (frame)
+            {
+                Assert.False(frame.IsCorrupt);
+                using MemoryStream bytes = new();
+                ConformanceHarness.Write(frame, bytes);
+                frames.Add((Convert.ToHexStringLower(System.Security.Cryptography.MD5.HashData(bytes.ToArray())), frame.Timestamp, frame.Visible));
+            }
+        }
+
+        return frames;
+    }
+
+    [Fact]
+    public void WithoutReorderingEveryPacketReleasesItsFrame()
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, string[] checksums) = Encode(scratch, "p", "320x240", 25, "-bf 0 -g 10");
+        using IVideoDecoder decoder = Create();
+        for (int i = 0; i < packets.Length; i++)
+        {
+            var frames = Send(decoder, packets[i]);
+            Assert.Equal(checksums[i], Assert.Single(frames).Md5);
+        }
+    }
+
+    [Fact]
+    public void ReorderingDelaysNoMoreThanTheStreamDeclares()
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, string[] checksums) = Encode(scratch, "b", "320x240", 40, "-bf 2 -g 20 -x264-params b-pyramid=none:b-adapt=0");
+        using IVideoDecoder decoder = Create();
+        List<string> output = [];
+        for (int i = 0; i < packets.Length; i++)
+        {
+            output.AddRange(Send(decoder, packets[i]).Select(f => f.Md5));
+
+            // max_num_reorder_frames is 1 without a B pyramid.
+            Assert.InRange(output.Count, i, i + 1);
+        }
+
+        decoder.Drain();
+        output.AddRange(Receive(decoder).Select(f => f.Md5));
+        Assert.Equal(checksums, output);
+    }
+
+    [Fact]
+    public void DrainReleasesEverythingAndFlushStartsAgain()
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, string[] checksums) = Encode(scratch, "s", "320x240", 30, "-bf 3 -x264-params keyint=10:min-keyint=10:scenecut=0:open-gop=0");
+        using IVideoDecoder decoder = Create();
+        foreach (TestPacket packet in packets.Take(17))
+        {
+            Send(decoder, packet);
+        }
+
+        // A seek: what was waiting is gone, and decoding resumes at a keyframe.
+        decoder.Flush();
+        Assert.False(decoder.TryReceive(out _));
+        List<(string Md5, TimeSpan Time, VideoRect Visible)> after = [];
+        foreach (TestPacket packet in packets.Skip(20))
+        {
+            after.AddRange(Send(decoder, packet));
+        }
+
+        decoder.Drain();
+        after.AddRange(Receive(decoder));
+        Assert.Equal(checksums[20..], after.Select(f => f.Md5));
+        Assert.Throws<InvalidOperationException>(() => decoder.TrySend(new VideoPacket(packets[0].Data, default)));
+        decoder.Flush();
+        Send(decoder, packets[0]);
+    }
+
+    [Fact]
+    public void TimestampsComeOutInPresentationOrder()
+    {
+        using Scratch scratch = new();
+        string file = scratch.Path("t.mp4");
+        Ffmpeg.Run($"-f lavfi -i testsrc2=size=160x128:rate=25 -frames:v 30 -pix_fmt yuv420p -c:v libx264 -bf 3 {file}");
+        using OneMedia.IsoBmff.IsoBmffDemuxer demuxer = OneMedia.IsoBmff.IsoBmffDemuxer.Open(OneMedia.FileMediaSource.Open(file));
+        using IVideoDecoder decoder = new H264DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.H264) { Data = demuxer.Tracks[0].Configuration.Data.ToArray() }, VideoDecoderOptions.Default);
+        List<TimeSpan> times = [];
+        foreach (TestPacket packet in Mp4Tests.Packets(demuxer))
+        {
+            times.AddRange(Send(decoder, packet).Select(f => f.Time));
+        }
+
+        decoder.Drain();
+        times.AddRange(Receive(decoder).Select(f => f.Time));
+        Assert.Equal(30, times.Count);
+        Assert.Equal(times.Order(), times);
+        Assert.Equal(30, times.Distinct().Count());
+    }
+
+    [Fact]
+    public void ResolutionMayChangeMidStream()
+    {
+        using Scratch scratch = new();
+        (TestPacket[] small, string[] smallSums) = Encode(scratch, "a", "178x98", 12, "-bf 2 -g 10");
+        (TestPacket[] large, string[] largeSums) = Encode(scratch, "c", "640x360", 12, "-bf 2 -g 10");
+        using IVideoDecoder decoder = Create();
+        List<(string Md5, TimeSpan Time, VideoRect Visible)> output = [];
+        foreach (TestPacket packet in small.Concat(large).Concat(small))
+        {
+            VideoPacket view = new(packet.Data, packet.Timestamp);
+            while (!decoder.TrySend(view))
+            {
+                output.AddRange(Receive(decoder));
+            }
+
+            output.AddRange(Receive(decoder));
+        }
+
+        decoder.Drain();
+        output.AddRange(Receive(decoder));
+        Assert.Equal([.. smallSums, .. largeSums, .. smallSums], output.Select(f => f.Md5));
+        Assert.Equal(new VideoRect(0, 0, 178, 98), output[0].Visible);
+        Assert.Equal(new VideoRect(0, 0, 640, 360), output[12].Visible);
+    }
+
+    [Theory]
+    [InlineData("-pix_fmt yuv444p", "H.264 4:4:4 chroma")]
+    [InlineData("-pix_fmt yuv422p", "H.264 4:2:2 chroma")]
+    [InlineData("-pix_fmt yuv420p10le", "H.264 10-bit video (High 10 and above)")]
+    [InlineData("-pix_fmt gray", "H.264 monochrome")]
+    [InlineData("-pix_fmt yuv420p -x264-params interlaced=1", "H.264 interlaced coding (MBAFF)")]
+    public void UnsupportedStreamsAreRefusedByName(string options, string feature)
+    {
+        using Scratch scratch = new();
+        string file = scratch.Path("u.mp4");
+        Ffmpeg.Run($"-f lavfi -i testsrc2=size=160x128:rate=30 -frames:v 3 -c:v libx264 {options} {file}");
+        using OneMedia.IsoBmff.IsoBmffDemuxer demuxer = OneMedia.IsoBmff.IsoBmffDemuxer.Open(OneMedia.FileMediaSource.Open(file));
+        byte[] record = demuxer.Tracks[0].Configuration.Data.ToArray();
+        UnsupportedVideoException refusal = Assert.Throws<UnsupportedVideoException>(() =>
+            new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264) { Data = record }, VideoDecoderOptions.Default));
+        Assert.Equal(feature, refusal.Feature);
+    }
+
+    [Fact]
+    public void PicturesBeyondTheLimitsAreRefused()
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, _) = Encode(scratch, "l", "640x360", 1, "");
+        using IVideoDecoder decoder = new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), new VideoDecoderOptions { MaxWidth = 320 });
+        Assert.Throws<VideoLimitExceededException>(() => decoder.TrySend(new VideoPacket(packets[0].Data, default)));
+    }
+
+    [Fact]
+    public void JoiningPartWayMarksFramesUntilTheNextKeyframe()
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, string[] checksums) = Encode(scratch, "j", "320x240", 20, "-bf 0 -x264-params keyint=10:min-keyint=10:scenecut=0");
+        using IVideoDecoder decoder = Create();
+
+        // Packet 0 carries the parameter sets; drop the pictures between it and packet 3.
+        List<bool> corrupt = [];
+        byte[] parameters = packets[0].Data[..packets[0].Data.AsSpan().IndexOf((ReadOnlySpan<byte>)[0, 0, 1, 0x65])];
+        decoder.TrySend(new VideoPacket(parameters, default));
+        for (int i = 3; i < packets.Length; i++)
+        {
+            Assert.True(decoder.TrySend(new VideoPacket(packets[i].Data, default)));
+            Assert.True(decoder.TryReceive(out VideoFrame? frame));
+            using (frame)
+            {
+                corrupt.Add(frame.IsCorrupt);
+            }
+        }
+
+        Assert.All(corrupt.Take(7), Assert.True);
+        Assert.All(corrupt.Skip(7), Assert.False);
+        Assert.Equal(checksums.Length - 3, corrupt.Count);
+    }
+
+    [Theory]
+    [InlineData("-bf 3 -x264-params keyint=12:ref=4:weightp=2:direct=temporal:repeat-headers=1")]
+    [InlineData("-profile:v baseline -g 12 -slices 4")]
+    public void SteadyStateDecodingAllocatesNothing(string options)
+    {
+        using Scratch scratch = new();
+        (TestPacket[] packets, _) = Encode(scratch, "m", "320x240", 48, options);
+        using IVideoDecoder decoder = Create();
+        long allocated = 0;
+        for (int pass = 0; pass < 4; pass++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            foreach (TestPacket packet in packets)
+            {
+                VideoPacket view = new(packet.Data, packet.Timestamp);
+                while (!decoder.TrySend(view))
+                {
+                    DiscardOne(decoder);
+                }
+
+                while (decoder.TryReceive(out VideoFrame? frame))
+                {
+                    frame.Dispose();
+                }
+            }
+
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.Equal(0, allocated);
+    }
+
+    private static void DiscardOne(IVideoDecoder decoder)
+    {
+        Assert.True(decoder.TryReceive(out VideoFrame? frame));
+        frame.Dispose();
+    }
+
+    [Fact]
+    public void FactoryAnswersForWhatItDecodes()
+    {
+        H264DecoderFactory factory = new();
+        Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.H264)));
+        foreach (int profile in (int[])[66, 77, 100])
+        {
+            Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = profile, Level = 51, BitDepth = 8, Width = 3840, Height = 2160 }));
+        }
+
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = 110 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = 88 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { BitDepth = 10 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Subsampling = ChromaSubsampling.Yuv444 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Width = 16384, Height = 16384 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9)));
+    }
+}
