@@ -9,7 +9,12 @@ internal sealed class VideoPipeline : IDisposable
     private const int MaxConsecutiveErrors = 30;
 
     private readonly IVideoFeed _feed;
-    private readonly IVideoDecoder _decoder;
+    private readonly Func<VideoCodecConfiguration, IVideoDecoder>? _createDecoder;
+    private IVideoDecoder _decoder;
+    private VideoCodecConfiguration _configuration;
+    private bool _restarting;
+    private TimeSpan? _lastPushed;
+    private TimeSpan? _skipThrough; // after a restart, frames up to here have been delivered already
     private readonly Lock _lock = new();
     private readonly VideoFrame[] _queue;
     private int _head;
@@ -48,8 +53,10 @@ internal sealed class VideoPipeline : IDisposable
     private bool _taken;
     private long _dropped;
 
-    public VideoPipeline(IVideoFeed feed, IVideoDecoder decoder, int capacity)
+    public VideoPipeline(IVideoFeed feed, IVideoDecoder decoder, int capacity, Func<VideoCodecConfiguration, IVideoDecoder>? createDecoder = null)
     {
+        _createDecoder = createDecoder;
+        _configuration = feed.Configuration;
         _feed = feed;
         _decoder = decoder;
         _queue = new VideoFrame[Math.Max(2, capacity)];
@@ -238,8 +245,14 @@ internal sealed class VideoPipeline : IDisposable
 
         if (seek)
         {
+            if (_restarting)
+            {
+                SwitchDecoder();
+            }
+
             _decoder.Flush();
             _feed.Seek(_workingTarget);
+            _lastPushed = _skipThrough = null;
             _candidate?.Dispose();
             _candidate = null;
             _prerolling = _workingPrecision == SeekPrecision.Exact;
@@ -261,6 +274,13 @@ internal sealed class VideoPipeline : IDisposable
             return true;
         }
 
+        if (_restarting)
+        {
+            SwitchDecoder();
+            _skipThrough = _lastPushed;
+            return true;
+        }
+
         if (_draining)
         {
             Finish();
@@ -274,6 +294,13 @@ internal sealed class VideoPipeline : IDisposable
             if (status == FeedStatus.Waiting)
             {
                 return false;
+            }
+
+            if (status == FeedStatus.Restart)
+            {
+                _decoder.Drain();
+                _restarting = true;
+                return true;
             }
 
             if (status == FeedStatus.Ended)
@@ -319,6 +346,12 @@ internal sealed class VideoPipeline : IDisposable
             Interlocked.Increment(ref _corrupt);
         }
 
+        if (_skipThrough is { } delivered && frame.Timestamp <= delivered)
+        {
+            frame.Dispose();
+            return;
+        }
+
         TimeSpan duration = frame.Duration > TimeSpan.Zero ? frame.Duration : frame.Timestamp - _previousTimestamp;
         _previousTimestamp = frame.Timestamp;
         lock (_lock)
@@ -359,6 +392,26 @@ internal sealed class VideoPipeline : IDisposable
         Push(frame);
     }
 
+    // The drained decoder is made ready for what follows: replaced if the configuration changed, else flushed.
+    private void SwitchDecoder()
+    {
+        _restarting = false;
+        VideoCodecConfiguration configuration = _feed.Configuration;
+        if (ReferenceEquals(configuration, _configuration) || _createDecoder is null)
+        {
+            _decoder.Flush();
+        }
+        else
+        {
+            IVideoDecoder decoder = _createDecoder(configuration);
+            _decoder.Dispose();
+            _decoder = decoder;
+            _configuration = configuration;
+        }
+
+        _needKeyframe = true;
+    }
+
     private void Finish()
     {
         if (_candidate is not null)
@@ -387,6 +440,7 @@ internal sealed class VideoPipeline : IDisposable
                 return;
             }
 
+            _lastPushed = frame.Timestamp;
             _resolved ??= _workingPrecision == SeekPrecision.Keyframe ? frame.Timestamp : _workingTarget;
             _queue[(_head + _count) % _queue.Length] = frame;
             _count++;

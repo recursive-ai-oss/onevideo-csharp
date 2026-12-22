@@ -29,21 +29,8 @@ internal sealed class FileVideoFeed : IVideoFeed
             _demuxer.SetTrackEnabled(other.Index, other.Index == track.Index);
         }
 
-        VideoTrackInfo info = track.Video ?? default;
-        var color = track.DescribeCodec()?.Color;
-        Configuration = new VideoCodecConfiguration(new VideoCodec(track.Codec.Name))
-        {
-            Data = track.Configuration.Data,
-            Width = info.Width,
-            Height = info.Height,
-            PixelAspectRatio = info.PixelAspectNumerator > 0 && info.PixelAspectDenominator > 0
-                ? new PixelAspectRatio(info.PixelAspectNumerator, info.PixelAspectDenominator)
-                : PixelAspectRatio.Square,
-            Color = color is { IsSignalled: true } c
-                ? new VideoColorDescription((ColorPrimaries)c.Primaries, (TransferCharacteristics)c.Transfer, (MatrixCoefficients)c.Matrix, c.FullRange)
-                : VideoColorDescription.Unspecified,
-        };
-        RotationDegrees = info.RotationDegrees;
+        Configuration = MediaTracks.VideoConfiguration(track);
+        RotationDegrees = track.Video?.RotationDegrees ?? 0;
     }
 
     public VideoCodecConfiguration Configuration { get; }
