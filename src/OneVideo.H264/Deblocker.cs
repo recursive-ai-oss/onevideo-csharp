@@ -6,9 +6,13 @@ namespace RecursiveAI.OneVideo.H264;
 /// <summary>The deblocking filter of clause 8.7, applied macroblock by macroblock in decoding order.</summary>
 internal static unsafe class Deblocker
 {
-    public static void FilterPicture(PictureState state, DecodedPicture picture, int chromaQpOffsetCb, int chromaQpOffsetCr)
+    /// <summary>
+    /// Filters the macroblock rows not yet filtered, up to but not including <paramref name="end"/>. A row may only be filtered
+    /// once the row below it has been predicted, which reads its unfiltered samples.
+    /// </summary>
+    public static void FilterRows(PictureState state, DecodedPicture picture, int end, int chromaQpOffsetCb, int chromaQpOffsetCr)
     {
-        for (int y = 0; y < state.HeightInMbs; y++)
+        for (int y = state.DeblockedRows; y < end; y++, state.DeblockedRows++)
         {
             for (int x = 0; x < state.WidthInMbs; x++)
             {

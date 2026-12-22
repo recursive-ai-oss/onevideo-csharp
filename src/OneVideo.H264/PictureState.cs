@@ -52,6 +52,12 @@ internal sealed class PictureState
 
     public int WidthInMbs;
     public int HeightInMbs;
+
+    /// <summary>How many macroblocks, counted from the first without a gap, have been decoded.</summary>
+    public int Decoded;
+
+    /// <summary>How many macroblock rows, counted from the top, have been deblocked.</summary>
+    public int DeblockedRows;
     public MacroblockInfo[] Info = [];
     public byte[] NonZero = [];
 
@@ -83,5 +89,7 @@ internal sealed class PictureState
         }
 
         Slices.Clear();
+        Decoded = 0;
+        DeblockedRows = 0;
     }
 }

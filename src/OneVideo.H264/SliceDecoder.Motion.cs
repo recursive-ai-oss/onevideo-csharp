@@ -81,11 +81,16 @@ internal sealed unsafe partial class SliceDecoder
 
     private void Fill(int list, int x, int y, int width, int height, int reference, Mv mv)
     {
-        for (int row = y; row < y + height; row++)
+        sbyte[] references = _referenceCache;
+        Mv[] motion = _motionCache;
+        int at = (list * CacheSize) + CacheIndex(x, y);
+        for (int row = 0; row < height; row++, at += CacheStride)
         {
-            int at = (list * CacheSize) + CacheIndex(x, row);
-            _referenceCache.AsSpan(at, width).Fill((sbyte)reference);
-            _motionCache.AsSpan(at, width).Fill(mv);
+            for (int column = 0; column < width; column++)
+            {
+                references[at + column] = (sbyte)reference;
+                motion[at + column] = mv;
+            }
         }
     }
 
@@ -407,6 +412,13 @@ internal sealed unsafe partial class SliceDecoder
     private void CompensateMotion()
     {
         int parts = PartitionCount;
+        if (parts == 4 && _sps.Direct8x8Inference && QuadrantsMoveAlike())
+        {
+            // One block of 16x16 predicts the same samples as its four quadrants, in a quarter of the calls.
+            CompensateBlock(0, 0, 4, 4);
+            return;
+        }
+
         for (int i = 0; i < parts; i++)
         {
             (int x, int y, int w, int h) = PartitionRectangle(i);
@@ -434,6 +446,33 @@ internal sealed unsafe partial class SliceDecoder
                 CompensateBlock(sx, sy, sw, sh);
             }
         }
+    }
+
+    /// <summary>Whether the four 8x8 quadrants are all direct and share references and vectors.</summary>
+    private bool QuadrantsMoveAlike()
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            if (_direction[i] != DirectPrediction)
+            {
+                return false;
+            }
+        }
+
+        for (int list = 0; list < 2; list++)
+        {
+            int first = (list * CacheSize) + CacheIndex(0, 0);
+            for (int quadrant = 1; quadrant < 4; quadrant++)
+            {
+                int at = (list * CacheSize) + CacheIndex((quadrant & 1) * 2, (quadrant >> 1) * 2);
+                if (_referenceCache[at] != _referenceCache[first] || (_referenceCache[at] >= 0 && _motionCache[at] != _motionCache[first]))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Predicts a rectangle of 4x4 blocks that share their motion.</summary>
