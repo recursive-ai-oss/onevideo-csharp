@@ -612,11 +612,11 @@ public sealed partial class MediaPlayer : IDisposable
         if (duration is not null)
         {
             Raise(MediaPlayerEvent.DurationChange);
+        }
+
         if (_mse is not null)
         {
             _events.Enqueue(new Pending(null, Activations: true));
-        }
-
         }
 
         if (_video is not null)

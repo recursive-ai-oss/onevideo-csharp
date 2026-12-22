@@ -47,7 +47,7 @@ public sealed class MediaTypeSupport
 
     /// <summary>
     /// The pixels a second the host has measured its decoder to manage for a format, for <see cref="DecodingInfo"/>; null, or a
-    /// result of 0, assumes 1080p at 60 frames a second, and for AV1 that nothing is smooth.
+    /// result of 0, assumes 1080p at 60 frames a second.
     /// </summary>
     public Func<VideoFormatQuery, double>? MeasuredPixelRate { get; init; }
 
@@ -107,10 +107,7 @@ public sealed class MediaTypeSupport
             {
                 VideoFormatQuery query = kind.Video with { Width = video.Width, Height = video.Height };
                 supported = _decoders.IsSupported(query);
-                // The AV1 decoder is far from real time at HD (about 7 frames a second at 1080p), so it is not called smooth
-                // at any size unless the host has measured it: a site given a choice then takes H.264 or VP9.
-                double rate = MeasuredPixelRate?.Invoke(query) is double measured and > 0 ? measured
-                    : query.Codec == VideoCodec.Av1 ? 0 : AssumedPixelRate;
+                double rate = MeasuredPixelRate?.Invoke(query) is double measured and > 0 ? measured : AssumedPixelRate;
                 smooth = (double)video.Width * video.Height * video.Framerate <= rate;
             }
             else

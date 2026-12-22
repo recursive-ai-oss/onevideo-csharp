@@ -110,9 +110,10 @@ public sealed class MediaTypeSupportTests
         }
 
         var small = new VideoMediaConfiguration("video/mp4; codecs=\"av01.0.00M.08\"", 256, 144, 100_000, 30);
-        Assert.Equal(new MediaDecodingInfo(true, false, false), av1.DecodingInfo(small));
-        Assert.Equal(new MediaDecodingInfo(true, false, false), av1.DecodingInfo(small with { Width = 1920, Height = 1080 }));
-        Assert.True(new MediaTypeSupport(real) { MeasuredPixelRate = static _ => 1920.0 * 1080 * 30 }.DecodingInfo(small).Smooth);
+        Assert.Equal(new MediaDecodingInfo(true, true, false), av1.DecodingInfo(small));
+        Assert.True(av1.DecodingInfo(small with { Width = 1920, Height = 1080 }).Smooth);
+        Assert.False(av1.DecodingInfo(small with { Width = 3840, Height = 2160, Framerate = 60 }).Smooth);
+        Assert.False(new MediaTypeSupport(real) { MeasuredPixelRate = static _ => 1000 }.DecodingInfo(small).Smooth);
 
         var decoders = new VideoDecoderRegistry();
         decoders.Register(new Factory(VideoCodec.Vp9));
