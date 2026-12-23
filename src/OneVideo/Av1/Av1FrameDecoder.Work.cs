@@ -212,6 +212,22 @@ internal sealed partial class Av1FrameDecoder
         FrameHeader h = job.Header;
         RefPicture picture = job.Picture;
         bool afresh = h.FrameType == KeyFrame;
+        if (h.ShowFrame)
+        {
+            SettleHeld(timestamp, duration);
+
+            // Nothing will refer to this frame, so whether to decode it can wait for the next one.
+            if (h.RefreshFrameFlags == 0 && _operatingPointIdc == 0 && !OutputAllLayers && IsOver(timestamp, duration)
+                && (_held is null || timestamp >= _held.Timestamp))
+            {
+                Av1Output deferred = NewShown(picture, timestamp, duration, h.FilmGrain);
+                deferred.Deferred = job;
+                deferred.StartsAfresh = afresh;
+                Hold(deferred);
+                return;
+            }
+        }
+
         lock (_threads.Sync)
         {
             for (int i = 0; i < NumRefFrames; i++)
@@ -245,6 +261,7 @@ internal sealed partial class Av1FrameDecoder
             _jobs.Add(job);
         }
 
+        DecodedFrames++;
         _threads.Run();
 
         // On the calling thread the frame is decoded by now, so its error belongs to this call.
@@ -281,6 +298,7 @@ internal sealed partial class Av1FrameDecoder
     {
         FrameHeader h = Header;
         RefPicture shown = Slots[h.FrameToShowMapIdx]!;
+        SettleHeld(timestamp, duration);
         Av1Output output = NewShown(shown, timestamp, duration, h.FilmGrain);
         if (h.FrameType == KeyFrame)
         {
@@ -339,11 +357,24 @@ internal sealed partial class Av1FrameDecoder
 
     private void Enqueue(Av1Output output)
     {
+        if (IsOver(output.Timestamp, output.Duration))
+        {
+            Hold(output);
+        }
+        else
+        {
+            Queue(output);
+        }
+    }
+
+    private void Queue(Av1Output output)
+    {
         if (output.Grain.ApplyGrain)
         {
             try
             {
                 StartGrain(output);
+                GrainedFrames++;
             }
             catch
             {
@@ -361,8 +392,84 @@ internal sealed partial class Av1FrameDecoder
         }
     }
 
+    private bool IsOver(TimeSpan timestamp, TimeSpan duration) =>
+        _skipTo is { } time && timestamp <= time && (duration <= TimeSpan.Zero || timestamp + duration <= time);
+
+    // Keeps the latest frame that is over by the time to skip to, and lets go of the other.
+    private void Hold(Av1Output output)
+    {
+        if (_held is { } held)
+        {
+            if (output.Timestamp < held.Timestamp)
+            {
+                Release(output);
+                return;
+            }
+
+            Release(held);
+        }
+
+        _held = output;
+    }
+
+    // Before a shown frame: the one held back is wanted if this one is past the time, and is superseded if this one covers it.
+    private void SettleHeld(TimeSpan timestamp, TimeSpan duration)
+    {
+        if (_held is not { } held || IsOver(timestamp, duration))
+        {
+            return;
+        }
+
+        if (timestamp > _skipTo || timestamp < held.Timestamp)
+        {
+            GiveOutHeld();
+        }
+        else
+        {
+            _held = null;
+            Release(held);
+        }
+    }
+
+    // Decodes the held frame if that was put off, and queues it. Its error comes from TryReceive.
+    private void GiveOutHeld()
+    {
+        if (_held is not { } held)
+        {
+            return;
+        }
+
+        _held = null;
+        if (held.Deferred is { } job)
+        {
+            held.Deferred = null;
+            Av1Output report = NewOutput(held.Picture);
+            report.StartsAfresh = held.StartsAfresh;
+            _outputs.Enqueue(report);
+            lock (_threads.Sync)
+            {
+                _jobs.Add(job);
+            }
+
+            DecodedFrames++;
+            _threads.Run();
+        }
+
+        Queue(held);
+    }
+
     private void Release(Av1Output output)
     {
+        if (output.Deferred is { } job)
+        {
+            output.Deferred = null;
+            lock (_threads.Sync)
+            {
+                job.Picture.Job = null;
+                Release(job);
+            }
+        }
+
         ReleaseGrain(output);
         output.Frame?.Dispose();
         output.Frame = null;
@@ -868,12 +975,19 @@ internal sealed partial class Av1FrameDecoder
     public void Drain()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        GiveOutHeld();
         _draining = true;
     }
 
     private void AbandonFrame()
     {
         AbandonJob();
+        if (_held is not null)
+        {
+            Release(_held);
+            _held = null;
+        }
+
         if (_pending is not null)
         {
             Release(_pending);
@@ -921,6 +1035,7 @@ internal sealed partial class Av1FrameDecoder
         _queued = 0;
         ResetReferences();
         _draining = false;
+        _skipTo = null;
         _threads.Resume();
     }
 

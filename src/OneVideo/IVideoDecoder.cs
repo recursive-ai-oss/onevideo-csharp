@@ -83,6 +83,16 @@ public interface IVideoDecoder : IDisposable
     /// </summary>
     bool TryReceive([NotNullWhen(true)] out VideoFrame? frame);
 
+    /// <summary>
+    /// For an exact seek: of the frames that are over by <paramref name="time"/>, only the latest is wanted, and not even that one
+    /// when a later frame is showing at the time. A decoder may leave out the others, and the work on them that nothing else needs, and may hold the latest until it sees the next; a frame is
+    /// over when its timestamp and duration, if it has one, do not reach past the time. Call it after <see cref="Flush"/>, which
+    /// cancels it, and before the first packet. The default does nothing, and every frame is then given out.
+    /// </summary>
+    void SkipTo(TimeSpan time)
+    {
+    }
+
     /// <summary>Marks the end of the stream. <see cref="Flush"/> before sending again.</summary>
     void Drain();
 

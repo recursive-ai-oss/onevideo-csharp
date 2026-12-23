@@ -54,6 +54,8 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     // The frame whose tile groups are arriving, the temporal unit's picture to show, and the pictures queued to show.
     private Av1FrameJob? _job;
     private Av1Output? _pending;
+    private TimeSpan? _skipTo;
+    private Av1Output? _held; // the latest frame over by _skipTo, until the next shows whether it is the one wanted
     private int _queued;
     private long _packet;
     private int _depth;
@@ -181,6 +183,17 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
         _operatingPointIdc = parsed.OperatingPointIdc[0];
     }
 
+    /// <summary>Frames put through decoding and through film grain, for tests of what a skip leaves out.</summary>
+    internal int DecodedFrames { get; private set; }
+
+    internal int GrainedFrames { get; private set; }
+
+    public void SkipTo(TimeSpan time)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _skipTo = time;
+    }
+
     public bool TrySend(in VideoPacket packet)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -217,6 +230,9 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
         {
             if (!complete)
             {
+                // A frame held back came before the damage.
+                AbandonJob();
+                GiveOutHeld();
                 AbandonFrame();
                 ResetReferences();
             }
