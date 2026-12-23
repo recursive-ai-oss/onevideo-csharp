@@ -13,6 +13,8 @@ internal sealed class OneMediaSegmentStream(bool webm, MediaLimits limits) : ISe
 
     public PacketView Current => _parser.Current;
 
+    public ReadOnlySpan<byte> Alpha => _parser.LastBlockAdditional;
+
     public void Append(ReadOnlySpan<byte> data) => _parser.Append(data);
 
     public SegmentStreamEvent Read() => _parser.Read() switch

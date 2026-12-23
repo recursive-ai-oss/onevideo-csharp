@@ -97,7 +97,7 @@ internal sealed class FileVideoFeed : IVideoFeed
             }
 
             MediaTime back = MediaTime.FromTimeSpan(landed.ToTimeSpan() - TimeSpan.FromMilliseconds(1));
-            if (!found || _alphaLength == 0 || IsAlphaKeyframe())
+            if (!found || _alphaLength == 0 || IsAlphaKeyframe(_track.Codec, _alpha))
             {
                 _demuxer.Seek(target);
                 return;
@@ -116,10 +116,10 @@ internal sealed class FileVideoFeed : IVideoFeed
     public void Dispose() => _file.Dispose();
 
     // The frame type bit of the VP8 frame tag (RFC 6386 9.1) and of the VP9 profile 0 uncompressed header (6.2).
-    private bool IsAlphaKeyframe() => _track.Codec.Name switch
+    internal static bool IsAlphaKeyframe(RecursiveAI.OneMedia.CodecId codec, ReadOnlySpan<byte> alpha) => codec.Name switch
     {
-        "vp8" => (_alpha[0] & 1) == 0,
-        "vp9" => (_alpha[0] & 0x0C) == 0,
+        "vp8" => (alpha[0] & 1) == 0,
+        "vp9" => (alpha[0] & 0x0C) == 0,
         _ => true,
     };
 

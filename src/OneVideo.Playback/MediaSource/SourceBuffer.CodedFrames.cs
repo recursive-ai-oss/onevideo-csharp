@@ -108,6 +108,17 @@ public sealed partial class SourceBuffer
             Config = track.Config,
         };
         packet.Data.CopyTo(frame.Data);
+        ReadOnlySpan<byte> alpha = media.Kind == RecursiveAI.OneMedia.TrackKind.Video ? _parser.Alpha : default;
+        if (!alpha.IsEmpty)
+        {
+            frame.Alpha = ArrayPool<byte>.Shared.Rent(alpha.Length);
+            frame.AlphaLength = alpha.Length;
+            alpha.CopyTo(frame.Alpha);
+
+            // The two streams have keyframes of their own, and decoding can only start where both do.
+            frame.IsKey = frame.IsKey && FileVideoFeed.IsAlphaKeyframe(media.Codec, alpha);
+        }
+
         if (GeneratesTimestamps && info.Duration.IsKnown)
         {
             frame.Samples = (int)info.Duration.Ticks;

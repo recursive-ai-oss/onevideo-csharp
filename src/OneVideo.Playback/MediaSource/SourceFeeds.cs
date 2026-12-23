@@ -33,6 +33,8 @@ internal sealed class SourceVideoFeed : IVideoFeed
     private long _target;
     private long _end; // how far what has been delivered reaches
     private byte[] _data = new byte[64 * 1024];
+    private byte[] _alpha = [];
+    private int _alphaLength;
     private int _length;
     private long _pts;
     private long _duration;
@@ -51,7 +53,7 @@ internal sealed class SourceVideoFeed : IVideoFeed
 
     public bool IsHidden { get; private set; }
 
-    public VideoPacket Current => new(_data.AsSpan(0, _length), new TimeSpan(_pts), new TimeSpan(_duration), _key);
+    public VideoPacket Current => new(_data.AsSpan(0, _length), new TimeSpan(_pts), new TimeSpan(_duration), _key, _alpha.AsSpan(0, _alphaLength));
 
     public FeedStatus Next()
     {
@@ -145,8 +147,6 @@ internal sealed class SourceVideoFeed : IVideoFeed
         return _track[at];
     }
 
-    // The key flag is all that decides where decoding can start. That would not do for WebM alpha, whose two streams have their
-    // own keyframes and need both (alpha does not come through a source buffer yet).
     private FeedStatus Restart(CodedFrame frame)
     {
         _config = frame.Config;
@@ -163,6 +163,13 @@ internal sealed class SourceVideoFeed : IVideoFeed
 
         frame.Data.AsSpan(0, frame.Length).CopyTo(_data);
         _length = frame.Length;
+        if (frame.AlphaLength > _alpha.Length)
+        {
+            _alpha = new byte[Math.Max(frame.AlphaLength, _alpha.Length * 2)];
+        }
+
+        frame.Alpha.AsSpan(0, frame.AlphaLength).CopyTo(_alpha);
+        _alphaLength = frame.AlphaLength;
         _pts = frame.Pts;
         _duration = frame.End - frame.Pts;
         _key = frame.IsKey;

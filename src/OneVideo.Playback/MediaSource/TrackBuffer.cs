@@ -47,6 +47,8 @@ internal sealed class CodedFrame
     public bool IsHidden;
     public byte[] Data = [];
     public int Length;
+    public byte[] Alpha = []; // video only
+    public int AlphaLength;
     public MediaTime DiscardPadding;
     public TrackConfig Config = null!;
     public bool Removed;
@@ -77,7 +79,7 @@ internal sealed class CodedFrame
     {
         get
         {
-            long cost = Data.Length + Overhead;
+            long cost = Data.Length + Alpha.Length + Overhead;
             foreach (CodedFrame frame in Lead)
             {
                 cost += frame.Cost;
@@ -130,6 +132,13 @@ internal sealed class CodedFrame
             ArrayPool<byte>.Shared.Return(Data);
             Data = [];
             Length = 0;
+        }
+
+        if (Alpha.Length > 0)
+        {
+            ArrayPool<byte>.Shared.Return(Alpha);
+            Alpha = [];
+            AlphaLength = 0;
         }
     }
 }
