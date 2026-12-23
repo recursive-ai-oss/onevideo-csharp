@@ -22,7 +22,7 @@ public sealed partial class MediaPlayer : IDisposable
     private const double MaxRate = 16;
     private static readonly TimeSpan TimeUpdateInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan StalledAfter = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan LongestSoundQueued = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan LongestSoundQueued = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan Slack = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(350);
 

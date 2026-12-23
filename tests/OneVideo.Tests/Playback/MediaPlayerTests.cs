@@ -233,7 +233,7 @@ public class MediaPlayerTests
 
     [Theory]
     [InlineData(1440)]
-    [InlineData(9600)]
+    [InlineData(7200)]
     public void TheFrameOfASeekWaitsForTheSoundFromBeforeToPlayOut(int lag)
     {
         using var rig = new Rig(lagFrames: lag, recordSeconds: 10);
@@ -265,6 +265,20 @@ public class MediaPlayerTests
     }
 
     [Fact]
+    public void APausedSeekDoesNotWaitOnceTheSoundHasPlayedOut()
+    {
+        using var rig = new Rig(lagFrames: 7200);
+        rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
+        rig.Player.Play();
+        rig.Run(1000);
+        rig.Player.Pause();
+        rig.Run(200);
+        rig.Seek(10);
+        Assert.False(rig.Player.Seeking);
+        Assert.Equal(300, rig.Frame());
+    }
+
+    [Fact]
     public void ASeekDoesNotWaitForEverOnADeviceThatStopsPlaying()
     {
         using var rig = new Rig(lagFrames: 4800);
@@ -273,7 +287,7 @@ public class MediaPlayerTests
         rig.Run(1000);
         rig.Seek(10);
         Assert.True(rig.Player.Seeking);
-        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        rig.Clock.Advance(TimeSpan.FromMilliseconds(200));
         rig.Player.Update();
         rig.Player.Update();
         Assert.False(rig.Player.Seeking);
