@@ -17,8 +17,16 @@ public sealed class Av1DecoderTests
         "inter" => (Av1Streams.Inter, Av1Streams.InterChecksums),
         "screen" => (Av1Streams.Screen, Av1Streams.ScreenChecksums),
         "filtered" => (Av1Streams.Filtered, Av1Streams.FilteredChecksums),
+        "grain" => Vector("av1/av1-1-b8-23-film_grain-50.ivf"),
         _ => (Av1Streams.TenBit, Av1Streams.TenBitChecksums),
     };
+
+    // A vector of the corpus: the test is skipped without it.
+    private static (byte[] Stream, string[] Checksums) Vector(string name)
+    {
+        string path = Corpus.Require(name);
+        return (File.ReadAllBytes(path), ConformanceHarness.ParseChecksums(File.ReadAllText(path + ".md5")));
+    }
 
     [Theory]
     [InlineData("inter", 1)]
@@ -38,10 +46,13 @@ public sealed class Av1DecoderTests
     }
 
     // Little frame memory, so that a frame lost by a flush or left behind would run it out.
-    [Fact]
-    public void FlushAndDisposeWithPicturesInFlightLeaveNothingBehind()
+    [Theory]
+    [InlineData("inter")]
+    [InlineData("grain")]
+    public void FlushAndDisposeWithPicturesInFlightLeaveNothingBehind(string name)
     {
-        List<TestPacket> packets = Packets(Av1Streams.Inter);
+        (byte[] stream, string[] checksums) = Get(name);
+        List<TestPacket> packets = Packets(stream);
         VideoDecoderOptions options = new() { ThreadCount = 8, MaxFrameMemory = 64 << 20 };
         using IVideoDecoder decoder = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
         for (int round = 0; round < 200; round++)
@@ -66,7 +77,7 @@ public sealed class Av1DecoderTests
             Assert.True(other.TrySend(new VideoPacket(packets[0].Data, default)));
         }
 
-        Assert.Null(ConformanceHarness.CompareFrameMd5(packets, decoder, Av1Streams.InterChecksums));
+        Assert.Null(ConformanceHarness.CompareFrameMd5(packets, decoder, checksums));
     }
 
     [Fact]
@@ -124,6 +135,7 @@ public sealed class Av1DecoderTests
     [InlineData("screen")]
     [InlineData("tenbit")]
     [InlineData("filtered")]
+    [InlineData("grain")]
     public void DamagedStreamsGiveTheSamePicturesAtEveryThreadCount(string name)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
@@ -221,6 +233,8 @@ public sealed class Av1DecoderTests
     [InlineData("filtered", 1)]
     [InlineData("inter", 8)]
     [InlineData("filtered", 8)]
+    [InlineData("grain", 1)]
+    [InlineData("grain", 8)]
     public void SteadyStateDecodingAllocatesNothing(string name, int threads)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
