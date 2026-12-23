@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics;
+
 namespace RecursiveAI.OneVideo.Av1.PostFilter;
 
 /// <summary>Inputs of the upscaling process (AV1 section 7.16), for a frame with use_superres equal to 1.</summary>
@@ -11,7 +13,7 @@ internal readonly record struct SuperresParams(int FrameWidth, int UpscaledWidth
 /// The input planes must reach the frame width rounded up to a multiple of 8 luma samples, borders included, and hold the
 /// decoded samples there: the filter reads them. Decoding upscales two frames this way, CdefFrame and CurrFrame.
 /// </remarks>
-internal static class SuperresUpscaler
+internal static partial class SuperresUpscaler
 {
     private const int FilterBits = 7;
     private const int FilterTaps = 8;
@@ -93,24 +95,26 @@ internal static class SuperresUpscaler
     public static int PlaneHeight(in SuperresParams parameters, VideoFrame frame, VideoPlane plane) =>
         PostFilterFrames.Subsampled(parameters.FrameHeight, plane == VideoPlane.Y ? 0 : frame.Format.ChromaShiftY);
 
-    public static void Apply(in SuperresParams parameters, VideoFrame inputFrame, VideoFrame outputFrame)
+    public static void Apply(in SuperresParams parameters, VideoFrame inputFrame, VideoFrame outputFrame, int vectorBits = 512)
     {
         ArgumentNullException.ThrowIfNull(inputFrame);
         for (int plane = 0; plane < PostFilterFrames.NumPlanes(inputFrame); plane++)
         {
             int height = PlaneHeight(parameters, inputFrame, (VideoPlane)plane);
-            ApplyRows(parameters, inputFrame, outputFrame, (VideoPlane)plane, 0, height);
+            ApplyRows(parameters, inputFrame, outputFrame, (VideoPlane)plane, 0, height, vectorBits);
         }
     }
 
     /// <summary>Upscales some rows of one plane. Every row is independent of every other.</summary>
+    /// <remarks><c>vectorBits</c> is the widest vector form to use, or 0 for the scalar code that follows the specification.</remarks>
     public static void ApplyRows(
         in SuperresParams parameters,
         VideoFrame inputFrame,
         VideoFrame outputFrame,
         VideoPlane plane,
         int firstRow,
-        int rowCount)
+        int rowCount,
+        int vectorBits = 512)
     {
         PostFilterFrames.Check(inputFrame, outputFrame);
         PostFilterFrames.CheckFrameSize(parameters.UpscaledWidth, parameters.FrameHeight);
@@ -121,11 +125,11 @@ internal static class SuperresUpscaler
         PostFilterFrames.CheckRange(rowCount, 0, height - firstRow, nameof(rowCount));
         if (inputFrame.Format.BytesPerSample == 1)
         {
-            Upscale<byte>(parameters, inputFrame, outputFrame, plane, firstRow, rowCount);
+            Upscale<byte>(parameters, inputFrame, outputFrame, plane, firstRow, rowCount, vectorBits);
         }
         else
         {
-            Upscale<ushort>(parameters, inputFrame, outputFrame, plane, firstRow, rowCount);
+            Upscale<ushort>(parameters, inputFrame, outputFrame, plane, firstRow, rowCount, vectorBits);
         }
     }
 
@@ -135,7 +139,8 @@ internal static class SuperresUpscaler
         VideoFrame outputFrame,
         VideoPlane plane,
         int firstRow,
-        int rowCount)
+        int rowCount,
+        int vectorBits)
         where T : unmanaged
     {
         int subX = plane == VideoPlane.Y ? 0 : inputFrame.Format.ChromaShiftX;
@@ -158,8 +163,30 @@ internal static class SuperresUpscaler
         {
             Span<T> source = input.Row(y);
             Span<T> destination = output.Row(y);
+            // The vector forms take the outputs whose taps all lie inside the row; the scalar code takes those at its ends.
+            int done = 0, doneTo = 0;
+            if (vectorBits != 0 && Vector128.IsHardwareAccelerated)
+            {
+                // The first output whose leftmost tap is at column 0 or beyond.
+                int start = (-1 << ScaleBits) + initialSubpelX;
+                done = Math.Min(upscaledPlaneW, (((FilterOffset << ScaleBits) - start) + stepX - 1) / stepX);
+
+                // Past the last one whose rightmost tap is at column maxX or before.
+                int limit = ((maxX - (FilterTaps - 1 - FilterOffset) + 1) << ScaleBits) - start;
+                int end = limit <= 0 ? 0 : Math.Min(upscaledPlaneW, ((limit - 1) / stepX) + 1);
+                doneTo = vectorBits >= 256 && Vector256.IsHardwareAccelerated
+                    ? Upscale256(source, destination, done, end, start, stepX, maxSample)
+                    : Upscale128(source, destination, done, end, start, stepX, maxSample);
+            }
+
             for (int x = 0; x < upscaledPlaneW; x++)
             {
+                if (x == done && doneTo > done)
+                {
+                    x = doneTo - 1;
+                    continue;
+                }
+
                 int srcX = (-1 << ScaleBits) + initialSubpelX + (x * stepX);
                 int srcXPx = srcX >> ScaleBits;
                 int srcXSubpel = (srcX & ScaleMask) >> ExtraBits;

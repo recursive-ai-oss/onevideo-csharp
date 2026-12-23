@@ -50,4 +50,33 @@ public class SuperresUpscalerTests
             Assert.InRange(TestFrames.Get(output, 0, x, 3), expected - 1.5, expected + 1.5);
         }
     }
+
+    [Theory]
+    [InlineData(128)]
+    [InlineData(256)]
+    public void VectorFormsMatchTheScalarCode(int bits)
+    {
+        using TestFrames frames = new();
+        Random random = new(bits);
+        for (int trial = 0; trial < 300; trial++)
+        {
+            // Narrow frames are all ends; wide ones are mostly vectors.
+            int width = trial < 150 ? 1 + trial : 16 + random.Next(1000);
+            int upscaled = width + (width * random.Next(1, 9) / 8);
+            int depth = trial % 2 == 0 ? 8 : 10;
+            VideoFrame input = frames.Rent(upscaled, 6, depth);
+            TestFrames.Randomize(input, random);
+            if (trial % 3 == 0)
+            {
+                TestFrames.Fill(input, (_, _, _) => random.Next(2) * ((1 << depth) - 1));
+            }
+
+            VideoFrame expected = frames.Rent(upscaled, 6, depth);
+            VideoFrame actual = frames.Rent(upscaled, 6, depth);
+            SuperresParams parameters = new(width, upscaled, 6);
+            SuperresUpscaler.Apply(parameters, input, expected, 0);
+            SuperresUpscaler.Apply(parameters, input, actual, bits);
+            TestFrames.AssertSame(expected, actual, upscaled, 6);
+        }
+    }
 }
