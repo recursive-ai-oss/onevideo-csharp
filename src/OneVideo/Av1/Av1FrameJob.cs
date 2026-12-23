@@ -179,6 +179,9 @@ internal sealed class Av1Output
     public TimeSpan Duration;
     public FilmGrainParams Grain;
     public int Matrix;
+
+    /// <summary>The film grain being added to <see cref="Frame"/>, or null.</summary>
+    public Av1GrainJob? GrainJob;
 }
 
 /// <summary>

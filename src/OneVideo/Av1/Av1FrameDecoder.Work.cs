@@ -27,14 +27,21 @@ internal enum Av1Stage
 
     /// <summary>Loop restoration of one stripe.</summary>
     Restore,
+
+    /// <summary>The grain and scaling tables of one shown frame.</summary>
+    PrepareGrain,
+
+    /// <summary>Film grain over some stripes of one shown frame.</summary>
+    AddGrain,
 }
 
-internal readonly record struct Av1Unit(Av1Stage Stage, Av1FrameJob Job, int Row, int Tile);
+// The grain stages have a grain job and no frame job.
+internal readonly record struct Av1Unit(Av1Stage Stage, Av1FrameJob Job, int Row, int Tile, Av1GrainJob? Grain = null);
 
 // A frame's way from its tile groups to its picture. Parsing a frame waits until its references have been parsed, so frames
 // that do not depend on each other parse side by side, as do tiles. Each tile's rows are reconstructed in order, once the
 // reference rows they read are final. The loop filter runs down the frame a band behind reconstruction, and CDEF and loop
-// restoration follow it row by row.
+// restoration follow it row by row. Film grain follows a shown frame down, into a frame of its own.
 internal sealed partial class Av1FrameDecoder
 {
     private RefPicture? _primary;
@@ -55,7 +62,7 @@ internal sealed partial class Av1FrameDecoder
         {
             // Frames in flight hold up to four buffers each, so large pictures get fewer of them.
             long bytes = (long)format.Width * format.Height * (s.BitDepth > 8 ? 3 : 2);
-            _depth = (int)Math.Clamp(_options.MaxFrameMemory / (10 * bytes), 1, Math.Min(MaxDepth, 2 + (_threads.Count / 2)));
+            _depth = (int)Math.Clamp(_options.MaxFrameMemory / ((s.FilmGrainParamsPresent ? 11 : 10) * bytes), 1, Math.Min(MaxDepth, 2 + (_threads.Count / 2)));
 
             // Frames that show nothing leave jobs behind without filling the output.
             _threads.WaitUntil(this, static decoder => decoder._jobs.Count < 2 * decoder._depth);
@@ -332,12 +339,31 @@ internal sealed partial class Av1FrameDecoder
 
     private void Enqueue(Av1Output output)
     {
+        if (output.Grain.ApplyGrain)
+        {
+            try
+            {
+                StartGrain(output);
+            }
+            catch
+            {
+                Release(output);
+                throw;
+            }
+        }
+
         _queued++;
         _outputs.Enqueue(output);
+
+        if (output.GrainJob is not null)
+        {
+            _threads.Run();
+        }
     }
 
     private void Release(Av1Output output)
     {
+        ReleaseGrain(output);
         output.Frame?.Dispose();
         output.Frame = null;
         lock (_threads.Sync)
@@ -359,7 +385,7 @@ internal sealed partial class Av1FrameDecoder
             bool ready;
             lock (_threads.Sync)
             {
-                ready = head.Picture.Job is null;
+                ready = IsReady(head);
             }
 
             if (!ready)
@@ -369,7 +395,7 @@ internal sealed partial class Av1FrameDecoder
                     return false;
                 }
 
-                _threads.WaitUntil(head, static output => output.Picture.Job is null);
+                _threads.WaitUntil(head, static output => IsReady(output));
             }
 
             _outputs.Dequeue();
@@ -503,6 +529,12 @@ internal sealed partial class Av1FrameDecoder
                     return true;
                 }
             }
+        }
+
+        // Grain next: it is the last stage of the frames that have been waiting longest.
+        if (TryTakeGrain(out unit))
+        {
+            return true;
         }
 
         foreach (Av1FrameJob job in _jobs)
@@ -674,6 +706,12 @@ internal sealed partial class Av1FrameDecoder
 
     void IDecodeWork<Av1Unit>.Run(in Av1Unit unit, int worker)
     {
+        if (unit.Grain is not null)
+        {
+            RunGrain(unit, worker);
+            return;
+        }
+
         Av1FrameJob job = unit.Job;
         try
         {
@@ -740,6 +778,12 @@ internal sealed partial class Av1FrameDecoder
 
     void IDecodeWork<Av1Unit>.Complete(in Av1Unit unit)
     {
+        if (unit.Grain is not null)
+        {
+            CompleteGrain(unit);
+            return;
+        }
+
         Av1FrameJob job = unit.Job;
         int tile = unit.Tile;
         switch (unit.Stage)
