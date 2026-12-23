@@ -19,10 +19,15 @@ internal sealed class StereoDecoder : IDisposable
     private float[]? _stereo;
     private int _start;
     private int _end;
+
+    private readonly Func<bool>? _mayResume;
     private bool _ended;
 
-    public StereoDecoder(IAudioDecoder decoder)
+    /// <param name="decoder">The decoder.</param>
+    /// <param name="mayResume">Whether a decoder that has just given nothing may give more once there is more to read.</param>
+    public StereoDecoder(IAudioDecoder decoder, Func<bool>? mayResume = null)
     {
+        _mayResume = mayResume;
         _decoder = decoder;
         _channels = decoder.Format.Channels;
         if (decoder.Format.SampleRate != Rate)
@@ -59,7 +64,8 @@ internal sealed class StereoDecoder : IDisposable
 
             if (_start == _end)
             {
-                return _resampler.Flush(destination);
+                // The resampler keeps its tail for as long as more may follow it.
+                return _ended ? _resampler.Flush(destination) : 0;
             }
 
             _resampler.Process(_stereo.AsSpan(_start * 2, (_end - _start) * 2), destination, out int used, out int written);
@@ -83,6 +89,6 @@ internal sealed class StereoDecoder : IDisposable
             (_stereo[i * 2], _stereo[(i * 2) + 1]) = AudioPipeline.Downmix(_raw.AsSpan(i * _channels, _channels));
         }
 
-        (_start, _end, _ended) = (0, frames, frames == 0);
+        (_start, _end, _ended) = (0, frames, frames == 0 && _mayResume?.Invoke() != true);
     }
 }

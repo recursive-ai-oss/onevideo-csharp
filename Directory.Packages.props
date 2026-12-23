@@ -3,10 +3,10 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="RecursiveAI.OneMedia" Version="1.1.0" />
-    <PackageVersion Include="RecursiveAI.OneMedia.Audio" Version="1.1.0" />
-    <PackageVersion Include="RecursiveAI.OneAudio" Version="1.9.1" />
-    <PackageVersion Include="RecursiveAI.OneAudio.Devices" Version="1.9.1" />
+    <PackageVersion Include="RecursiveAI.OneMedia" Version="1.2.0" />
+    <PackageVersion Include="RecursiveAI.OneMedia.Audio" Version="1.2.0" />
+    <PackageVersion Include="RecursiveAI.OneAudio" Version="1.10.0" />
+    <PackageVersion Include="RecursiveAI.OneAudio.Devices" Version="1.10.0" />
     <!-- Tests only. -->
     <PackageVersion Include="xunit.v3" Version="4.0.2" />
   </ItemGroup>

@@ -15,7 +15,12 @@ internal sealed class AudioPipeline : IDisposable
     private readonly record struct Block(long Media, double Rate, int Epoch, int Frames);
 
     private readonly IAudioFeed _feed;
-    private readonly IRateProcessor _processor;
+    private readonly IRateProcessor _resampling = new ResamplingRateProcessor();
+    private IRateProcessor? _stretching; // made when first wanted
+    private IRateProcessor _processor;
+    private bool _holding; // the stretcher has input it has not given out
+    private bool _draining;
+    private bool _preservePitch = true;
     private readonly float[] _ring = new float[Blocks * BlockFrames * 2];
     private readonly Block[] _blocks = new Block[Blocks];
     private readonly float[] _input = new float[InputFrames * 2];
@@ -45,10 +50,22 @@ internal sealed class AudioPipeline : IDisposable
     private long _dataEnd;
     private Exception? _failure;
 
-    public AudioPipeline(IAudioFeed feed, IRateProcessor processor)
+    public AudioPipeline(IAudioFeed feed)
     {
         _feed = feed;
-        _processor = processor;
+        _processor = _resampling;
+    }
+
+    /// <summary>Whether a rate other than 1 keeps the pitch; takes effect with the next <see cref="Seek"/>.</summary>
+    public bool PreservesPitch
+    {
+        set
+        {
+            lock (_request)
+            {
+                _preservePitch = value;
+            }
+        }
     }
 
     public int Epoch => Volatile.Read(ref _epoch);
@@ -68,10 +85,10 @@ internal sealed class AudioPipeline : IDisposable
     // A source that has no more to give for now will not fill the ring further: what is there can be played.
     public bool Primed => Volatile.Read(ref _workingEpoch) == Epoch && (Buffered >= PrimedBlocks || Finished || (Waiting && Buffered > 0));
 
-    public bool Stalled => Waiting && Buffered == 0;
+    public bool Stalled => Waiting && Buffered == 0 && !Volatile.Read(ref _holding);
 
     /// <summary>Nothing is left to play, and the track has more.</summary>
-    public bool Empty => !Finished && Buffered == 0;
+    public bool Empty => !Finished && Buffered == 0 && !Volatile.Read(ref _holding);
 
     /// <summary>After the track ends, silence is produced up to this time so the audio clock keeps running; negative for no limit.</summary>
     public TimeSpan PadUntil
@@ -190,9 +207,10 @@ internal sealed class AudioPipeline : IDisposable
         {
             int epoch;
             TimeSpan target;
+            bool preserve;
             lock (_request)
             {
-                (epoch, target, _rate) = (_epoch, _target, _requestedRate);
+                (epoch, target, _rate, preserve) = (_epoch, _target, _requestedRate, _preservePitch);
             }
 
             lock (_gate)
@@ -202,7 +220,11 @@ internal sealed class AudioPipeline : IDisposable
             }
 
             _feed.Seek(target);
-            _processor.Reset(_feed.SampleRate * _rate / OutputRate);
+            // At the rate the media was made for there is nothing to keep, and the sound goes through untouched.
+            _processor = preserve && _rate != 1 ? _stretching ??= new StretchingRateProcessor() : _resampling;
+            _processor.Reset((double)_feed.SampleRate / OutputRate, _rate);
+            _draining = false;
+            Volatile.Write(ref _holding, false);
             _cursor = target.TotalSeconds;
             _inputStart = _inputEnd = 0;
             _sourceEnded = _flushed = false;
@@ -229,12 +251,35 @@ internal sealed class AudioPipeline : IDisposable
                 break;
             }
 
+            // The source has run out for now and so has what was made of it: give out what the stretcher is holding back
+            // for want of what follows, and start it afresh when that comes.
+            if (_draining)
+            {
+                int held = _processor.Flush(room);
+                produced += held;
+                if (held > 0)
+                {
+                    continue;
+                }
+
+                _processor.Reset((double)_feed.SampleRate / OutputRate, _rate);
+                _draining = false;
+                Volatile.Write(ref _holding, false);
+                break;
+            }
+
             if (_inputStart == _inputEnd && !_sourceEnded)
             {
                 FeedStatus status = ReadInput();
                 Volatile.Write(ref _waiting, status == FeedStatus.Waiting);
                 if (status == FeedStatus.Waiting)
                 {
+                    if (_holding && Buffered == 0)
+                    {
+                        _draining = true;
+                        continue;
+                    }
+
                     break;
                 }
 
@@ -252,6 +297,11 @@ internal sealed class AudioPipeline : IDisposable
             {
                 _processor.Process(_input.AsSpan(_inputStart * 2, (_inputEnd - _inputStart) * 2), room, out int used, out int written);
                 _inputStart += used;
+                if (used > 0 && _processor == _stretching)
+                {
+                    Volatile.Write(ref _holding, true);
+                }
+
                 produced += written;
                 continue;
             }
@@ -261,6 +311,7 @@ internal sealed class AudioPipeline : IDisposable
             if (rest == 0)
             {
                 _flushed = true;
+                Volatile.Write(ref _holding, false);
                 Interlocked.Exchange(ref _dataEnd, Ticks(_cursor + (produced * _rate / OutputRate)));
                 Volatile.Write(ref _finishedEpoch, _workingEpoch);
             }
