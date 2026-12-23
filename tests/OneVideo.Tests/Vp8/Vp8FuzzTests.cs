@@ -53,6 +53,25 @@ public class Vp8FuzzTests
         }
     }
 
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        List<(string, Func<IEnumerable<TestPacket>>)> streams =
+        [
+            ("alpha", () => Vp8DecoderTests.WebM(Vp8Streams.Alpha)),
+            ("small", () => Vp8DecoderTests.Ivf(Vp8Streams.Small)),
+            ("tall", () => Vp8DecoderTests.Ivf(Vp8Streams.Tall)),
+        ];
+        string directory = Path.Combine(Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "", "vp8");
+        if (Directory.Exists(directory))
+        {
+            streams.AddRange(Directory.GetFiles(directory, "*.ivf").Order(StringComparer.Ordinal)
+                .Select(f => (Path.GetFileName(f), (Func<IEnumerable<TestPacket>>)(() => PacketReaders.Ivf(File.ReadAllBytes(f))))));
+        }
+
+        Fuzzer.Run(new Vp8DecoderFactory(), VideoCodec.Vp8, streams, 100);
+    }
+
     private static byte[] Damage(Random random, byte[] original)
     {
         byte[] data = [.. original];

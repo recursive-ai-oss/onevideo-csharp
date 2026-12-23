@@ -145,6 +145,51 @@ public sealed class Av1DecoderTests
         }
     }
 
+    private static readonly string[] FuzzStreams = ["inter", "screen", "tenbit", "filtered"];
+
+    private static readonly string[] FuzzSets =
+        ["av1", "argon/profile0_core/streams", "argon/profile0_core_special/streams", "argon/profile0_not_annexb/streams", "argon/profile_switching/streams"];
+
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        List<(string, Func<IEnumerable<TestPacket>>)> streams = [.. FuzzStreams
+            .Select(name => (name, (Func<IEnumerable<TestPacket>>)(() => PacketReaders.Ivf(Get(name).Stream))))];
+        string root = Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "";
+        foreach (string set in FuzzSets)
+        {
+            string directory = Path.Combine(root, set);
+            if (Directory.Exists(directory))
+            {
+                // The first pictures of the large Argon streams take too long to be worth their reach.
+                streams.AddRange(Directory.GetFiles(directory)
+                    .Where(f => Path.GetExtension(f) is ".ivf" or ".mkv" or ".obu" && new FileInfo(f).Length < 2_000_000).Order(StringComparer.Ordinal)
+                    .Select(f => (Path.GetFileName(f), (Func<IEnumerable<TestPacket>>)(() => Av1ConformanceTests.Packets(f)))));
+            }
+        }
+
+        Fuzzer.Run(new Av1DecoderFactory(), VideoCodec.Av1, streams, 40);
+    }
+
+    // One thread never reads what follows a damaged frame in its packet, so a key frame there is not one to go on from.
+    [Fact]
+    public void ADamagedFrameTakesTheRestOfItsPacketAtEveryThreadCount()
+    {
+        VideoDecoderOptions options = new() { MaxWidth = 512, MaxHeight = 512, ThreadCount = 1 };
+        using IVideoDecoder one = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
+        using IVideoDecoder many = new Av1DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.Av1), options with { ThreadCount = 8 });
+        using MemoryStream bytes = new();
+        List<TestPacket> packets = Packets(Av1Streams.Screen);
+
+        // Zeros from here on fail the key frame in its tile, past everything read before the threads start.
+        byte[] damaged = [.. packets[0].Data];
+        damaged.AsSpan(363).Clear();
+        List<TestPacket> both = [packets[0] with { Data = [.. damaged, .. packets[0].Data] }, packets[1]];
+
+        Assert.Equal(Decode(one, both, bytes), Decode(many, both, bytes));
+    }
+
     private static TestPacket Damage(TestPacket packet, Random random)
     {
         byte[] data = [.. packet.Data];

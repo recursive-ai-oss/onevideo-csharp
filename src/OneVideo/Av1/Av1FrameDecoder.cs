@@ -55,6 +55,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     private Av1FrameJob? _job;
     private Av1Output? _pending;
     private int _queued;
+    private long _packet;
     private int _depth;
     private bool _seenFrameHeader;
     private bool _skippingFrame;
@@ -200,6 +201,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
         }
 
         source.CopyTo(_data);
+        _packet++;
         bool complete = false;
         try
         {
