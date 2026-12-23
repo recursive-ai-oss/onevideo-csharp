@@ -54,6 +54,7 @@ public sealed partial class MediaPlayer : IDisposable
     private bool _disposed;
     private double _rate = 1;
     private double _volume = 1;
+    private bool _preservesPitch = true;
     private bool _muted;
 
     /// <summary>Creates a player with nothing open.</summary>
@@ -136,7 +137,7 @@ public sealed partial class MediaPlayer : IDisposable
     /// <summary>Restart from the beginning on reaching the end.</summary>
     public bool Loop { get; set; }
 
-    /// <summary>Speed: 0, or from 0.0625 to 16. Sound is silent outside 0.25 to 4. The pitch moves with the speed.</summary>
+    /// <summary>Speed: 0, or from 0.0625 to 16. Sound is silent outside 0.25 to 4.</summary>
     /// <exception cref="NotSupportedException">The rate is outside the supported range.</exception>
     public double PlaybackRate
     {
@@ -163,6 +164,37 @@ public sealed partial class MediaPlayer : IDisposable
 
             SyncOutput();
             Raise(MediaPlayerEvent.RateChange);
+        }
+    }
+
+    /// <summary>
+    /// <c>preservesPitch</c>: whether sound keeps its pitch at other speeds, by time stretching, or moves with the speed. True
+    /// unless set otherwise, and kept from one source to the next.
+    /// </summary>
+    public bool PreservesPitch
+    {
+        get => _preservesPitch;
+        set
+        {
+            ThrowIfDisposed();
+            if (value == _preservesPitch)
+            {
+                return;
+            }
+
+            Tick();
+            _preservesPitch = value;
+            if (_audio is not null)
+            {
+                _audio.PreservesPitch = value;
+
+                // At a rate of 1 both ways are the same sound.
+                if (_rate != 1 && _rate > 0)
+                {
+                    _audio.Seek(_position, _rate);
+                    Wake();
+                }
+            }
         }
     }
 
@@ -556,7 +588,7 @@ public sealed partial class MediaPlayer : IDisposable
 
             if (audio is not null)
             {
-                _audio = new AudioPipeline(audio, new ResamplingRateProcessor());
+                _audio = new AudioPipeline(audio) { PreservesPitch = _preservesPitch };
                 audio = null;
                 _audio.PadUntil = _video is null ? TimeSpan.Zero : TimeSpan.FromTicks(-1);
                 _audio.Seek(TimeSpan.Zero, _rate == 0 ? 1 : _rate);
