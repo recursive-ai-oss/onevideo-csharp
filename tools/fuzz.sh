@@ -1,9 +1,6 @@
-# Run from the repo root. fuzz-node.sh <first seed> <h264|vp9|av1|vp8>:<seconds>...: two fuzzing processes side by side, one codec after another.
-for d in $HOME/dotnet10 $HOME/.dotnet; do [ -x $d/dotnet ] && { export PATH=$d:$PATH DOTNET_ROOT=$d; break; }; done
-export NUGET_PACKAGES=$HOME/ci-dotnet/nuget NUGET_HTTP_CACHE_PATH=$HOME/ci-dotnet/nuget-http
+# Run from the repo root. tools/fuzz.sh <first seed> <h264|vp9|av1|vp8>:<seconds>...: two fuzzing processes side by side, one codec after another.
 seed=$1; shift
-C=$HOME/onevideo/corpus
-[ -d /home/kurtis/onevideo ] || C=$PWD/.cache/corpus
+C=${ONEVIDEO_CORPUS:-$PWD/.cache/corpus} # fetched there as needed
 for part in "$@"; do
 codec=${part%:*} seconds=${part#*:}
 case $codec in
