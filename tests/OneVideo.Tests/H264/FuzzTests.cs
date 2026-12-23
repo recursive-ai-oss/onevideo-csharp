@@ -23,6 +23,13 @@ public sealed class FuzzTests
 
     private const int UnitsPerCase = 60;
 
+    private static readonly (string Pixels, string Encoding)[] TenBitEncodings =
+    [
+        ("yuv420p10le", "-bf 3 -x264-params weightp=2:ref=4"),
+        ("yuv420p10le", "-bf 3 -x264-params tff=1:cabac=0:weightp=2:slices=2"),
+        ("gray10le", "-bf 2 -x264-params bff=1"),
+    ];
+
     [Fact]
     public void MutatedStreamsNeverEscapeTheTypedErrors()
     {
@@ -46,12 +53,7 @@ public sealed class FuzzTests
 
         // 10-bit streams with prediction between pictures, which the conformance suite has little of.
         using Mp4Tests.Scratch scratch = new();
-        foreach ((string pixels, string encoding) in ((string, string)[])
-        [
-            ("yuv420p10le", "-bf 3 -x264-params weightp=2:ref=4"),
-            ("yuv420p10le", "-bf 3 -x264-params tff=1:cabac=0:weightp=2:slices=2"),
-            ("gray10le", "-bf 2 -x264-params bff=1"),
-        ])
+        foreach ((string pixels, string encoding) in TenBitEncodings)
         {
             string file = scratch.Path($"{streams.Count}.h264");
             Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {file}");
@@ -134,6 +136,23 @@ public sealed class FuzzTests
             {
                 streams.Add((Path.GetFileName(folder), () => PacketReaders.AnnexB(File.ReadAllBytes(file))));
             }
+        }
+
+        // The 10-bit streams are few, so they are listed several times: about a case in four starts at that depth, and
+        // carrying on in another stream then often changes it.
+        List<(string, Func<IEnumerable<TestPacket>>)> high = [.. streams.Where(s => s.Item1.StartsWith("PPH10", StringComparison.Ordinal) || s.Item1.StartsWith("FREH10", StringComparison.Ordinal))];
+        using Mp4Tests.Scratch scratch = new();
+        foreach ((string pixels, string encoding) in TenBitEncodings)
+        {
+            string file = scratch.Path($"{high.Count}.h264");
+            Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=all_seed=1:alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {file}");
+            byte[] made = File.ReadAllBytes(file);
+            high.Add(($"{pixels} {encoding}", () => PacketReaders.AnnexB(made)));
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            streams.AddRange(high);
         }
 
         Fuzzer.Run(new H264DecoderFactory(), VideoCodec.H264, streams, 40);
