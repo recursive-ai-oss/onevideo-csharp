@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace RecursiveAI.OneVideo.H264;
 
 /// <summary>Sample construction of a macroblock from its prediction and residual (clauses 8.3 to 8.5).</summary>
@@ -5,12 +7,47 @@ internal sealed unsafe partial class SliceDecoder
 {
     private void Reconstruct(ref MacroblockInfo info)
     {
-        int strideY = _strideY;
-        int strideC = _strideC;
+        if (_mbaff && (info.Flags & MbFlags.Intra) != 0)
+        {
+            ReconstructApart(ref info);
+            return;
+        }
+
+        // One bit per line of the left edge: 16 of luma and 8 of each chroma plane.
+        int leftLines = UsableForIntra(_mbA) ? 0xffff : 0;
+        Construct(ref info, _dstY, _dstU, _dstV, _strideY, _strideC, leftLines, leftLines & 0xff);
+    }
+
+    // The neighbours of an MBAFF macroblock need not lie beside it in the picture: it is predicted on its own. Kept out of
+    // the way of everything else, which would otherwise pay for the buffer's place on the stack.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReconstructApart(ref MacroblockInfo info)
+    {
+        byte* scratch = stackalloc byte[3 * ScratchSize];
+        byte* luma = scratch + ScratchOrigin;
+        byte* chromaU = luma + ScratchSize;
+        byte* chromaV = chromaU + ScratchSize;
+        GatherPairNeighbors(luma, _picture.Y, _picture.StrideY, 16, out int leftLines);
+        int chromaLines = 0;
+        if (!_monochrome)
+        {
+            GatherPairNeighbors(chromaU, _picture.U, _picture.StrideC, 8, out chromaLines);
+            GatherPairNeighbors(chromaV, _picture.V, _picture.StrideC, 8, out chromaLines);
+        }
+
+        Construct(ref info, luma, chromaU, chromaV, ScratchStride, ScratchStride, leftLines, chromaLines);
+        CopyBlock(luma, _dstY, _strideY, 16 << _wide, 16);
+        if (!_monochrome)
+        {
+            CopyBlock(chromaU, _dstU, _strideC, 8 << _wide, 8);
+            CopyBlock(chromaV, _dstV, _strideC, 8 << _wide, 8);
+        }
+    }
+
+    // Prediction and residual, at the given place; inter macroblocks are only ever built in the picture itself.
+    private void Construct(ref MacroblockInfo info, byte* luma, byte* chromaU, byte* chromaV, int strideY, int strideC, int leftLines, int chromaLines)
+    {
         int wide = _wide;
-        byte* luma = _dstY;
-        byte* chromaU = _dstU;
-        byte* chromaV = _dstV;
         bool intra = (info.Flags & MbFlags.Intra) != 0;
         ReadOnlySpan<byte> counts = _state.NonZero.AsSpan(_address * PictureState.BlocksPerMb, PictureState.BlocksPerMb);
         int qp = info.Qp;
@@ -18,27 +55,6 @@ internal sealed unsafe partial class SliceDecoder
 
         bool top = UsableForIntra(_mbB);
         bool topLeft = UsableForIntra(_mbD);
-
-        // One bit per line of the left edge: 16 of luma and 8 of each chroma plane.
-        int leftLines = UsableForIntra(_mbA) ? 0xffff : 0;
-        int chromaLines = leftLines & 0xff;
-        bool apart = _mbaff && intra;
-        byte* scratch = stackalloc byte[apart ? 3 * ScratchSize : 0];
-        if (apart)
-        {
-            // The neighbours of an MBAFF macroblock need not lie beside it in the picture: it is predicted on its own.
-            luma = scratch + ScratchOrigin;
-            chromaU = luma + ScratchSize;
-            chromaV = chromaU + ScratchSize;
-            strideY = strideC = ScratchStride;
-            GatherPairNeighbors(luma, _picture.Y, _picture.StrideY, 16, out leftLines);
-            if (!_monochrome)
-            {
-                GatherPairNeighbors(chromaU, _picture.U, _picture.StrideC, 8, out chromaLines);
-                GatherPairNeighbors(chromaV, _picture.V, _picture.StrideC, 8, out chromaLines);
-            }
-        }
-
         bool left = leftLines == 0xffff;
 
         if (!intra)
@@ -155,16 +171,6 @@ internal sealed unsafe partial class SliceDecoder
                 {
                     Transforms.Add4x4(plane + ((i >> 1) * 4 * strideC) + (((i & 1) * 4) << wide), strideC, block, chromaScale, qpc, hasDc: true, _max);
                 }
-            }
-        }
-
-        if (apart)
-        {
-            CopyBlock(luma, _dstY, _strideY, 16 << wide, 16);
-            if (!_monochrome)
-            {
-                CopyBlock(chromaU, _dstU, _strideC, 8 << wide, 8);
-                CopyBlock(chromaV, _dstV, _strideC, 8 << wide, 8);
             }
         }
     }
