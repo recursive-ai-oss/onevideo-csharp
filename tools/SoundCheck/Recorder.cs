@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 /// <summary>
-/// Records the null sink's monitor with parec into a file and notes when each part of it arrived, which places every
+/// Records a sink's monitor with parec into a file and notes when each part of it arrived, which places every
 /// sample on the same clock as the player's observations.
 /// </summary>
 internal sealed class Recorder : IDisposable
@@ -18,12 +18,15 @@ internal sealed class Recorder : IDisposable
     private double _origin = double.MaxValue;
     private float[] _left = [];
 
-    public Recorder(Stopwatch clock, string path, double delay)
+    // For each second of the recording, the least time by which an arrival then lagged behind the samples before it.
+    private readonly SortedDictionary<int, double> _lags = [];
+
+    public Recorder(Stopwatch clock, string path, double delay, string device)
     {
         _clock = clock;
         _path = path;
         File.WriteAllBytes(path, []);
-        _process = Shell.Start($"sleep {delay.ToString(System.Globalization.CultureInfo.InvariantCulture)}; exec parec --raw --device=nullsink.monitor --rate={Rate} --format=float32le --channels=2 --latency-msec=5 > '{path}'");
+        _process = Shell.Start($"sleep {delay.ToString(System.Globalization.CultureInfo.InvariantCulture)}; exec parec --raw --device={device} --rate={Rate} --format=float32le --channels=2 --latency-msec=5 > '{path}'");
         _poll = new Thread(Poll) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
         _poll.Start();
     }
@@ -32,6 +35,30 @@ internal sealed class Recorder : IDisposable
     public double Origin => _origin;
 
     public float[] Left => _left;
+
+    /// <summary>
+    /// When what was recorded stopped being usable: the sink went away, and the server moved the recording to another one,
+    /// losing samples on the way.
+    /// </summary>
+    public double Until { get; set; } = double.MaxValue;
+
+    /// <summary>
+    /// Where the recording fell behind the clock, or caught up, by 8 ms or more: samples missing there would make all that
+    /// follows seem to have been heard earlier than it was.
+    /// </summary>
+    public IEnumerable<string> Slips()
+    {
+        double last = double.NaN;
+        foreach ((int second, double lag) in _lags)
+        {
+            double behind = (lag - _origin) * 1000;
+            if (Math.Abs(behind - last) >= 8 || double.IsNaN(last))
+            {
+                yield return $"{behind:F1} ms behind at {second} s";
+                last = behind;
+            }
+        }
+    }
 
     /// <summary>The number of samples recorded by the given time.</summary>
     public long At(double seconds) => (long)((seconds - _origin) * Rate);
@@ -74,7 +101,9 @@ internal sealed class Recorder : IDisposable
             if (length > seen)
             {
                 seen = length;
-                _origin = Math.Min(_origin, now - ((double)(length / FrameBytes) / Rate));
+                double lag = now - ((double)(length / FrameBytes) / Rate);
+                _origin = Math.Min(_origin, lag);
+                _lags[(int)now] = Math.Min(lag, _lags.GetValueOrDefault((int)now, double.MaxValue));
             }
 
             Thread.Sleep(1);

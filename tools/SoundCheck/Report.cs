@@ -149,7 +149,7 @@ internal sealed class Report
     {
         Recorder? recorder = _recorders.LastOrDefault(r => r.Origin <= frame.Time);
         long end = recorder?.At(frame.Time) ?? 0;
-        if (recorder is null || end < Window || end > recorder.Left.Length)
+        if (recorder is null || frame.Time >= recorder.Until || end < Window || end > recorder.Left.Length)
         {
             return new Heard(frame, true, null, 0);
         }
