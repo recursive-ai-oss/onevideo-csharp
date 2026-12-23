@@ -263,6 +263,7 @@ internal sealed class FileAudioFeed : IAudioFeed
             Reopen();
         }
 
+        _failures = 0;
         long frame = Frames(time) - _start;
         _silence = Math.Max(0, -frame);
         _skip = 0;

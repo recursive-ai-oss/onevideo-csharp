@@ -32,6 +32,7 @@ internal sealed class VideoPipeline : IDisposable
     private bool _dry; // the source has no more for now and every frame of what it gave is out
     private TimeSpan? _resolved;
     private TimeSpan _end;
+    private TimeSpan _knownEnd; // as _end, without the durations that are guesses
     private Exception? _failure;
     private long _decoded;
     private long _corrupt;
@@ -41,7 +42,8 @@ internal sealed class VideoPipeline : IDisposable
     private TimeSpan _workingTarget;
     private SeekPrecision _workingPrecision;
     private VideoFrame? _candidate; // exact seek: the latest frame at or before the target
-    private TimeSpan _previousTimestamp;
+    private TimeSpan? _previousTimestamp; // of the frame before, since the last seek
+    private TimeSpan _step; // between the last two frames that followed one another
     private bool _prerolling = true;
     private bool _needKeyframe = true;
     private bool _havePacket;
@@ -88,6 +90,18 @@ internal sealed class VideoPipeline : IDisposable
             lock (_lock)
             {
                 return _end;
+            }
+        }
+    }
+
+    /// <summary>How far the frames decoded since the last seek are known to reach: their starts, and the durations they state.</summary>
+    public TimeSpan KnownEnd
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _knownEnd;
             }
         }
     }
@@ -154,6 +168,7 @@ internal sealed class VideoPipeline : IDisposable
             _waiting = false;
             _dry = false;
             _resolved = null;
+            _end = _knownEnd = default;
         }
 
         _stale = true;
@@ -281,7 +296,8 @@ internal sealed class VideoPipeline : IDisposable
             _needKeyframe = true;
             _havePacket = false;
             _draining = false;
-            _previousTimestamp = default;
+            _previousTimestamp = null;
+            _errors = 0;
             _held = 0;
             _covered = _emptying = _emptied = false;
             full = false;
@@ -513,13 +529,26 @@ internal sealed class VideoPipeline : IDisposable
             return;
         }
 
-        TimeSpan duration = frame.Duration > TimeSpan.Zero ? frame.Duration : frame.Timestamp - _previousTimestamp;
+        // A frame that states no duration is taken to last as long as the one before it did. The first after a seek has no
+        // neighbour to measure from.
+        if (_previousTimestamp is { } previous && frame.Timestamp > previous)
+        {
+            _step = frame.Timestamp - previous;
+        }
+
+        TimeSpan duration = frame.Duration > TimeSpan.Zero ? frame.Duration : _step;
         _previousTimestamp = frame.Timestamp;
         lock (_lock)
         {
-            if (frame.Timestamp + duration > _end)
+            // Not what was still being decoded for a position since left.
+            if (_epoch == _workingEpoch)
             {
-                _end = frame.Timestamp + duration;
+                TimeSpan known = frame.Timestamp + (frame.Duration > TimeSpan.Zero ? frame.Duration : default);
+                _knownEnd = known > _knownEnd ? known : _knownEnd;
+                if (frame.Timestamp + duration > _end)
+                {
+                    _end = frame.Timestamp + duration;
+                }
             }
         }
 

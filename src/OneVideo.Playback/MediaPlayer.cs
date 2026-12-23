@@ -696,11 +696,13 @@ public sealed partial class MediaPlayer : IDisposable
         }
 
         TimeSpan before = _position;
+        bool heardSound = false;
         if (_output is { Started: true } && !lost)
         {
             if (_output.Position() is { } heard && heard > _position)
             {
                 _position = heard;
+                heardSound = _audio is { Finished: false };
             }
         }
         else
@@ -713,6 +715,15 @@ public sealed partial class MediaPlayer : IDisposable
         if (_stream is { Reading: true } && _video is { Ended: false, DecodedEnd: { } decoded } && _position > decoded)
         {
             _position = decoded > before ? decoded : before;
+        }
+
+        // A file of known duration does not run past it on the clock, or on the silence that follows its sound, unless
+        // there turns out to be more of it.
+        if (_mse is null && !heardSound && Duration is { } stated && _position > stated)
+        {
+            TimeSpan more = Later(_video?.DecodedEnd ?? default, _audio is { Finished: true } ? _audio.End : default);
+            TimeSpan limit = Later(Later(stated, more), before);
+            _position = _position > limit ? limit : _position;
         }
 
         _position = WithinBuffered(before, _position);
@@ -759,8 +770,19 @@ public sealed partial class MediaPlayer : IDisposable
 
         TimeSpan video = _video?.End ?? TimeSpan.Zero;
         TimeSpan sound = audio?.End ?? TimeSpan.Zero;
-        return video > sound ? video : sound;
+        TimeSpan end = Later(video, sound);
+
+        // How long a file's last frame lasts may be a guess, which does not carry the end past the stated duration.
+        if (_mse is null && Duration is { } stated)
+        {
+            TimeSpan known = Later(stated, Later(_video?.KnownEnd ?? TimeSpan.Zero, sound));
+            end = end > known ? known : end;
+        }
+
+        return end;
     }
+
+    private static TimeSpan Later(TimeSpan a, TimeSpan b) => a > b ? a : b;
 
     private void Pump()
     {
