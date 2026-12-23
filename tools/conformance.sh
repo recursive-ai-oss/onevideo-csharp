@@ -1,8 +1,5 @@
-# Run from the repo root. conf-node.sh <step>...: conformance streams at 1 and 8 threads. Steps: h264 vp9 av1:<corpus set>.
-for d in $HOME/dotnet10 $HOME/.dotnet; do [ -x $d/dotnet ] && { export PATH=$d:$PATH DOTNET_ROOT=$d; break; }; done
-export NUGET_PACKAGES=$HOME/ci-dotnet/nuget NUGET_HTTP_CACHE_PATH=$HOME/ci-dotnet/nuget-http
-C=$HOME/onevideo/corpus
-[ -d /home/kurtis/onevideo ] || C=$PWD/.cache/corpus
+# Run from the repo root. tools/conformance.sh <step>...: conformance streams at 1 and 8 threads. Steps: h264 vp9 av1:<corpus set>.
+C=${ONEVIDEO_CORPUS:-$PWD/.cache/corpus} # fetched there as needed
 mkdir -p .cache
 dotnet build tests/OneVideo.Tests -c Release -nologo -v q > .cache/conf-build.log 2>&1 || { grep error .cache/conf-build.log | head -5; exit 1; }
 N=RecursiveAI.OneVideo.Tests

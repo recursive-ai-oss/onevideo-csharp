@@ -14,6 +14,8 @@
     <ProjectReference Include="../OneVideo.Av1/OneVideo.Av1.csproj" />
     <!-- The threading of the AV1 package, compiled in: sharing it would otherwise make it public or tie the two versions. -->
     <Compile Include="../OneVideo.Av1/DecodeThreads.cs" Link="DecodeThreads.cs" />
+    <!-- The notice for the VP8 tables goes with the package that holds them. -->
+    <None Include="../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
   </ItemGroup>
 
