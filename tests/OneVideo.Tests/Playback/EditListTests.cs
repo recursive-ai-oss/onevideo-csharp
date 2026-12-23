@@ -66,6 +66,34 @@ public class EditListTests
             Assert.True(atEdit || Math.Abs(expected - got) < 0.02, $"sample {at}: wanted {expected}, got {got}");
         }
 
+        // Sound after seeks, forwards and back.
+        using (var sought = new Rig(recordSeconds: 6))
+        {
+            sought.Player.Open(new MemoryStream(Edited(edits)));
+            sought.Player.Update();
+            foreach (double time in (double[])[1.3, 0.2, length - 0.4, 0.9])
+            {
+                sought.Seek(time);
+                int before = Recorded(sought).Length / 2;
+                _ = sought.Player.Play();
+                sought.Run(300);
+                sought.Player.Pause();
+                float[] after = Recorded(sought);
+
+                // A decoder started at the seek target takes a few blocks to settle, so the later part is compared.
+                for (int i = 4800; i < 12_000; i += 7)
+                {
+                    double at = time + (i / 48_000.0);
+                    if (MediaAt(at) is { } media && MediaAt(at - 0.05) is { } earlier && Math.Abs(media - earlier - 0.05) < 1e-6)
+                    {
+                        float expected = sound[(start + (int)Math.Round(media * 48_000)) * 2];
+                        float got = after[(before + i) * 2];
+                        Assert.True(Math.Abs(expected - got) < 0.03, $"after a seek to {time}, sample {i}: wanted {expected}, got {got}");
+                    }
+                }
+            }
+        }
+
         // Picture: every time shows the untouched file's frame for the media there.
         using var rig = new Rig(audio: false, realCodecs: true);
         rig.Player.Open(new MemoryStream(Edited(edits)));
@@ -106,6 +134,24 @@ public class EditListTests
         }
 
         Assert.All(heard.Skip((start + 96_000 + 1) * 2), s => Assert.Equal(0, s));
+
+        using var sought = new Rig(recordSeconds: 4);
+        sought.Player.Open(new MemoryStream(tagged));
+        sought.Player.Update();
+        foreach (double time in (double[])[1.3, 0.2, 1.6])
+        {
+            sought.Seek(time);
+            int before = Recorded(sought).Length / 2;
+            _ = sought.Player.Play();
+            sought.Run(300);
+            sought.Player.Pause();
+            float[] after = Recorded(sought);
+            for (int i = 4800; i < 12_000; i += 7)
+            {
+                float expected = sound[(start + 976 + (int)Math.Round(time * 48_000) + i) * 2];
+                Assert.InRange(after[(before + i) * 2] - expected, -0.03f, 0.03f);
+            }
+        }
     }
 
     // The file without its video track.
@@ -115,6 +161,13 @@ public class EditListTests
         int track = 0;
         byte[] moov = Mp4Bytes.Box("moov", [.. Mp4Bytes.Children(top[^1].Body).Where(b => b.Type != "trak" || track++ == 1).Select(b => Mp4Bytes.Box(b.Type, b.Body))]);
         return [.. top[..^1].SelectMany(b => Mp4Bytes.Box(b.Type, b.Body)), .. moov];
+    }
+
+    private static float[] Recorded(Rig rig)
+    {
+        var samples = new float[48_000 * 6 * 2];
+        int count = rig.Backend.CopyRecording(samples);
+        return samples[..(count / 2 * 2)];
     }
 
     // Plays to the end: the frame shown at each ten milliseconds, and what the device played.

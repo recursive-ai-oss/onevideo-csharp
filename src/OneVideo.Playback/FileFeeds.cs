@@ -61,13 +61,18 @@ internal sealed class FileVideoFeed : IVideoFeed
             _alphaLength = _demuxer is MatroskaDemuxer matroska ? Copy(matroska.LastBlockAdditional, ref _alpha) : 0;
             MediaTime time = info.Pts.IsKnown ? info.Pts : info.Dts;
             _duration = info.Duration.IsKnown ? info.Duration.ToTimeSpan() : default;
-            if (_edits is null)
+            if (_edits is { IsCut: true })
             {
-                _timestamp = _track.PresentationTime(time).ToTimeSpan();
+                (_timestamp, _duration) = _edits.Present(time.ToTimeSpan(), _duration);
             }
             else
             {
-                (_timestamp, _duration) = _edits.Present(time.ToTimeSpan(), _duration);
+                // OneMedia's placing, which rounds once; a frame that runs past the edit ends with it.
+                _timestamp = _track.PresentationTime(time).ToTimeSpan();
+                if (_edits?.End is { } end && _timestamp < end && _duration > end - _timestamp)
+                {
+                    _duration = end - _timestamp;
+                }
             }
 
             _keyframe = info.IsKeyframe;
@@ -83,7 +88,7 @@ internal sealed class FileVideoFeed : IVideoFeed
     {
         // The demuxer seeks in packet time; take the edit list's shift back off.
         TimeSpan shift = _track.PresentationTime(MediaTime.FromTimeSpan(TimeSpan.Zero)).ToTimeSpan();
-        MediaTime target = MediaTime.FromTimeSpan(_edits?.MediaAt(time) ?? time - shift);
+        MediaTime target = MediaTime.FromTimeSpan(_edits is { IsCut: true } ? _edits.MediaAt(time) : time - shift);
         MediaTime landed = _demuxer.Seek(target);
 
         // A WebM alpha plane is a second stream with keyframes of its own, which need not be where the colour's are.
@@ -227,6 +232,13 @@ internal sealed class FileAudioFeed : IAudioFeed
         if (_decoder.CanSeek)
         {
             _decoder.Seek(frame);
+            return;
+        }
+
+        // Ahead of where the decoder is, reading on gets there.
+        if (frame > _decoder.PositionFrames)
+        {
+            _skip = frame - _decoder.PositionFrames;
             return;
         }
 

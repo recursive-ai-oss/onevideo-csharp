@@ -17,6 +17,9 @@ internal sealed class EditMap
 
     public IReadOnlyList<Span> Spans => _spans;
 
+    /// <summary>Where the last stretch ends, when it says.</summary>
+    public TimeSpan? End => _spans[^1].Length.TotalSeconds > 1e9 ? null : _spans[^1].Movie + _spans[^1].Length;
+
     /// <summary>
     /// The map, or null when the track has no edit list or one that goes back over its media, which packets read once cannot
     /// follow.
