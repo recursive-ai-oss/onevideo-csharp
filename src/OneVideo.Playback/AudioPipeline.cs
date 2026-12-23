@@ -121,7 +121,8 @@ internal sealed class AudioPipeline : IDisposable
     }
 
     /// <summary>Device thread: fills <paramref name="output"/> from the ring and records what each frame is.</summary>
-    public void Render(Span<float> output, long position, bool playing, float fromGain, float toGain, AudioTimeline timeline)
+    /// <returns>The number of frames of media written, ahead of the silence.</returns>
+    public int Render(Span<float> output, long position, bool playing, float fromGain, float toGain, AudioTimeline timeline)
     {
         int frames = output.Length / 2;
         int filled = 0;
@@ -130,7 +131,7 @@ internal sealed class AudioPipeline : IDisposable
         {
             output.Clear();
             timeline.Hold(position, epoch);
-            return;
+            return 0;
         }
 
         try
@@ -192,6 +193,8 @@ internal sealed class AudioPipeline : IDisposable
                 timeline.Hold(position + filled, epoch);
             }
         }
+
+        return filled;
     }
 
     public void Dispose() => _feed.Dispose();

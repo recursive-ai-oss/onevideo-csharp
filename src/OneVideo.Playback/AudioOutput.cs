@@ -9,6 +9,7 @@ internal sealed class AudioOutput : IDisposable
     private readonly AudioTimeline _timeline = new();
     private readonly TimeProvider _clock;
     private long _rendered;
+    private long _soundEnd; // where the last media given to the device ends, in rendered frames
     private float _gain = -1; // device thread
     private volatile float _targetGain = 1;
     private volatile bool _playing;
@@ -91,6 +92,19 @@ internal sealed class AudioOutput : IDisposable
     /// <summary>The media time now being heard, or null while it is not moving.</summary>
     public TimeSpan? Position()
     {
+        long heard = Heard();
+        return heard <= 0 ? null : _timeline.MediaAt(heard, _pipeline.Epoch);
+    }
+
+    /// <summary>
+    /// Whether media already given to the device has still to be heard. While the player holds the sound, as it does for a
+    /// seek, that is the sound from before.
+    /// </summary>
+    public bool SoundQueued => Heard() < Volatile.Read(ref _soundEnd);
+
+    // The number of rendered frames that have left the speaker.
+    private long Heard()
+    {
         DeviceCounters counters = Device.Counters;
         long rendered = Volatile.Read(ref _rendered);
         int deviceRate = Device.DeviceFormat.SampleRate;
@@ -109,7 +123,7 @@ internal sealed class AudioOutput : IDisposable
             heard += Math.Min(since, Math.Min(queued, AudioPipeline.OutputRate / 50));
         }
 
-        return heard <= 0 ? null : _timeline.MediaAt(heard, _pipeline.Epoch);
+        return heard;
     }
 
     public void Dispose() => Device.Dispose();
@@ -119,7 +133,12 @@ internal sealed class AudioOutput : IDisposable
         float target = _targetGain;
         float from = _gain < 0 ? target : _gain;
         _gain = target;
-        _pipeline.Render(output, _rendered, _playing, from, target, _timeline);
+        int media = _pipeline.Render(output, _rendered, _playing, from, target, _timeline);
+        if (media > 0)
+        {
+            Volatile.Write(ref _soundEnd, _rendered + media);
+        }
+
         Volatile.Write(ref _rendered, _rendered + (output.Length / 2));
     }
 }
