@@ -1,7 +1,8 @@
 name: ci
 
-# Build and test on Linux, Windows and macOS, and a NativeAOT check on Linux. The conformance streams are not in this
-# repository, so the tests that need them are skipped here.
+# Build and test on Linux x64 and arm64, Windows and macOS, and NativeAOT and browser WebAssembly checks on Linux. The
+# weekly run adds the NativeAOT check on macOS and Windows. The conformance streams are not in this repository, so the
+# tests that need them are skipped here.
 
 on:
   push:
@@ -31,9 +32,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # HostileAppendTests alone takes over 2 minutes on a slow machine.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,5 +48,25 @@ jobs:
       - name: Test
         run: dotnet test -c Release --no-build
       - name: NativeAOT check (trim and AOT warnings fail the publish)
-        if: runner.os == 'Linux'
+        if: github.event_name == 'schedule' && (runner.os == 'Windows' || runner.os == 'macOS')
+        shell: bash
         run: sh samples/PlatformCheck/run.sh
+
+  platform-check:
+    name: NativeAOT and browser WebAssembly (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - name: Install the WebAssembly tools
+        run: dotnet workload install wasm-tools
+      - name: Publish and run (trim and AOT warnings fail the publish)
+        run: sh samples/PlatformCheck/run.sh --wasm
