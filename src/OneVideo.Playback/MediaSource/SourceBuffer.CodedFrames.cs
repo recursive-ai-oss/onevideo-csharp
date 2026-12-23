@@ -101,6 +101,7 @@ public sealed partial class SourceBuffer
             Dts = Floor(decoded.Ticks, decoded.Timescale),
             IsKey = info.IsKeyframe,
             IsDisposable = (info.Flags & PacketAttributes.Disposable) != 0,
+            IsHidden = (info.Flags & PacketAttributes.Discard) != 0,
             Data = ArrayPool<byte>.Shared.Rent(packet.Data.Length),
             Length = packet.Data.Length,
             DiscardPadding = info.DiscardPadding,

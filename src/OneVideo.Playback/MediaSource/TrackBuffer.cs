@@ -44,6 +44,7 @@ internal sealed class CodedFrame
     public long End;
     public bool IsKey;
     public bool IsDisposable;
+    public bool IsHidden;
     public byte[] Data = [];
     public int Length;
     public MediaTime DiscardPadding;

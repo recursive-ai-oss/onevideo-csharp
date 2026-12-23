@@ -32,6 +32,9 @@ internal interface IVideoFeed : IDisposable
     /// <summary>True when no other packet depends on the current one.</summary>
     bool IsDisposable { get; }
 
+    /// <summary>True when the current packet's frame is to be decoded, for those that follow, and never shown.</summary>
+    bool IsHidden { get; }
+
     /// <summary>Continues from a keyframe at or before <paramref name="time"/>.</summary>
     void Seek(TimeSpan time);
 }
