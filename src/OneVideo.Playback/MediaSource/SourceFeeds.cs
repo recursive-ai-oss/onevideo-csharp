@@ -487,7 +487,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
         return FeedStatus.Data;
     }
 
-    private static IAudioDecoder OpenDecoder(IDemuxer demuxer, MediaTrack track)
+    internal static IAudioDecoder OpenDecoder(IDemuxer demuxer, MediaTrack track)
     {
         // MP3 is decoded from a stream of bytes, and its frames are one.
         if (track.Codec == RecursiveAI.OneMedia.CodecId.Mp3)

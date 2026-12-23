@@ -19,6 +19,7 @@ internal sealed class FileVideoFeed : IVideoFeed
     private TimeSpan _timestamp;
     private TimeSpan _duration;
     private bool _keyframe;
+    private readonly EditMap? _edits;
 
     public FileVideoFeed(MediaFile file, MediaTrack track)
     {
@@ -30,6 +31,7 @@ internal sealed class FileVideoFeed : IVideoFeed
             _demuxer.SetTrackEnabled(other.Index, other.Index == track.Index);
         }
 
+        _edits = EditMap.Create(track);
         Configuration = MediaTracks.VideoConfiguration(track);
         RotationDegrees = track.Video?.RotationDegrees ?? 0;
     }
@@ -56,8 +58,17 @@ internal sealed class FileVideoFeed : IVideoFeed
 
             _length = Copy(packet.Data, ref _data);
             _alphaLength = _demuxer is MatroskaDemuxer matroska ? Copy(matroska.LastBlockAdditional, ref _alpha) : 0;
-            _timestamp = _track.PresentationTime(info.Pts.IsKnown ? info.Pts : info.Dts).ToTimeSpan();
+            MediaTime time = info.Pts.IsKnown ? info.Pts : info.Dts;
             _duration = info.Duration.IsKnown ? info.Duration.ToTimeSpan() : default;
+            if (_edits is null)
+            {
+                _timestamp = _track.PresentationTime(time).ToTimeSpan();
+            }
+            else
+            {
+                (_timestamp, _duration) = _edits.Present(time.ToTimeSpan(), _duration);
+            }
+
             _keyframe = info.IsKeyframe;
             IsDisposable = (info.Flags & PacketAttributes.Disposable) != 0;
             IsHidden = (info.Flags & PacketAttributes.Discard) != 0;
@@ -71,7 +82,7 @@ internal sealed class FileVideoFeed : IVideoFeed
     {
         // The demuxer seeks in packet time; take the edit list's shift back off.
         TimeSpan shift = _track.PresentationTime(MediaTime.FromTimeSpan(TimeSpan.Zero)).ToTimeSpan();
-        MediaTime target = MediaTime.FromTimeSpan(time - shift);
+        MediaTime target = MediaTime.FromTimeSpan(_edits?.MediaAt(time) ?? time - shift);
         MediaTime landed = _demuxer.Seek(target);
 
         // A WebM alpha plane is a second stream with keyframes of its own, which need not be where the colour's are.
@@ -125,8 +136,8 @@ internal sealed class FileVideoFeed : IVideoFeed
 
 /// <summary>The audio track of a file, decoded by OneAudio. PCM is read only from WAVE files, by OneAudio's own reader.</summary>
 /// <remarks>
-/// A seek is the decoder's own, except where it has none: OneAudio decodes MP3 out of a container as a stream that cannot
-/// seek, so there a new decoder is read forward to the target.
+/// A seek is the decoder's own. The one over the media's own timeline, for sound an edit list cuts, has none, so there a new
+/// decoder is read forward to the target.
 /// </remarks>
 internal sealed class FileAudioFeed : IAudioFeed
 {
@@ -135,6 +146,7 @@ internal sealed class FileAudioFeed : IAudioFeed
     private readonly IMediaSource? _source;
     private readonly Func<MediaFile> _open;
     private readonly int _trackIndex;
+    private readonly bool _media; // the media's own timeline, untrimmed
     private readonly long _start; // where the decoder's frame 0 lies: silence before it, or frames to skip when negative
     private MediaFile? _file;
     private IAudioDecoder _decoder;
@@ -145,8 +157,10 @@ internal sealed class FileAudioFeed : IAudioFeed
     /// <param name="open">Opens the file again, with its own reader.</param>
     /// <param name="trackIndex">The audio track.</param>
     /// <param name="source">The file's bytes, which a WAVE file's sound is read from directly.</param>
-    public FileAudioFeed(Func<MediaFile> open, int trackIndex, IMediaSource? source = null)
+    /// <param name="media">Give all of the media's sound at its own times, whatever an edit list says.</param>
+    public FileAudioFeed(Func<MediaFile> open, int trackIndex, IMediaSource? source = null, bool media = false)
     {
+        _media = media;
         _source = source;
         _open = open;
         _trackIndex = trackIndex;
@@ -154,7 +168,7 @@ internal sealed class FileAudioFeed : IAudioFeed
         using (MediaFile probe = open())
         {
             Only(probe, trackIndex);
-            first = SoundStart(probe.Demuxer!, probe.Tracks[trackIndex]);
+            first = SoundStart(probe, probe.Tracks[trackIndex], media);
         }
 
         _decoder = CreateDecoder();
@@ -232,17 +246,19 @@ internal sealed class FileAudioFeed : IAudioFeed
 
     // Where the first frame the decoder delivers belongs on the timeline. That is not where the first packet is when the
     // decoder trims the encoder's delay off the front (AAC, Opus), or when the first packet only primes it (Vorbis).
-    private static TimeSpan SoundStart(IDemuxer demuxer, MediaTrack track)
+    private static TimeSpan SoundStart(MediaFile file, MediaTrack track, bool media)
     {
+        IDemuxer demuxer = file.Demuxer!;
         if (!demuxer.TryReadPacket(out var packet))
         {
             return TimeSpan.Zero;
         }
 
-        MediaTime start = track.PresentationTime(packet.Info);
+        TimeSpan Time(in PacketInfo info) => media ? info.Pts.ToTimeSpan() : track.PresentationTime(info).ToTimeSpan();
+        TimeSpan start = Time(packet.Info);
         if (track.Codec == RecursiveAI.OneMedia.CodecId.Vorbis)
         {
-            return (demuxer.TryReadPacket(out var second) ? track.PresentationTime(second.Info) : start).ToTimeSpan();
+            return demuxer.TryReadPacket(out var second) ? Time(second.Info) : start;
         }
 
         if (track.Codec == RecursiveAI.OneMedia.CodecId.Opus)
@@ -252,20 +268,25 @@ internal sealed class FileAudioFeed : IAudioFeed
             ReadOnlySpan<byte> header = track.Configuration.Data.Span;
             int preSkip = header.StartsWith("OpusHead"u8) && header.Length >= 12 ? BinaryPrimitives.ReadUInt16LittleEndian(header[10..])
                 : header.Length >= 4 ? BinaryPrimitives.ReadUInt16BigEndian(header[2..]) : 0;
-            return start.ToTimeSpan() + TimeSpan.FromSeconds(preSkip / 48000.0);
+            return start + TimeSpan.FromSeconds(preSkip / 48000.0);
         }
 
-        TimeSpan delay = track.Codec == RecursiveAI.OneMedia.CodecId.Aac && track.Edit.Priming.IsKnown ? track.Edit.Priming.ToTimeSpan() : TimeSpan.Zero;
-        return start.ToTimeSpan() + delay;
+        bool delayed = !media && track.Codec == RecursiveAI.OneMedia.CodecId.Aac;
+        return delayed && track.Edit.Priming.IsKnown ? start + track.Edit.Priming.ToTimeSpan() : start;
     }
 
     private IAudioDecoder CreateDecoder()
     {
         _file = _open();
         Only(_file, _trackIndex);
-        return _source is not null && _file.Format == MediaFormatId.Wav
-            ? WavDecoder.Open(new SourceStream(_source))
-            : _file.Decode(_file.Tracks[_trackIndex]);
+        MediaTrack track = _file.Tracks[_trackIndex];
+
+        if (_source is not null && _file.Format == MediaFormatId.Wav)
+        {
+            return WavDecoder.Open(new SourceStream(_source));
+        }
+
+        return _media ? SourceAudioFeed.OpenDecoder(_file.Demuxer!, track) : _file.Decode(track);
     }
 
     private void CloseDecoder()
