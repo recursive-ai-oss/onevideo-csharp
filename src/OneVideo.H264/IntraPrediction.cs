@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
@@ -6,6 +7,8 @@ namespace RecursiveAI.OneVideo.H264;
 /// <summary>
 /// Intra prediction (clause 8.3), written in place: <c>d</c> is the top-left sample of the block in a picture whose decoded
 /// neighbours surround it. Neighbours that are not available for prediction are never read.
+///
+/// Samples are bytes at 8 bits and 16-bit values above that; strides are in samples.
 /// </summary>
 internal static unsafe class IntraPrediction
 {
@@ -24,26 +27,30 @@ internal static unsafe class IntraPrediction
     }
 
     /// <summary>Intra_4x4 and Intra_8x8 sample prediction (clauses 8.3.1.2 and 8.3.2.2); n is 4 or 8.</summary>
-    public static void PredictNxN(byte* d, int stride, int n, int mode, Neighbors available)
+    public static void PredictNxN<T>(T* d, int stride, int n, int mode, Neighbors available, int bitDepth = 8)
+        where T : unmanaged, IBinaryInteger<T>
     {
         Span<int> top = stackalloc int[17];
         Span<int> left = stackalloc int[9];
-        GatherNeighbors(d, stride, n, available, top, left);
-        FillFromLines(d, stride, n, mode, top, left, available);
+        int mid = 1 << (bitDepth - 1);
+        GatherNeighbors(d, stride, n, available, top, left, mid);
+        FillFromLines(d, stride, n, mode, top, left, available, mid);
     }
 
     /// <summary>The reference for <see cref="PredictNxN"/>: every sample by its own formula.</summary>
-    public static void PredictNxNScalar(byte* d, int stride, int n, int mode, Neighbors available)
+    public static void PredictNxNScalar<T>(T* d, int stride, int n, int mode, Neighbors available, int bitDepth = 8)
+        where T : unmanaged, IBinaryInteger<T>
     {
         Span<int> top = stackalloc int[17];
         Span<int> left = stackalloc int[9];
-        GatherNeighbors(d, stride, n, available, top, left);
+        int mid = 1 << (bitDepth - 1);
+        GatherNeighbors(d, stride, n, available, top, left, mid);
         bool hasTop = (available & Neighbors.Top) != 0;
         bool hasLeft = (available & Neighbors.Left) != 0;
         int log2 = n == 4 ? 2 : 3;
         for (int y = 0; y < n; y++)
         {
-            byte* row = d + (y * stride);
+            T* row = d + (y * stride);
             for (int x = 0; x < n; x++)
             {
                 int value;
@@ -117,12 +124,12 @@ internal static unsafe class IntraPrediction
                         }
 
                         shift += (hasTop ? 1 : 0) + (hasLeft ? 1 : 0);
-                        value = hasTop || hasLeft ? (sum + (1 << (shift - 1))) >> shift : 128;
+                        value = hasTop || hasLeft ? (sum + (1 << (shift - 1))) >> shift : mid;
                         break;
                     }
                 }
 
-                row[x] = (byte)value;
+                row[x] = T.CreateTruncating(value);
             }
         }
     }
@@ -131,7 +138,8 @@ internal static unsafe class IntraPrediction
     /// The neighbouring samples, filtered for 8x8 blocks. Both arrays have p[-1, -1] at 0; then <c>top</c> has p[0.., -1] and
     /// <c>left</c> has p[-1, 0..].
     /// </summary>
-    private static void GatherNeighbors(byte* d, int stride, int n, Neighbors available, Span<int> top, Span<int> left)
+    private static void GatherNeighbors<T>(T* d, int stride, int n, Neighbors available, Span<int> top, Span<int> left, int mid)
+        where T : unmanaged, IBinaryInteger<T>
     {
         top.Clear();
         left.Clear();
@@ -143,20 +151,20 @@ internal static unsafe class IntraPrediction
             bool hasRight = (available & Neighbors.TopRight) != 0;
             for (int x = 0; x < 2 * n; x++)
             {
-                top[x + 1] = x < n || hasRight ? d[x - stride] : d[n - 1 - stride];
+                top[x + 1] = int.CreateTruncating(x < n || hasRight ? d[x - stride] : d[n - 1 - stride]);
             }
         }
         else
         {
-            top[1..].Fill(128);
+            top[1..].Fill(mid);
         }
 
         for (int y = 0; y < n; y++)
         {
-            left[y + 1] = hasLeft ? d[(y * stride) - 1] : 128;
+            left[y + 1] = hasLeft ? int.CreateTruncating(d[(y * stride) - 1]) : mid;
         }
 
-        top[0] = left[0] = hasCorner ? d[-stride - 1] : 128;
+        top[0] = left[0] = hasCorner ? int.CreateTruncating(d[-stride - 1]) : mid;
         if (n == 8)
         {
             FilterReference(top, left, hasTop, hasLeft, hasCorner);
@@ -167,7 +175,8 @@ internal static unsafe class IntraPrediction
     /// Every sample of a directional mode is a 2 or 3 tap filter at some position of the edge that runs up the left side,
     /// through the corner and along the top. So the edge is filtered once and the rows are copied from it.
     /// </summary>
-    private static void FillFromLines(byte* d, int stride, int n, int mode, ReadOnlySpan<int> top, ReadOnlySpan<int> left, Neighbors available)
+    private static void FillFromLines<T>(T* d, int stride, int n, int mode, ReadOnlySpan<int> top, ReadOnlySpan<int> left, Neighbors available, int mid)
+        where T : unmanaged, IBinaryInteger<T>
     {
         // edge[n] is the corner, edge[n + 1 + x] is p[x, -1] and edge[n - 1 - y] is p[-1, y]; one repeated sample pads each end.
         int* edge = stackalloc int[(3 * 8) + 3];
@@ -187,21 +196,21 @@ internal static unsafe class IntraPrediction
         edge[(3 * n) + 1] = edge[3 * n];
 
         // two[k] averages edge[k] and edge[k + 1]; three[k] is the 1-2-1 filter centred on edge[k].
-        byte* two = stackalloc byte[(3 * 8) + 1];
-        byte* three = stackalloc byte[(3 * 8) + 1];
+        T* two = stackalloc T[(3 * 8) + 1];
+        T* three = stackalloc T[(3 * 8) + 1];
         for (int k = 0; k <= 3 * n; k++)
         {
-            two[k] = (byte)((edge[k] + edge[k + 1] + 1) >> 1);
-            three[k] = (byte)((edge[k - 1] + (2 * edge[k]) + edge[k + 1] + 2) >> 2);
+            two[k] = T.CreateTruncating((edge[k] + edge[k + 1] + 1) >> 1);
+            three[k] = T.CreateTruncating((edge[k - 1] + (2 * edge[k]) + edge[k + 1] + 2) >> 2);
         }
 
         switch (mode)
         {
             case 0: // Vertical
-                byte* above = stackalloc byte[8];
+                T* above = stackalloc T[8];
                 for (int x = 0; x < n; x++)
                 {
-                    above[x] = (byte)edge[n + 1 + x];
+                    above[x] = T.CreateTruncating(edge[n + 1 + x]);
                 }
 
                 for (int y = 0; y < n; y++)
@@ -213,7 +222,7 @@ internal static unsafe class IntraPrediction
             case 1: // Horizontal
                 for (int y = 0; y < n; y++)
                 {
-                    FillRow(d + (y * stride), n, (byte)edge[n - 1 - y]);
+                    FillRow(d + (y * stride), n, edge[n - 1 - y]);
                 }
 
                 break;
@@ -234,8 +243,8 @@ internal static unsafe class IntraPrediction
             case 5: // Vertical right
                 for (int y = 0; y < n; y++)
                 {
-                    byte* row = d + (y * stride);
-                    byte* line = (y & 1) == 0 ? two : three;
+                    T* row = d + (y * stride);
+                    T* line = (y & 1) == 0 ? two : three;
                     for (int x = 0; x < n; x++)
                     {
                         row[x] = x < y >> 1 ? three[n + 1 + (2 * x) - y] : line[n + x - (y >> 1)];
@@ -246,7 +255,7 @@ internal static unsafe class IntraPrediction
             case 6: // Horizontal down
                 for (int y = 0; y < n; y++)
                 {
-                    byte* row = d + (y * stride);
+                    T* row = d + (y * stride);
                     for (int x = 0; x < n; x++)
                     {
                         int z = (2 * y) - x;
@@ -266,12 +275,12 @@ internal static unsafe class IntraPrediction
             case 8: // Horizontal up
                 for (int y = 0; y < n; y++)
                 {
-                    byte* row = d + (y * stride);
+                    T* row = d + (y * stride);
                     for (int x = 0; x < n; x++)
                     {
                         int z = x + (2 * y);
                         int i = y + (x >> 1);
-                        row[x] = z > (2 * n) - 3 ? (byte)edge[0]
+                        row[x] = z > (2 * n) - 3 ? T.CreateTruncating(edge[0])
                             : z == (2 * n) - 3 ? three[0]
                             : (z & 1) == 0 ? two[n - i - 2] : three[n - i - 2];
                     }
@@ -289,7 +298,7 @@ internal static unsafe class IntraPrediction
                 }
 
                 int shift = (n == 4 ? 1 : 2) + (hasTop ? 1 : 0) + (hasLeft ? 1 : 0);
-                Fill(d, stride, n, n, (byte)(hasTop || hasLeft ? (sum + (1 << (shift - 1))) >> shift : 128));
+                Fill(d, stride, n, n, hasTop || hasLeft ? (sum + (1 << (shift - 1))) >> shift : mid);
                 break;
             }
         }
@@ -341,52 +350,56 @@ internal static unsafe class IntraPrediction
     }
 
     /// <summary>Intra_16x16 prediction (clause 8.3.3): vertical, horizontal, DC, plane.</summary>
-    public static void Predict16x16(byte* d, int stride, int mode, Neighbors available)
+    public static void Predict16x16<T>(T* d, int stride, int mode, Neighbors available, int bitDepth = 8)
+        where T : unmanaged, IBinaryInteger<T>
     {
         bool hasTop = (available & Neighbors.Top) != 0;
         bool hasLeft = (available & Neighbors.Left) != 0;
+        int mid = 1 << (bitDepth - 1);
         switch (mode)
         {
             case 0:
-                Vertical(d, stride, 16, 16, hasTop);
+                Vertical(d, stride, 16, 16, hasTop, mid);
                 break;
             case 1:
-                Horizontal(d, stride, 16, 16, hasLeft);
+                Horizontal(d, stride, 16, 16, hasLeft, mid);
                 break;
             case 2:
             {
                 int sum = 0;
                 for (int i = 0; i < 16; i++)
                 {
-                    sum += (hasTop ? d[i - stride] : 0) + (hasLeft ? d[(i * stride) - 1] : 0);
+                    sum += (hasTop ? int.CreateTruncating(d[i - stride]) : 0) + (hasLeft ? int.CreateTruncating(d[(i * stride) - 1]) : 0);
                 }
 
-                int value = hasTop && hasLeft ? (sum + 16) >> 5 : hasTop || hasLeft ? (sum + 8) >> 4 : 128;
-                Fill(d, stride, 16, 16, (byte)value);
+                int value = hasTop && hasLeft ? (sum + 16) >> 5 : hasTop || hasLeft ? (sum + 8) >> 4 : mid;
+                Fill(d, stride, 16, 16, value);
                 break;
             }
 
             default:
-                Plane(d, stride, 16, 5, available);
+                Plane(d, stride, 16, 5, available, bitDepth);
                 break;
         }
     }
 
     /// <summary>Intra chroma prediction for 4:2:0 (clause 8.3.4): DC, horizontal, vertical, plane.</summary>
-    public static void PredictChroma(byte* d, int stride, int mode, Neighbors available)
+    public static void PredictChroma<T>(T* d, int stride, int mode, Neighbors available, int bitDepth = 8)
+        where T : unmanaged, IBinaryInteger<T>
     {
         bool hasTop = (available & Neighbors.Top) != 0;
         bool hasLeft = (available & Neighbors.Left) != 0;
+        int mid = 1 << (bitDepth - 1);
         switch (mode)
         {
             case 1:
-                Horizontal(d, stride, 8, 8, hasLeft);
+                Horizontal(d, stride, 8, 8, hasLeft, mid);
                 break;
             case 2:
-                Vertical(d, stride, 8, 8, hasTop);
+                Vertical(d, stride, 8, 8, hasTop, mid);
                 break;
             case 3:
-                Plane(d, stride, 8, 34, available);
+                Plane(d, stride, 8, 34, available, bitDepth);
                 break;
             default:
                 // Each 4x4 block has its own DC, from the edges it prefers.
@@ -399,8 +412,8 @@ internal static unsafe class IntraPrediction
                     int sumLeft = 0;
                     for (int i = 0; i < 4; i++)
                     {
-                        sumTop += hasTop ? d[xo + i - stride] : 0;
-                        sumLeft += hasLeft ? d[((yo + i) * stride) - 1] : 0;
+                        sumTop += hasTop ? int.CreateTruncating(d[xo + i - stride]) : 0;
+                        sumLeft += hasLeft ? int.CreateTruncating(d[((yo + i) * stride) - 1]) : 0;
                     }
 
                     bool left = hasLeft;
@@ -409,7 +422,7 @@ internal static unsafe class IntraPrediction
                         left = true;
                         for (int i = 0; i < 4; i++)
                         {
-                            sumLeft += d[((yo + i) * stride) - 1];
+                            sumLeft += int.CreateTruncating(d[((yo + i) * stride) - 1]);
                         }
                     }
 
@@ -418,12 +431,12 @@ internal static unsafe class IntraPrediction
                     values[block] = both && hasTop && left ? (sumTop + sumLeft + 4) >> 3
                         : hasTop && (preferTop || !left) ? (sumTop + 2) >> 2
                         : left ? (sumLeft + 2) >> 2
-                        : 128;
+                        : mid;
                 }
 
                 for (int block = 0; block < 4; block++)
                 {
-                    Fill(d + ((block >> 1) * 4 * stride) + ((block & 1) * 4), stride, 4, 4, (byte)values[block]);
+                    Fill(d + ((block >> 1) * 4 * stride) + ((block & 1) * 4), stride, 4, 4, values[block]);
                 }
 
                 break;
@@ -432,39 +445,42 @@ internal static unsafe class IntraPrediction
 
     /// <summary>A row of 4, 8 or 16 samples of one value.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void FillRow(byte* row, int width, byte value)
+    private static void FillRow<T>(T* row, int width, int value)
+        where T : unmanaged, IBinaryInteger<T>
     {
-        ulong repeated = value * 0x0101010101010101UL;
-        if (width == 4)
+        ulong repeated = sizeof(T) == 1 ? (byte)value * 0x0101010101010101UL : (ushort)value * 0x0001000100010001UL;
+        int bytes = width * sizeof(T);
+        if (bytes == 4)
         {
             Unsafe.WriteUnaligned(row, (uint)repeated);
             return;
         }
 
-        Unsafe.WriteUnaligned(row, repeated);
-        if (width == 16)
+        for (int at = 0; at < bytes; at += 8)
         {
-            Unsafe.WriteUnaligned(row + 8, repeated);
+            Unsafe.WriteUnaligned((byte*)row + at, repeated);
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void CopyRow(byte* from, byte* to, int width)
+    private static void CopyRow<T>(T* from, T* to, int width)
+        where T : unmanaged, IBinaryInteger<T>
     {
-        if (width == 4)
+        int bytes = width * sizeof(T);
+        if (bytes == 4)
         {
             Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<uint>(from));
             return;
         }
 
-        Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<ulong>(from));
-        if (width == 16)
+        for (int at = 0; at < bytes; at += 8)
         {
-            Unsafe.WriteUnaligned(to + 8, Unsafe.ReadUnaligned<ulong>(from + 8));
+            Unsafe.WriteUnaligned((byte*)to + at, Unsafe.ReadUnaligned<ulong>((byte*)from + at));
         }
     }
 
-    private static void Fill(byte* d, int stride, int width, int height, byte value)
+    private static void Fill<T>(T* d, int stride, int width, int height, int value)
+        where T : unmanaged, IBinaryInteger<T>
     {
         for (int y = 0; y < height; y++)
         {
@@ -472,11 +488,12 @@ internal static unsafe class IntraPrediction
         }
     }
 
-    private static void Vertical(byte* d, int stride, int width, int height, bool available)
+    private static void Vertical<T>(T* d, int stride, int width, int height, bool available, int mid)
+        where T : unmanaged, IBinaryInteger<T>
     {
         if (!available)
         {
-            Fill(d, stride, width, height, 128);
+            Fill(d, stride, width, height, mid);
             return;
         }
 
@@ -486,21 +503,23 @@ internal static unsafe class IntraPrediction
         }
     }
 
-    private static void Horizontal(byte* d, int stride, int width, int height, bool available)
+    private static void Horizontal<T>(T* d, int stride, int width, int height, bool available, int mid)
+        where T : unmanaged, IBinaryInteger<T>
     {
         for (int y = 0; y < height; y++)
         {
-            byte* row = d + (y * stride);
-            FillRow(row, width, available ? row[-1] : (byte)128);
+            T* row = d + (y * stride);
+            FillRow(row, width, available ? int.CreateTruncating(row[-1]) : mid);
         }
     }
 
-    private static void Plane(byte* d, int stride, int size, int factor, Neighbors available)
+    private static void Plane<T>(T* d, int stride, int size, int factor, Neighbors available, int bitDepth)
+        where T : unmanaged, IBinaryInteger<T>
     {
         const Neighbors needed = Neighbors.Left | Neighbors.Top | Neighbors.TopLeft;
         if ((available & needed) != needed)
         {
-            Fill(d, stride, size, size, 128);
+            Fill(d, stride, size, size, 1 << (bitDepth - 1));
             return;
         }
 
@@ -509,31 +528,33 @@ internal static unsafe class IntraPrediction
         int v = 0;
         for (int i = 0; i < half; i++)
         {
-            h += (i + 1) * (d[half + i - stride] - d[half - 2 - i - stride]);
-            v += (i + 1) * (d[((half + i) * stride) - 1] - d[((half - 2 - i) * stride) - 1]);
+            h += (i + 1) * (int.CreateTruncating(d[half + i - stride]) - int.CreateTruncating(d[half - 2 - i - stride]));
+            v += (i + 1) * (int.CreateTruncating(d[((half + i) * stride) - 1]) - int.CreateTruncating(d[((half - 2 - i) * stride) - 1]));
         }
 
-        int a = 16 * (d[((size - 1) * stride) - 1] + d[size - 1 - stride]);
+        int a = 16 * (int.CreateTruncating(d[((size - 1) * stride) - 1]) + int.CreateTruncating(d[size - 1 - stride]));
         int b = ((factor * h) + 32) >> 6;
         int c = ((factor * v) + 32) >> 6;
-        if (Vector128.IsHardwareAccelerated)
+        // The vector form works in 16 bits, which only 8-bit samples leave room for.
+        if (sizeof(T) == 1 && Vector128.IsHardwareAccelerated)
         {
-            PlaneVector(d, stride, size, a, b, c);
+            PlaneVector((byte*)d, stride, size, a, b, c);
         }
         else
         {
-            PlaneScalar(d, stride, size, a, b, c);
+            PlaneScalar(d, stride, size, a, b, c, (1 << bitDepth) - 1);
         }
     }
 
-    public static void PlaneScalar(byte* d, int stride, int size, int a, int b, int c)
+    public static void PlaneScalar<T>(T* d, int stride, int size, int a, int b, int c, int max = 255)
+        where T : unmanaged, IBinaryInteger<T>
     {
         int half = size / 2;
         for (int y = 0; y < size; y++)
         {
             for (int x = 0; x < size; x++)
             {
-                d[(y * stride) + x] = (byte)Math.Clamp((a + (b * (x - half + 1)) + (c * (y - half + 1)) + 16) >> 5, 0, 255);
+                d[(y * stride) + x] = T.CreateTruncating(Math.Clamp((a + (b * (x - half + 1)) + (c * (y - half + 1)) + 16) >> 5, 0, max));
             }
         }
     }

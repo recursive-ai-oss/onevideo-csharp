@@ -216,7 +216,7 @@ internal sealed class SliceHeader
 
         CabacInitIdc = pps.Cabac && Type != SliceType.I ? r.Ue(2, "cabac_init_idc") : 0;
         Qp = pps.InitQp + r.Se(-87, 87, "slice_qp_delta");
-        if (Qp is < 0 or > 51)
+        if (Qp < -6 * (sps.BitDepthLuma - 8) || Qp > 51)
         {
             throw new VideoDataException("The slice quantiser is out of range.");
         }

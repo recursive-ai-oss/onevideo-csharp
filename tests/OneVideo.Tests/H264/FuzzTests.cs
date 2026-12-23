@@ -14,7 +14,7 @@ public sealed class FuzzTests
     [
         "AUD_MW_E", "BA1_FT_C", "BA3_SVA_C", "BAMQ1_JVC_C", "CABA3_TOSHIBA_E", "CABREF3_Sand_D", "CAMP_MOT_MBAFF_L30", "CAPCM1_Sand_E",
         "CAPM3_Sony_D", "CAWP1_TOSHIBA_E", "CAPCMNL1_Sand_E", "CVFC1_Sony_C", "CVPCMNL1_SVA_C", "CVSEFDFT3_Sony_E", "CVWP5_TOSHIBA_E",
-        "FRExt1_Panasonic_D", "FRExt3_Panasonic_E", "FRExt_MMCO4_Sony_B", "HCHP1_HHI_B", "HPCALQ_BRCM_B", "HPCV_BRCM_A", "MIDR_MW_D",
+        "FRExt1_Panasonic_D", "PPH10I1_Panasonic_A", "PPH10I5_Panasonic_A", "PPH10I6_Panasonic_A", "PPH10I7_Panasonic_A", "FREH10-2", "FRExt3_Panasonic_E", "FRExt_MMCO4_Sony_B", "HCHP1_HHI_B", "HPCALQ_BRCM_B", "HPCV_BRCM_A", "MIDR_MW_D",
         "MPS_MW_A", "MR1_BT_A", "MR2_TANDBERG_E", "MR3_TANDBERG_B", "MR5_TANDBERG_C", "MV1_BRCM_D", "NRF_MW_E", "SVA_NL2_E", "freh1_b",
         "CACQP3_Sony_D", "cabac_mot_frm0_full", "cavlc_mot_frm0_full_B",
         "CAFI1_SVA_C", "CVFI1_Sony_D", "Sharp_MP_Field_1_B", "CAPA1_TOSHIBA_B", "CVMA1_TOSHIBA_B", "CAMACI3_Sony_C", "CAPAMA3_Sand_F",
@@ -22,6 +22,13 @@ public sealed class FuzzTests
     ];
 
     private const int UnitsPerCase = 60;
+
+    private static readonly (string Pixels, string Encoding)[] TenBitEncodings =
+    [
+        ("yuv420p10le", "-bf 3 -x264-params weightp=2:ref=4"),
+        ("yuv420p10le", "-bf 3 -x264-params tff=1:cabac=0:weightp=2:slices=2"),
+        ("gray10le", "-bf 2 -x264-params bff=1"),
+    ];
 
     [Fact]
     public void MutatedStreamsNeverEscapeTheTypedErrors()
@@ -43,6 +50,15 @@ public sealed class FuzzTests
         }
 
         Assert.NotEmpty(streams);
+
+        // 10-bit streams with prediction between pictures, which the conformance suite has little of.
+        using Mp4Tests.Scratch scratch = new();
+        foreach ((string pixels, string encoding) in TenBitEncodings)
+        {
+            string file = scratch.Path($"{streams.Count}.h264");
+            Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {file}");
+            streams.Add([.. PacketReaders.AnnexB(File.ReadAllBytes(file)).Take(UnitsPerCase)]);
+        }
         int seconds = Setting("ONEVIDEO_FUZZ_SECONDS");
         int seed = Setting("ONEVIDEO_FUZZ_SEED");
         Stopwatch clock = Stopwatch.StartNew();
@@ -67,14 +83,79 @@ public sealed class FuzzTests
                 if (!flushed)
                 {
                     List<string> alone = Run(streams, first, new Random(current), options with { ThreadCount = 1 }, out _);
-                    Assert.True(alone.SequenceEqual(frames), $"seed {current} ({Seeds[first]}): {options.ThreadCount} threads gave other frames than one.");
+                    Assert.True(alone.SequenceEqual(frames), $"seed {current} (stream {first}): {options.ThreadCount} threads gave other frames than one.");
                 }
             }
             catch (Exception error) when (error is not VideoException and not Xunit.Sdk.XunitException)
             {
-                Assert.Fail($"seed {current} ({Seeds[current % streams.Count]}): {error}");
+                Assert.Fail($"seed {current} (stream {current % streams.Count}): {error}");
             }
         }
+    }
+
+    // A slice that fails after its last macroblock takes it back; the next one must not deblock across the hole.
+    [Fact]
+    public void DeblocksNoMacroblockThatAFailedSliceTookBack()
+    {
+        TestPacket[] stream = [.. PacketReaders.AnnexB(File.ReadAllBytes(Corpus.Require("h264/SVA_CL1_E/SVA_CL1_E.264")))];
+        byte[] damaged = [.. stream[48].Data];
+        Convert.FromHexString("223AD3337C").CopyTo(damaged, 15);
+        using IVideoDecoder decoder = new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), new VideoDecoderOptions { ThreadCount = 1 });
+        List<string> frames = [];
+
+        foreach (byte[] data in new[] { stream[0].Data, damaged })
+        {
+            try
+            {
+                Assert.True(decoder.TrySend(new VideoPacket(data, default)));
+            }
+            catch (VideoDataException)
+            {
+            }
+
+            Receive(decoder, frames);
+        }
+
+        decoder.Drain();
+        Receive(decoder, frames);
+        Assert.Equal(2, frames.Count);
+    }
+
+    // Every stream of the corpus: progressive, field, macroblock-adaptive and monochrome.
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        string directory = Path.Combine(Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "", "h264");
+        Assert.SkipUnless(Directory.Exists(directory), "No H.264 corpus.");
+        List<(string, Func<IEnumerable<TestPacket>>)> streams = [];
+        foreach (string folder in Directory.GetDirectories(directory).Order(StringComparer.Ordinal))
+        {
+            foreach (string file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".264" or ".h264" or ".jsv" or ".jvt" or ".avc" or ".26l" or ".bit" or ".jm" && !f.Contains("__MACOSX", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal).Take(1))
+            {
+                streams.Add((Path.GetFileName(folder), () => PacketReaders.AnnexB(File.ReadAllBytes(file))));
+            }
+        }
+
+        // The 10-bit streams are few, so they are listed several times: about a case in four starts at that depth, and
+        // carrying on in another stream then often changes it.
+        List<(string, Func<IEnumerable<TestPacket>>)> high = [.. streams.Where(s => s.Item1.StartsWith("PPH10", StringComparison.Ordinal) || s.Item1.StartsWith("FREH10", StringComparison.Ordinal))];
+        using Mp4Tests.Scratch scratch = new();
+        foreach ((string pixels, string encoding) in TenBitEncodings)
+        {
+            string file = scratch.Path($"{high.Count}.h264");
+            Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=all_seed=1:alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {file}");
+            byte[] made = File.ReadAllBytes(file);
+            high.Add(($"{pixels} {encoding}", () => PacketReaders.AnnexB(made)));
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            streams.AddRange(high);
+        }
+
+        Fuzzer.Run(new H264DecoderFactory(), VideoCodec.H264, streams, 40);
     }
 
     private static int Setting(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : 0;

@@ -10,24 +10,25 @@ internal static unsafe class Transforms
 {
     /// <summary>Scaling (clause 8.5.12.1) and the 4x4 transform (8.5.12.2), added to the prediction.</summary>
     /// <param name="d">The block's top-left sample.</param>
-    /// <param name="stride">Picture stride.</param>
+    /// <param name="stride">Picture stride in bytes.</param>
     /// <param name="c">16 levels.</param>
     /// <param name="scale">LevelScale4x4 for qP % 6, 16 entries.</param>
     /// <param name="qp">qP.</param>
     /// <param name="hasDc">True when c[0] is an already scaled DC value from a DC transform.</param>
-    public static void Add4x4(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, bool hasDc)
+    /// <param name="max">The largest sample value; above 255 the samples are 16 bits wide.</param>
+    public static void Add4x4(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, bool hasDc, int max = 255)
     {
         if (Vector128.IsHardwareAccelerated)
         {
-            TransformKernels.Add4x4(d, stride, c, scale, qp, hasDc);
+            TransformKernels.Add4x4(d, stride, c, scale, qp, hasDc, max);
         }
         else
         {
-            Add4x4Scalar(d, stride, c, scale, qp, hasDc);
+            Add4x4Scalar(d, stride, c, scale, qp, hasDc, max);
         }
     }
 
-    public static void Add4x4Scalar(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, bool hasDc)
+    public static void Add4x4Scalar(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, bool hasDc, int max = 255)
     {
         Span<int> t = stackalloc int[16];
         int shift = qp / 6;
@@ -60,29 +61,40 @@ internal static unsafe class Transforms
             int e1 = t[x] - t[x + 8];
             int e2 = (t[x + 4] >> 1) - t[x + 12];
             int e3 = t[x + 4] + (t[x + 12] >> 1);
-            Add(d + x, e0 + e3);
-            Add(d + x + stride, e1 + e2);
-            Add(d + x + (2 * stride), e1 - e2);
-            Add(d + x + (3 * stride), e0 - e3);
+            Add(d, x, e0 + e3, max);
+            Add(d + stride, x, e1 + e2, max);
+            Add(d + (2 * stride), x, e1 - e2, max);
+            Add(d + (3 * stride), x, e0 - e3, max);
         }
     }
 
-    private static void Add(byte* d, int residual) => *d = (byte)Math.Clamp(*d + ((residual + 32) >> 6), 0, 255);
-
-    /// <summary>Scaling (clause 8.5.13.1) and the 8x8 transform (8.5.13.2), added to the prediction.</summary>
-    public static void Add8x8(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp)
+    private static void Add(byte* row, int x, int residual, int max)
     {
-        if (Vector128.IsHardwareAccelerated)
+        if (max == 255)
         {
-            TransformKernels.Add8x8(d, stride, c, scale, qp);
+            row[x] = (byte)Math.Clamp(row[x] + ((residual + 32) >> 6), 0, 255);
         }
         else
         {
-            Add8x8Scalar(d, stride, c, scale, qp);
+            ushort* samples = (ushort*)row;
+            samples[x] = (ushort)Math.Clamp(samples[x] + ((residual + 32) >> 6), 0, max);
         }
     }
 
-    public static void Add8x8Scalar(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp)
+    /// <summary>Scaling (clause 8.5.13.1) and the 8x8 transform (8.5.13.2), added to the prediction.</summary>
+    public static void Add8x8(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, int max = 255)
+    {
+        if (Vector128.IsHardwareAccelerated)
+        {
+            TransformKernels.Add8x8(d, stride, c, scale, qp, max);
+        }
+        else
+        {
+            Add8x8Scalar(d, stride, c, scale, qp, max);
+        }
+    }
+
+    public static void Add8x8Scalar(byte* d, int stride, Span<int> c, ReadOnlySpan<int> scale, int qp, int max = 255)
     {
         Span<int> t = stackalloc int[64];
         int shift = qp / 6;
@@ -102,7 +114,7 @@ internal static unsafe class Transforms
             Transform8(t[x..], 8);
             for (int y = 0; y < 8; y++)
             {
-                Add(d + x + (y * stride), t[x + (8 * y)]);
+                Add(d + (y * stride), x, t[x + (8 * y)], max);
             }
         }
     }

@@ -292,6 +292,7 @@ internal sealed partial class Av1FrameDecoder
     private Av1Output NewOutput(RefPicture picture)
     {
         Av1Output output = _freeOutputs.Count > 0 ? _freeOutputs.Pop() : new Av1Output();
+        output.Packet = _packet;
         lock (_threads.Sync)
         {
             output.Picture = Hold(picture)!;
@@ -373,12 +374,13 @@ internal sealed partial class Av1FrameDecoder
 
             _outputs.Dequeue();
             Exception? error = head.Picture.Error;
+            long packet = head.Packet;
             if (head.Frame is null)
             {
                 Release(head);
                 if (error is not null && error != RefPicture.ReferenceFailed)
                 {
-                    SkipDamaged();
+                    SkipDamaged(packet);
                     ExceptionDispatchInfo.Throw(error);
                 }
 
@@ -407,13 +409,13 @@ internal sealed partial class Av1FrameDecoder
         return false;
     }
 
-    // What one thread does on an error, when later frames are already on their way: nothing more is shown until a key frame,
-    // and without one among them the decoder waits for the next.
-    private void SkipDamaged()
+    // What one thread does on an error, when later frames are already on their way: the rest of the damaged packet is dropped,
+    // as though never read, nothing more is shown until a key frame, and without one among them the decoder waits for the next.
+    private void SkipDamaged(long damaged)
     {
         while (_outputs.TryPeek(out Av1Output? next))
         {
-            if (next.StartsAfresh)
+            if (next.StartsAfresh && next.Packet != damaged)
             {
                 return;
             }

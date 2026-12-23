@@ -5,7 +5,8 @@ namespace RecursiveAI.OneVideo.Tests.H264;
 
 /// <summary>
 /// The ITU-T H.264 conformance suite (draft_conformance, AVCv1 and FRExt), from ONEVIDEO_CORPUS/h264. Every stream either
-/// decodes to its published frames or is refused with a typed error naming what it needs.
+/// decodes to its published frames (or, where none
+/// are published, those of a reference decoder) or is refused with a typed error naming what it needs.
 /// </summary>
 public sealed class ConformanceTests
 {
@@ -16,10 +17,24 @@ public sealed class ConformanceTests
             "FM1_BT_B FM1_FT_E FM2_SVA_C"),
         ("H.264 SP and SI slices",
             "SP1_BT_A sp2_bt_b"),
-        ("H.264 10-bit video (High 10 and above)",
-            "FREH10-1 FREH10-2 PPH10I1_Panasonic_A PPH10I2_Panasonic_A PPH10I3_Panasonic_A PPH10I4_Panasonic_A " +
-            "PPH10I5_Panasonic_A PPH10I6_Panasonic_A PPH10I7_Panasonic_A"),
     ];
+
+    /// <summary>
+    /// The 10-bit streams come without their output. These are the MD5 sums of all their frames as ffmpeg 8.0 decodes them to
+    /// yuv420p10le, run as a black box.
+    /// </summary>
+    private static readonly Dictionary<string, string> Checksums = new()
+    {
+        ["FREH10-1"] = "87071917ba18e58e314e40e76fecafa4",
+        ["FREH10-2"] = "853ed99f2badd6a8daea0c687e0c9e31",
+        ["PPH10I1_Panasonic_A"] = "074c5b47578cb72bef0db3930f00303f",
+        ["PPH10I2_Panasonic_A"] = "8e82308fe0f3b9a8fdacf8af038ca135",
+        ["PPH10I3_Panasonic_A"] = "9fc6af89080ffbf9a5cd181696dbbdd2",
+        ["PPH10I4_Panasonic_A"] = "764b5f9cea0ab2e59a609aa03c216151",
+        ["PPH10I5_Panasonic_A"] = "77a1bddad3a0c09b610e561911526343",
+        ["PPH10I6_Panasonic_A"] = "babf354387538aa0faa16990f9dffad9",
+        ["PPH10I7_Panasonic_A"] = "08cf73bd866963965f5a1dd79ef6d058",
+    };
 
     public static TheoryData<string> Streams
     {
@@ -72,7 +87,9 @@ public sealed class ConformanceTests
             return;
         }
 
-        Mismatch? mismatch = ConformanceHarness.CompareYuv(packets, decoder, expected);
+        Mismatch? mismatch = frames is null && Checksums.TryGetValue(name, out string? checksum)
+            ? ConformanceHarness.CompareStreamMd5(packets, decoder, checksum)
+            : ConformanceHarness.CompareYuv(packets, decoder, expected);
         Assert.True(mismatch is null, $"{name}: {mismatch}");
     }
 

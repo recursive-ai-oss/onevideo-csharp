@@ -30,6 +30,13 @@ internal sealed unsafe partial class SliceDecoder
 
     // 4:0:0: there are no chroma planes and no chroma syntax.
     private bool _monochrome;
+
+    // Samples of more than 8 bits take 16: offsets along a line are shifted by _wide. _qpOffset is QpBdOffset, the same for
+    // luma and chroma; _qp and the macroblocks' quantisers are QP'Y, which includes it.
+    private int _bitDepth = 8;
+    private int _wide;
+    private int _max = 255;
+    private int _qpOffset;
     private int _sliceIndex;
     private int _qp;
     private int _lastQpDelta;
@@ -63,6 +70,10 @@ internal sealed unsafe partial class SliceDecoder
         _pps = pps;
         _isCabac = pps.Cabac;
         _monochrome = sps.ChromaFormatIdc == 0;
+        _bitDepth = picture.BitDepth;
+        _wide = picture.Shift;
+        _max = (1 << _bitDepth) - 1;
+        _qpOffset = 6 * (_bitDepth - 8);
         _fieldPicture = state.Parity >= 0;
         _mbaff = state.Mbaff;
         _chromaQpOffsetCr = chromaQpOffsetCr;
@@ -145,7 +156,7 @@ internal sealed unsafe partial class SliceDecoder
     {
         _header = header;
         _bits = bits;
-        _qp = header.Qp;
+        _qp = header.Qp + _qpOffset;
         _lastQpDelta = 0;
         _sliceIndex = _state.Slices.Count;
         _state.Slices.Add(new SliceParameters(header.DisableDeblocking, header.AlphaOffset, header.BetaOffset));
