@@ -141,13 +141,23 @@ public sealed class FuzzTests
         // The 10-bit streams are few, so they are listed several times: about a case in four starts at that depth, and
         // carrying on in another stream then often changes it.
         List<(string, Func<IEnumerable<TestPacket>>)> high = [.. streams.Where(s => s.Item1.StartsWith("PPH10", StringComparison.Ordinal) || s.Item1.StartsWith("FREH10", StringComparison.Ordinal))];
+        // ONEVIDEO_FUZZ_STREAMS names a directory of further streams, for machines without ffmpeg.
         using Mp4Tests.Scratch scratch = new();
-        foreach ((string pixels, string encoding) in TenBitEncodings)
+        string? made = Environment.GetEnvironmentVariable("ONEVIDEO_FUZZ_STREAMS");
+        if (made is null)
         {
-            string file = scratch.Path($"{high.Count}.h264");
-            Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=all_seed=1:alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {file}");
-            byte[] made = File.ReadAllBytes(file);
-            high.Add(($"{pixels} {encoding}", () => PacketReaders.AnnexB(made)));
+            made = scratch.Path("");
+            for (int i = 0; i < TenBitEncodings.Length; i++)
+            {
+                (string pixels, string encoding) = TenBitEncodings[i];
+                Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=all_seed=1:alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {scratch.Path($"{i}.h264")}");
+            }
+        }
+
+        foreach (string file in Directory.GetFiles(made, "*.h264").Order(StringComparer.Ordinal))
+        {
+            byte[] stream = File.ReadAllBytes(file);
+            high.Add((Path.GetFileName(file), () => PacketReaders.AnnexB(stream)));
         }
 
         for (int i = 0; i < 5; i++)
