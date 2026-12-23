@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework />
+    <TargetFrameworks>net10.0;net8.0</TargetFrameworks>
+    <AssemblyName>RecursiveAI.OneVideo.Av1</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo</RootNamespace>
+    <PackageId>RecursiveAI.OneVideo.Av1</PackageId>
+    <Description>AV1 decoding for .NET in managed code, with the frames and decoder interface of OneVideo.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <!-- System.Threading.Lock arrived in .NET 9; before it a plain object is locked. -->
+    <Using Include="System.Object" Alias="Lock" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
+  </ItemGroup>
+
+</Project>

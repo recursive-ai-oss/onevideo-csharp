@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using RecursiveAI.OneVideo.Av1.Kernels;
 using RecursiveAI.OneVideo.Av1.PostFilter;
 
 namespace RecursiveAI.OneVideo.Tests.Av1.PostFilter;
@@ -93,6 +94,7 @@ public class FilmGrainTests
     [InlineData(512)]
     public void VectorKernelsMatchTheScalarCode(int bits)
     {
+        Assert.SkipWhen(bits > Av1InterKernels.VectorBits, $"This processor has no {bits}-bit vectors.");
         using TestFrames frames = new();
         Random random = new(bits);
         FilmGrain scalar = new() { VectorBits = 0 };

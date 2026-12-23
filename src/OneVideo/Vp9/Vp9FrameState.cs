@@ -48,25 +48,27 @@ internal struct Vp9PreviousMv
 }
 
 /// <summary>One plane of a frame: sample (x, y) is <c>(y * Stride) + x</c> samples from <see cref="ByteOffset"/>.</summary>
-internal readonly struct Vp9Plane
+internal readonly unsafe struct Vp9Plane
 {
-    private readonly byte[] _data;
+    // A frame's memory is pinned, and the decoder holds the frame for as long as its planes are in use.
+    private readonly byte* _origin;
+    private readonly int _length;
 
     public Vp9Plane(VideoFrame frame, VideoPlane plane)
     {
         VideoPlaneLayout layout = frame.GetLayout(plane);
-        _data = frame.Buffer.Data;
+        int bytes = frame.Format.BytesPerSample;
+        Span<byte> whole = bytes == 1 ? frame.GetPlane(plane) : MemoryMarshal.AsBytes(frame.GetPlane16(plane));
+        Span<byte> samples = whole[(layout.Origin * bytes)..];
+        _origin = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(samples));
+        _length = samples.Length;
         Stride = layout.Stride;
-        ByteOffset = (int)Unsafe.ByteOffset(ref MemoryMarshal.GetArrayDataReference(_data), ref MemoryMarshal.GetReference(frame.PlaneBytes(plane)))
-            + (layout.Origin * frame.Format.BytesPerSample);
     }
-
-    public int ByteOffset { get; }
 
     public int Stride { get; }
 
     public Span<TPixel> Samples<TPixel>()
-        where TPixel : unmanaged => MemoryMarshal.Cast<byte, TPixel>(_data.AsSpan(ByteOffset));
+        where TPixel : unmanaged => MemoryMarshal.Cast<byte, TPixel>(new Span<byte>(_origin, _length));
 }
 
 /// <summary>A reference picture as one frame uses it.</summary>

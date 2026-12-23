@@ -5,6 +5,7 @@
     <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/OneVideo.H264/OneVideo.H264.csproj" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
     <!-- Analyses everything in the packages for trimming and AOT, not only what this program calls. -->
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo.Av1" />
     <TrimmerRootAssembly Include="RecursiveAI.OneVideo" />
     <TrimmerRootAssembly Include="RecursiveAI.OneVideo.H264" />
     <TrimmerRootAssembly Include="RecursiveAI.OneVideo.Playback" />
