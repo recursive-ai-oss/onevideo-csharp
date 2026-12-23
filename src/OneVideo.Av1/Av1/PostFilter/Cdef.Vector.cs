@@ -40,7 +40,7 @@ internal static partial class Cdef
 
         for (int plane = 0; plane < numPlanes; plane++)
         {
-            int unit = plane == 0 ? 4 : 2;
+            int unit = plane == 0 ? 4 : 4 >> currFrame.Format.ChromaShiftX;
             int size = 2 * unit;
             int width = miCols * unit;
             int height = miRows * unit;

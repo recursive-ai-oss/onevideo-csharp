@@ -32,6 +32,7 @@ internal sealed class RefPicture
     public int MiRows;
     public int BitDepth;
     public bool MonoChrome;
+    public int SubsamplingX;
     public int OrderHint;
     public readonly int[] SavedOrderHints = new int[8];
     public readonly int[] GmParams = new int[8 * 6];

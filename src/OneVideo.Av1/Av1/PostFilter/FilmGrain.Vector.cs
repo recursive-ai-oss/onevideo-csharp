@@ -31,7 +31,7 @@ internal sealed partial class FilmGrain
     private ReadOnlySpan<short> NoiseRow<TLanes>(FilmGrainScratch scratch, int plane, int lumaNum, int i, int stripeStride, int width)
         where TLanes : struct, IAv1Lanes<TLanes>
     {
-        int sub = plane > 0 ? 1 : 0;
+        int sub = plane > 0 ? _chromaShift : 0;
         ReadOnlySpan<short> current = scratch.Current[plane].AsSpan(i * stripeStride, width);
         if (!_params.OverlapFlag || lumaNum == 0 || i >= (sub != 0 ? 1 : 2))
         {

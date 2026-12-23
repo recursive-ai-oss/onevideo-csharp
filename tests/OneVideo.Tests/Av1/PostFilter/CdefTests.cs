@@ -104,15 +104,16 @@ public class CdefTests
             int width = 1 + random.Next(150);
             int height = 1 + random.Next(150);
             bool mono = trial % 5 == 0;
+            bool full = trial % 3 == 1;
 
             // No border beyond what the stage needs: the frame size rounded up to 8.
             int codedWidth = (width + 7) & ~7;
             int codedHeight = (height + 7) & ~7;
-            VideoFrame input = frames.Rent(codedWidth, codedHeight, depth, mono, border: 0);
+            VideoFrame input = frames.Rent(codedWidth, codedHeight, depth, mono, border: 0, full: full);
             TestFrames.Randomize(input, random);
             CdefParams parameters = TestFrames.Cdef(width, height, random);
-            VideoFrame whole = frames.Rent(codedWidth, codedHeight, depth, mono, border: 0);
-            VideoFrame byRows = frames.Rent(codedWidth, codedHeight, depth, mono, border: 0);
+            VideoFrame whole = frames.Rent(codedWidth, codedHeight, depth, mono, border: 0, full: full);
+            VideoFrame byRows = frames.Rent(codedWidth, codedHeight, depth, mono, border: 0, full: full);
             Cdef.Apply(parameters, input, whole);
             for (int row = Cdef.RowCount(height) - 1; row >= 0; row--)
             {
@@ -122,7 +123,7 @@ public class CdefTests
             TestFrames.AssertSame(whole, byRows, codedWidth, codedHeight);
             for (int plane = 0; plane < TestFrames.Planes(input); plane++)
             {
-                int sub = plane == 0 ? 0 : 1;
+                int sub = plane == 0 ? 0 : input.Format.ChromaShiftX;
                 int w = codedWidth >> sub;
                 int h = codedHeight >> sub;
                 for (int y = 0; y < h; y++)

@@ -15,6 +15,7 @@ public sealed class Av1DecoderTests
     private static (byte[] Stream, string[] Checksums) Get(string name) => name switch
     {
         "inter" => (Av1Streams.Inter, Av1Streams.InterChecksums),
+        "full" => (Av1Streams.FullChroma, Av1Streams.FullChromaChecksums),
         "screen" => (Av1Streams.Screen, Av1Streams.ScreenChecksums),
         "filtered" => (Av1Streams.Filtered, Av1Streams.FilteredChecksums),
         "grain" => Vector("av1/av1-1-b8-23-film_grain-50.ivf"),
@@ -37,6 +38,8 @@ public sealed class Av1DecoderTests
     [InlineData("tenbit", 8)]
     [InlineData("filtered", 1)]
     [InlineData("filtered", 8)]
+    [InlineData("full", 1)]
+    [InlineData("full", 8)]
     public void OutputIsBitExact(string name, int threads)
     {
         (byte[] stream, string[] checksums) = Get(name);

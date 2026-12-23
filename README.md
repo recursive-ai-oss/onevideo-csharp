@@ -8,7 +8,7 @@ Video decoding and playback for .NET 10 in managed C#, with no native binaries.
 - **Player:** plays files and streams with sound in step, and seeks to the exact frame.
 - **Media Source:** buffers for adaptive streaming, after the W3C specification.
 
-`RecursiveAI.OneVideo.Av1` is the AV1 decoder on its own, for .NET 10 and .NET 8, with no other dependency. `RecursiveAI.OneVideo` builds on it.
+`RecursiveAI.OneVideo.Av1` is the AV1 decoder on its own (Main and High profiles: 8 and 10-bit, 4:2:0, 4:4:4 and monochrome), for .NET 10 and .NET 8, with no other dependency. `RecursiveAI.OneVideo` builds on it.
 
 ## Build
 
