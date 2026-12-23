@@ -84,7 +84,7 @@ internal sealed unsafe partial class SliceDecoder
         {
             int delta = ReadQpDelta();
             _lastQpDelta = delta;
-            _qp = (_qp + delta + 52) % 52;
+            _qp = (_qp + delta + 52 + _qpOffset) % (52 + _qpOffset);
         }
         else
         {
@@ -131,6 +131,21 @@ internal sealed unsafe partial class SliceDecoder
         }
     }
 
+    // A square block of I_PCM samples of 9 or 10 bits, packed from sample number first on.
+    private void WidePcm(ReadOnlySpan<byte> packed, int first, byte* to, int stride, int size)
+    {
+        int bit = first * _bitDepth;
+        for (int y = 0; y < size; y++, to += stride)
+        {
+            for (int x = 0; x < size; x++, bit += _bitDepth)
+            {
+                // A sample of at most 10 bits lies within two bytes.
+                int two = (packed[bit >> 3] << 8) | packed[(bit >> 3) + 1];
+                ((ushort*)to)[x] = (ushort)((two >> (16 - (bit & 7) - _bitDepth)) & _max);
+            }
+        }
+    }
+
     private void DecodePcm()
     {
         ref MacroblockInfo info = ref _state.Info[_address];
@@ -155,22 +170,35 @@ internal sealed unsafe partial class SliceDecoder
             at = _bits.BitPosition / 8;
         }
 
-        int size = _monochrome ? 256 : 384;
+        int count = _monochrome ? 256 : 384;
+        int size = count * _bitDepth / 8;
         if (at + size > _bits.Length)
         {
             throw new VideoDataException("An I_PCM macroblock is truncated.");
         }
 
         ReadOnlySpan<byte> samples = data.AsSpan(at, size);
-        for (int y = 0; y < 16; y++)
+        if (_wide != 0)
         {
-            samples.Slice(y * 16, 16).CopyTo(new Span<byte>(_dstY + (y * _strideY), 16));
+            WidePcm(samples, 0, _dstY, _strideY, 16);
+            if (!_monochrome)
+            {
+                WidePcm(samples, 256, _dstU, _strideC, 8);
+                WidePcm(samples, 320, _dstV, _strideC, 8);
+            }
         }
-
-        for (int y = 0; y < (_monochrome ? 0 : 8); y++)
+        else
         {
-            samples.Slice(256 + (y * 8), 8).CopyTo(new Span<byte>(_dstU + (y * _strideC), 8));
-            samples.Slice(320 + (y * 8), 8).CopyTo(new Span<byte>(_dstV + (y * _strideC), 8));
+            for (int y = 0; y < 16; y++)
+            {
+                samples.Slice(y * 16, 16).CopyTo(new Span<byte>(_dstY + (y * _strideY), 16));
+            }
+
+            for (int y = 0; y < (_monochrome ? 0 : 8); y++)
+            {
+                samples.Slice(256 + (y * 8), 8).CopyTo(new Span<byte>(_dstU + (y * _strideC), 8));
+                samples.Slice(320 + (y * 8), 8).CopyTo(new Span<byte>(_dstV + (y * _strideC), 8));
+            }
         }
 
         if (_isCabac)

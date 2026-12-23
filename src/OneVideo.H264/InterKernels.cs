@@ -10,7 +10,7 @@ namespace RecursiveAI.OneVideo.H264;
 internal static unsafe class InterKernels
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V Tap<V>(V a, V b, V c, V d, V e, V f)
+    internal static V Tap<V>(V a, V b, V c, V d, V e, V f)
         where V : struct, IShorts<V>
     {
         V t = ((c + d) << 2) - (b + e);

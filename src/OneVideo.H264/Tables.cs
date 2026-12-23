@@ -105,9 +105,12 @@ internal static partial class Tables
     /// <summary>Table 8-15: QPc for qPI from 30 to 51.</summary>
     private static ReadOnlySpan<byte> ChromaQpTail => [29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39];
 
-    public static int ChromaQp(int qp, int offset)
+    /// <param name="qp">QP_Y, which is below zero for some blocks of more than 8 bits.</param>
+    /// <param name="offset">The picture's chroma_qp_index_offset.</param>
+    /// <param name="range">QpBdOffsetC: how far below zero the result may go.</param>
+    public static int ChromaQp(int qp, int offset, int range = 0)
     {
-        int index = Math.Clamp(qp + offset, 0, 51);
+        int index = Math.Clamp(qp + offset, -range, 51);
         return index < 30 ? index : ChromaQpTail[index - 30];
     }
 

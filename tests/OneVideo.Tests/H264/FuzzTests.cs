@@ -14,7 +14,7 @@ public sealed class FuzzTests
     [
         "AUD_MW_E", "BA1_FT_C", "BA3_SVA_C", "BAMQ1_JVC_C", "CABA3_TOSHIBA_E", "CABREF3_Sand_D", "CAMP_MOT_MBAFF_L30", "CAPCM1_Sand_E",
         "CAPM3_Sony_D", "CAWP1_TOSHIBA_E", "CAPCMNL1_Sand_E", "CVFC1_Sony_C", "CVPCMNL1_SVA_C", "CVSEFDFT3_Sony_E", "CVWP5_TOSHIBA_E",
-        "FRExt1_Panasonic_D", "FRExt3_Panasonic_E", "FRExt_MMCO4_Sony_B", "HCHP1_HHI_B", "HPCALQ_BRCM_B", "HPCV_BRCM_A", "MIDR_MW_D",
+        "FRExt1_Panasonic_D", "PPH10I1_Panasonic_A", "PPH10I5_Panasonic_A", "PPH10I6_Panasonic_A", "PPH10I7_Panasonic_A", "FREH10-2", "FRExt3_Panasonic_E", "FRExt_MMCO4_Sony_B", "HCHP1_HHI_B", "HPCALQ_BRCM_B", "HPCV_BRCM_A", "MIDR_MW_D",
         "MPS_MW_A", "MR1_BT_A", "MR2_TANDBERG_E", "MR3_TANDBERG_B", "MR5_TANDBERG_C", "MV1_BRCM_D", "NRF_MW_E", "SVA_NL2_E", "freh1_b",
         "CACQP3_Sony_D", "cabac_mot_frm0_full", "cavlc_mot_frm0_full_B",
         "CAFI1_SVA_C", "CVFI1_Sony_D", "Sharp_MP_Field_1_B", "CAPA1_TOSHIBA_B", "CVMA1_TOSHIBA_B", "CAMACI3_Sony_C", "CAPAMA3_Sand_F",
@@ -43,6 +43,20 @@ public sealed class FuzzTests
         }
 
         Assert.NotEmpty(streams);
+
+        // 10-bit streams with prediction between pictures, which the conformance suite has little of.
+        using Mp4Tests.Scratch scratch = new();
+        foreach ((string pixels, string encoding) in ((string, string)[])
+        [
+            ("yuv420p10le", "-bf 3 -x264-params weightp=2:ref=4"),
+            ("yuv420p10le", "-bf 3 -x264-params tff=1:cabac=0:weightp=2:slices=2"),
+            ("gray10le", "-bf 2 -x264-params bff=1"),
+        ])
+        {
+            string file = scratch.Path($"{streams.Count}.h264");
+            Mp4Tests.Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=alls=10:allf=t -frames:v {UnitsPerCase} -pix_fmt {pixels} -c:v libx264 {encoding} -f h264 {file}");
+            streams.Add([.. PacketReaders.AnnexB(File.ReadAllBytes(file)).Take(UnitsPerCase)]);
+        }
         int seconds = Setting("ONEVIDEO_FUZZ_SECONDS");
         int seed = Setting("ONEVIDEO_FUZZ_SEED");
         Stopwatch clock = Stopwatch.StartNew();
@@ -67,12 +81,12 @@ public sealed class FuzzTests
                 if (!flushed)
                 {
                     List<string> alone = Run(streams, first, new Random(current), options with { ThreadCount = 1 }, out _);
-                    Assert.True(alone.SequenceEqual(frames), $"seed {current} ({Seeds[first]}): {options.ThreadCount} threads gave other frames than one.");
+                    Assert.True(alone.SequenceEqual(frames), $"seed {current} (stream {first}): {options.ThreadCount} threads gave other frames than one.");
                 }
             }
             catch (Exception error) when (error is not VideoException and not Xunit.Sdk.XunitException)
             {
-                Assert.Fail($"seed {current} ({Seeds[current % streams.Count]}): {error}");
+                Assert.Fail($"seed {current} (stream {current % streams.Count}): {error}");
             }
         }
     }

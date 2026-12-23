@@ -468,9 +468,9 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
     private void StartPicture(Sps sps, Pps pps)
     {
         SliceHeader header = _pictureHeader;
-        // A change of size or between colour and monochrome: the pictures held are of no use to what follows.
+        // A change of size, of sample depth or between colour and monochrome: the pictures held are of no use to what follows.
         bool resized = _activeSps is not null && (_activeSps.WidthInMbs != sps.WidthInMbs || _activeSps.HeightInMbs != sps.HeightInMbs
-            || _activeSps.ChromaFormatIdc != sps.ChromaFormatIdc);
+            || _activeSps.ChromaFormatIdc != sps.ChromaFormatIdc || _activeSps.BitDepthLuma != sps.BitDepthLuma);
         if (IsSecondField(header, resized))
         {
             StartSecondField(sps);
@@ -487,7 +487,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         }
 
         // Pictures being decoded hold frames of their own, so the memory allowed bounds how many there may be.
-        long frameBytes = ((sps.WidthInMbs * 16L) + 64) * ((sps.HeightInMbs * 16L) + 64) * 3 / 2;
+        long frameBytes = ((sps.WidthInMbs * 16L) + 64) * ((sps.HeightInMbs * 16L) + 64) * 3 / 2 * (sps.BitDepthLuma > 8 ? 2 : 1);
         _depth = (int)Math.Clamp(_options.MaxFrameMemory / 4 / frameBytes, 1, Depth(_threads.Count));
         MakeRoomForJob();
 
@@ -579,7 +579,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
         try
         {
             ChromaSubsampling subsampling = sps.ChromaFormatIdc == 0 ? ChromaSubsampling.Monochrome : ChromaSubsampling.Yuv420;
-            VideoFrameFormat format = new(sps.WidthInMbs * 16, sps.HeightInMbs * 16, subsampling, Border: DecodedPicture.Border);
+            VideoFrameFormat format = new(sps.WidthInMbs * 16, sps.HeightInMbs * 16, subsampling, sps.BitDepthLuma, Border: DecodedPicture.Border);
             picture.Attach(_pool.Rent(format, clear));
         }
         catch
@@ -609,7 +609,7 @@ internal sealed class H264Decoder : IVideoDecoder, IDecodeWork<H264Unit>
 
     private DecodedPicture Missing(DecodedPicture current)
     {
-        if (_missing is null || _missing.Width != current.Width || _missing.Height != current.Height || _missing.Frame!.Format.Subsampling != current.Frame!.Format.Subsampling)
+        if (_missing is null || _missing.Width != current.Width || _missing.Height != current.Height || _missing.Frame!.Format.Subsampling != current.Frame!.Format.Subsampling || _missing.BitDepth != current.BitDepth)
         {
             if (_missing is not null)
             {

@@ -134,7 +134,8 @@ internal static class Cavlc
             }
 
             int prefix = BitOperations.LeadingZeroCount(r.Peek32());
-            if (prefix > 19)
+            // Enough for the largest level of 10-bit video.
+            if (prefix > 22)
             {
                 throw new VideoDataException("A coefficient level is out of range.");
             }

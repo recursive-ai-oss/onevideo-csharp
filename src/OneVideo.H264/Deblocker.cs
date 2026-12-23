@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -42,12 +43,17 @@ internal static unsafe class Deblocker
         // Field macroblocks cover every other line, and their vertical vectors count twice as much (clause 8.7.2.1).
         bool field = (q.Flags & MbFlags.Field) != 0;
         int parity = field ? gridY & 1 : 0;
+
+        // Strides and offsets are in bytes; samples of more than 8 bits take two.
+        int depth = picture.BitDepth;
+        int range = 6 * (depth - 8);
+        int wide = picture.Shift;
         int row = field ? gridY >> 1 : gridY;
         int strideY = field ? 2 * picture.StrideY : picture.StrideY;
         int strideC = field ? 2 * picture.StrideC : picture.StrideC;
         int vertical = field ? 1 : 3;
-        byte* y = picture.Y + (row * 16 * strideY) + (parity * picture.StrideY) + (mbx * 16);
-        int chromaOffset = (row * 8 * strideC) + (parity * picture.StrideC) + (mbx * 8);
+        byte* y = picture.Y + (row * 16 * strideY) + (parity * picture.StrideY) + ((mbx * 16) << wide);
+        int chromaOffset = (row * 8 * strideC) + (parity * picture.StrideC) + ((mbx * 8) << wide);
 
         int luma = NonZeroMask(state, address);
 
@@ -146,24 +152,25 @@ internal static unsafe class Deblocker
                     continue;
                 }
 
-                int qpP = Quantiser(p);
-                int qpQ = Quantiser(q);
-                int across = upright ? 1 : strideY;
-                FilterEdge(y + (edge * 4 * across), across, strideY, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false);
+                int qpP = Quantiser(p, range);
+                int qpQ = Quantiser(q, range);
+                int across = upright ? 1 << wide : strideY;
+                FilterEdge(y + (edge * 4 * across), across, strideY, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false, depth);
 
                 if ((edge & 1) == 0 && picture.U != null)
                 {
-                    across = upright ? 1 : strideC;
-                    int cb = (Tables.ChromaQp(qpP, offsetCb) + Tables.ChromaQp(qpQ, offsetCb) + 1) >> 1;
-                    int cr = (Tables.ChromaQp(qpP, offsetCr) + Tables.ChromaQp(qpQ, offsetCr) + 1) >> 1;
-                    FilterEdge(picture.U + chromaOffset + (edge * 2 * across), across, strideC, strength, cb, slice, chroma: true);
-                    FilterEdge(picture.V + chromaOffset + (edge * 2 * across), across, strideC, strength, cr, slice, chroma: true);
+                    across = upright ? 1 << wide : strideC;
+                    int cb = (Tables.ChromaQp(qpP, offsetCb, range) + Tables.ChromaQp(qpQ, offsetCb, range) + 1) >> 1;
+                    int cr = (Tables.ChromaQp(qpP, offsetCr, range) + Tables.ChromaQp(qpQ, offsetCr, range) + 1) >> 1;
+                    FilterEdge(picture.U + chromaOffset + (edge * 2 * across), across, strideC, strength, cb, slice, chroma: true, depth);
+                    FilterEdge(picture.V + chromaOffset + (edge * 2 * across), across, strideC, strength, cr, slice, chroma: true, depth);
                 }
             }
         }
     }
 
-    private static int Quantiser(in MacroblockInfo info) => (info.Flags & MbFlags.Pcm) != 0 ? 0 : info.Qp;
+    // QP_Y as clause 8.7 wants it: without the offset that more bits add, and 0 for PCM.
+    private static int Quantiser(in MacroblockInfo info, int range) => (info.Flags & MbFlags.Pcm) != 0 ? 0 : info.Qp - range;
 
     // The left edge of an MBAFF macroblock beside a pair coded the other way: each line has its own neighbour.
     private static void FilterMixedSide(PictureState state, DecodedPicture picture, int address, int bottom, byte* y, int strideY, int chromaOffset, int strideC, int luma, SliceParameters slice, int offsetCb, int offsetCr)
@@ -172,6 +179,8 @@ internal static unsafe class Deblocker
         int width = state.WidthInMbs;
         int leftTop = address - (address / width % 2 * width) - 1;
         bool field = (q.Flags & MbFlags.Field) != 0;
+        int depth = picture.BitDepth;
+        int range = 6 * (depth - 8);
 
         // Luma lines, then the two chroma planes. A chroma line takes the strength of the luma line of its own field.
         for (int plane = 0; plane < (picture.U == null ? 1 : 3); plane++)
@@ -193,16 +202,16 @@ internal static unsafe class Deblocker
                 byte bs = ((p.Flags | q.Flags) & MbFlags.Intra) != 0 ? (byte)4
                     : (NonZeroMask(state, left) & (1 << (((lumaLeftLine >> 2) * 4) + 3))) != 0 || (luma & (1 << ((lumaLine >> 2) * 4))) != 0 ? (byte)2
                     : (byte)1;
-                int qpP = Quantiser(p);
-                int qpQ = Quantiser(q);
+                int qpP = Quantiser(p, range);
+                int qpQ = Quantiser(q, range);
                 if (plane > 0)
                 {
                     int offset = plane == 1 ? offsetCb : offsetCr;
-                    qpP = Tables.ChromaQp(qpP, offset);
-                    qpQ = Tables.ChromaQp(qpQ, offset);
+                    qpP = Tables.ChromaQp(qpP, offset, range);
+                    qpQ = Tables.ChromaQp(qpQ, offset, range);
                 }
 
-                FilterSample(samples + (k * stride), 1, bs, (qpP + qpQ + 1) >> 1, slice, plane > 0);
+                FilterSample(samples + (k * stride), 1 << picture.Shift, bs, (qpP + qpQ + 1) >> 1, slice, plane > 0, depth);
             }
         }
     }
@@ -212,6 +221,8 @@ internal static unsafe class Deblocker
     {
         ref MacroblockInfo q = ref state.Info[address];
         Span<byte> strength = stackalloc byte[4];
+        int depth = picture.BitDepth;
+        int range = 6 * (depth - 8);
         for (int parity = 0; parity < 2; parity++)
         {
             int above = aboveTop + (parity * state.WidthInMbs);
@@ -224,19 +235,19 @@ internal static unsafe class Deblocker
                     : (byte)1;
             }
 
-            int qpP = Quantiser(p);
-            int qpQ = Quantiser(q);
-            FilterEdge(y + (parity * picture.StrideY), 2 * picture.StrideY, 1, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false);
+            int qpP = Quantiser(p, range);
+            int qpQ = Quantiser(q, range);
+            FilterEdge(y + (parity * picture.StrideY), 2 * picture.StrideY, 1, strength, (qpP + qpQ + 1) >> 1, slice, chroma: false, depth);
             if (picture.U == null)
             {
                 continue;
             }
 
-            int cb = (Tables.ChromaQp(qpP, offsetCb) + Tables.ChromaQp(qpQ, offsetCb) + 1) >> 1;
-            int cr = (Tables.ChromaQp(qpP, offsetCr) + Tables.ChromaQp(qpQ, offsetCr) + 1) >> 1;
+            int cb = (Tables.ChromaQp(qpP, offsetCb, range) + Tables.ChromaQp(qpQ, offsetCb, range) + 1) >> 1;
+            int cr = (Tables.ChromaQp(qpP, offsetCr, range) + Tables.ChromaQp(qpQ, offsetCr, range) + 1) >> 1;
             int line = chromaOffset + (parity * picture.StrideC);
-            FilterEdge(picture.U + line, 2 * picture.StrideC, 1, strength, cb, slice, chroma: true);
-            FilterEdge(picture.V + line, 2 * picture.StrideC, 1, strength, cr, slice, chroma: true);
+            FilterEdge(picture.U + line, 2 * picture.StrideC, 1, strength, cb, slice, chroma: true, depth);
+            FilterEdge(picture.V + line, 2 * picture.StrideC, 1, strength, cr, slice, chroma: true, depth);
         }
     }
 
@@ -313,13 +324,17 @@ internal static unsafe class Deblocker
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Far(Mv a, Mv b, int vertical) => ((uint)(a.X - b.X + 3) > 6) | ((uint)(a.Y - b.Y + vertical) > (uint)(2 * vertical));
 
-    /// <summary>Clause 8.7.2 along one 16 (luma) or 8 (chroma) sample edge. <c>q</c> is the first sample after the edge.</summary>
+    /// <summary>
+    /// Clause 8.7.2 along one 16 (luma) or 8 (chroma) sample edge. <c>q</c> is the first sample after the edge, and <c>across</c>
+    /// and <c>stride</c> are in bytes. <c>qp</c> is the mean QP_Y or QP_C, which more than 8 bits take below zero.
+    /// </summary>
     [SkipLocalsInit]
-    internal static void FilterEdge(byte* q, int across, int stride, ReadOnlySpan<byte> strength, int qp, SliceParameters slice, bool chroma)
+    internal static void FilterEdge(byte* q, int across, int stride, ReadOnlySpan<byte> strength, int qp, SliceParameters slice, bool chroma, int bitDepth = 8)
     {
+        int up = bitDepth - 8;
         int indexA = Math.Clamp(qp + slice.AlphaOffset, 0, 51);
-        int alpha = Tables.Alpha[indexA];
-        int beta = Tables.Beta[Math.Clamp(qp + slice.BetaOffset, 0, 51)];
+        int alpha = Tables.Alpha[indexA] << up;
+        int beta = Tables.Beta[Math.Clamp(qp + slice.BetaOffset, 0, 51)] << up;
         if (alpha == 0 || beta == 0)
         {
             return;
@@ -327,7 +342,8 @@ internal static unsafe class Deblocker
 
         if (!Vector128.IsHardwareAccelerated)
         {
-            FilterEdgeScalar(q, across, across == 1 ? stride : 1, strength, alpha, beta, indexA, chroma);
+            int sample = up == 0 ? 1 : 2;
+            FilterEdgeScalar(q, across, across == sample ? stride : sample, strength, alpha, beta, indexA, chroma, bitDepth);
             return;
         }
 
@@ -339,7 +355,7 @@ internal static unsafe class Deblocker
             int run = chroma ? 2 : 4;
             for (int i = 0; i < 4; i++)
             {
-                short value = (short)(strength[i] == 0 ? -1 : Tables.Tc0[((strength[i] - 1) * 52) + indexA]);
+                short value = (short)(strength[i] == 0 ? -1 : Tables.Tc0[((strength[i] - 1) * 52) + indexA] << up);
                 for (int j = 0; j < run; j++)
                 {
                     tc0[(i * run) + j] = value;
@@ -347,23 +363,37 @@ internal static unsafe class Deblocker
             }
         }
 
-        DeblockKernels.Filter(q, across, stride, tc0, intra, alpha, beta, chroma);
+        DeblockKernels.Filter(q, across, stride, tc0, intra, alpha, beta, chroma, (1 << bitDepth) - 1);
     }
 
     // One sample position of an edge.
-    private static void FilterSample(byte* q, int across, byte bs, int qp, SliceParameters slice, bool chroma)
+    private static void FilterSample(byte* q, int across, byte bs, int qp, SliceParameters slice, bool chroma, int bitDepth)
     {
+        int up = bitDepth - 8;
         int indexA = Math.Clamp(qp + slice.AlphaOffset, 0, 51);
-        int alpha = Tables.Alpha[indexA];
-        int beta = Tables.Beta[Math.Clamp(qp + slice.BetaOffset, 0, 51)];
+        int alpha = Tables.Alpha[indexA] << up;
+        int beta = Tables.Beta[Math.Clamp(qp + slice.BetaOffset, 0, 51)] << up;
         if (alpha != 0 && beta != 0)
         {
-            FilterSampleScalar(q, across, bs, alpha, beta, indexA, chroma);
+            Sample(q, across, bs, alpha, beta, indexA, chroma, bitDepth);
+        }
+    }
+
+    // across is in bytes here and in samples below.
+    private static void Sample(byte* q, int across, int bs, int alpha, int beta, int indexA, bool chroma, int bitDepth)
+    {
+        if (bitDepth == 8)
+        {
+            FilterSampleScalar(q, across, bs, alpha, beta, indexA, chroma, bitDepth);
+        }
+        else
+        {
+            FilterSampleScalar((ushort*)q, across >> 1, bs, alpha, beta, indexA, chroma, bitDepth);
         }
     }
 
     /// <summary>The reference for <see cref="DeblockKernels"/>: one sample along the edge at a time.</summary>
-    public static void FilterEdgeScalar(byte* q, int across, int along, ReadOnlySpan<byte> strength, int alpha, int beta, int indexA, bool chroma)
+    public static void FilterEdgeScalar(byte* q, int across, int along, ReadOnlySpan<byte> strength, int alpha, int beta, int indexA, bool chroma, int bitDepth = 8)
     {
         int length = chroma ? 8 : 16;
         for (int i = 0; i < length; i++, q += along)
@@ -371,41 +401,43 @@ internal static unsafe class Deblocker
             int bs = strength[chroma ? i >> 1 : i >> 2];
             if (bs != 0)
             {
-                FilterSampleScalar(q, across, bs, alpha, beta, indexA, chroma);
+                Sample(q, across, bs, alpha, beta, indexA, chroma, bitDepth);
             }
         }
     }
 
-    private static void FilterSampleScalar(byte* q, int across, int bs, int alpha, int beta, int indexA, bool chroma)
+    private static void FilterSampleScalar<T>(T* q, int across, int bs, int alpha, int beta, int indexA, bool chroma, int bitDepth)
+        where T : unmanaged, IBinaryInteger<T>
     {
-        int p0 = q[-across];
-        int p1 = q[-2 * across];
-        int q0 = q[0];
-        int q1 = q[across];
+        int max = (1 << bitDepth) - 1;
+        int p0 = int.CreateTruncating(q[-across]);
+        int p1 = int.CreateTruncating(q[-2 * across]);
+        int q0 = int.CreateTruncating(q[0]);
+        int q1 = int.CreateTruncating(q[across]);
         if (Math.Abs(p0 - q0) >= alpha || Math.Abs(p1 - p0) >= beta || Math.Abs(q1 - q0) >= beta)
         {
             return;
         }
 
-        int p2 = chroma ? 0 : q[-3 * across];
-        int q2 = chroma ? 0 : q[2 * across];
+        int p2 = chroma ? 0 : int.CreateTruncating(q[-3 * across]);
+        int q2 = chroma ? 0 : int.CreateTruncating(q[2 * across]);
         bool flatP = !chroma && Math.Abs(p2 - p0) < beta;
         bool flatQ = !chroma && Math.Abs(q2 - q0) < beta;
         if (bs < 4)
         {
-            int tc0 = Tables.Tc0[((bs - 1) * 52) + indexA];
+            int tc0 = Tables.Tc0[((bs - 1) * 52) + indexA] << (bitDepth - 8);
             int tc = chroma ? tc0 + 1 : tc0 + (flatP ? 1 : 0) + (flatQ ? 1 : 0);
             int delta = Math.Clamp((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
-            q[-across] = (byte)Math.Clamp(p0 + delta, 0, 255);
-            q[0] = (byte)Math.Clamp(q0 - delta, 0, 255);
+            q[-across] = T.CreateTruncating(Math.Clamp(p0 + delta, 0, max));
+            q[0] = T.CreateTruncating(Math.Clamp(q0 - delta, 0, max));
             if (flatP)
             {
-                q[-2 * across] = (byte)(p1 + Math.Clamp((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1, -tc0, tc0));
+                q[-2 * across] = T.CreateTruncating(p1 + Math.Clamp((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1, -tc0, tc0));
             }
 
             if (flatQ)
             {
-                q[across] = (byte)(q1 + Math.Clamp((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1, -tc0, tc0));
+                q[across] = T.CreateTruncating(q1 + Math.Clamp((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1, -tc0, tc0));
             }
 
             return;
@@ -414,26 +446,26 @@ internal static unsafe class Deblocker
         bool strong = Math.Abs(p0 - q0) < (alpha >> 2) + 2;
         if (flatP && strong)
         {
-            int p3 = q[-4 * across];
-            q[-across] = (byte)((p2 + (2 * p1) + (2 * p0) + (2 * q0) + q1 + 4) >> 3);
-            q[-2 * across] = (byte)((p2 + p1 + p0 + q0 + 2) >> 2);
-            q[-3 * across] = (byte)(((2 * p3) + (3 * p2) + p1 + p0 + q0 + 4) >> 3);
+            int p3 = int.CreateTruncating(q[-4 * across]);
+            q[-across] = T.CreateTruncating((p2 + (2 * p1) + (2 * p0) + (2 * q0) + q1 + 4) >> 3);
+            q[-2 * across] = T.CreateTruncating((p2 + p1 + p0 + q0 + 2) >> 2);
+            q[-3 * across] = T.CreateTruncating(((2 * p3) + (3 * p2) + p1 + p0 + q0 + 4) >> 3);
         }
         else
         {
-            q[-across] = (byte)(((2 * p1) + p0 + q1 + 2) >> 2);
+            q[-across] = T.CreateTruncating(((2 * p1) + p0 + q1 + 2) >> 2);
         }
 
         if (flatQ && strong)
         {
-            int q3 = q[3 * across];
-            q[0] = (byte)((p1 + (2 * p0) + (2 * q0) + (2 * q1) + q2 + 4) >> 3);
-            q[across] = (byte)((p0 + q0 + q1 + q2 + 2) >> 2);
-            q[2 * across] = (byte)(((2 * q3) + (3 * q2) + q1 + q0 + p0 + 4) >> 3);
+            int q3 = int.CreateTruncating(q[3 * across]);
+            q[0] = T.CreateTruncating((p1 + (2 * p0) + (2 * q0) + (2 * q1) + q2 + 4) >> 3);
+            q[across] = T.CreateTruncating((p0 + q0 + q1 + q2 + 2) >> 2);
+            q[2 * across] = T.CreateTruncating(((2 * q3) + (3 * q2) + q1 + q0 + p0 + 4) >> 3);
         }
         else
         {
-            q[0] = (byte)(((2 * q1) + q0 + p1 + 2) >> 2);
+            q[0] = T.CreateTruncating(((2 * q1) + q0 + p1 + 2) >> 2);
         }
     }
 }

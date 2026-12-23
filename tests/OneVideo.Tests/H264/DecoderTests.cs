@@ -153,10 +153,37 @@ public sealed class DecoderTests
         Assert.Equal(new VideoRect(0, 0, 640, 360), output[12].Visible);
     }
 
+    // What the 10-bit conformance streams leave out: prediction from interlaced pictures, weights, and monochrome.
+    [Theory]
+    [InlineData("yuv420p10le", "-bf 3 -x264-params weightp=2:ref=4:direct=temporal")]
+    [InlineData("yuv420p10le", "-bf 3 -flags +ildct+ilme -x264-params tff=1:weightp=2:ref=4:direct=temporal")]
+    [InlineData("yuv420p10le", "-bf 3 -x264-params bff=1:cabac=0:slices=3:constrained-intra=1:cqm=jvt")]
+    [InlineData("gray10le", "-bf 3 -x264-params weightp=2")]
+    public void TenBitStreamsMatchFfmpeg(string pixels, string options)
+    {
+        using Scratch scratch = new();
+        string file = scratch.Path("h.h264");
+        string reference = scratch.Path("h.yuv");
+        Ffmpeg.Run($"-f lavfi -i testsrc2=size=178x128:rate=30,noise=alls=10:allf=t,fade=in:0:12 -frames:v 24 -pix_fmt {pixels} -c:v libx264 {options} -f h264 {file}");
+        Ffmpeg.Run($"-i {file} -fps_mode passthrough -f rawvideo -pix_fmt {pixels} {reference}");
+        byte[] expected = File.ReadAllBytes(reference);
+        if (pixels == "gray10le")
+        {
+            // The harness writes a monochrome frame with grey chroma planes.
+            const int Luma = 178 * 128 * 2;
+            byte[] grey = [.. Enumerable.Range(0, 89 * 64 * 2).SelectMany(_ => (byte[])[0, 2])];
+            expected = [.. expected.Chunk(Luma).SelectMany(plane => plane.Concat(grey))];
+        }
+
+        using IVideoDecoder decoder = Create(threads: 4);
+        Mismatch? mismatch = ConformanceHarness.CompareYuv(PacketReaders.AnnexB(File.ReadAllBytes(file)), decoder, new MemoryStream(expected));
+        Assert.True(mismatch is null, $"{mismatch}");
+    }
+
     [Theory]
     [InlineData("-pix_fmt yuv444p", "H.264 4:4:4 chroma")]
     [InlineData("-pix_fmt yuv422p", "H.264 4:2:2 chroma")]
-    [InlineData("-pix_fmt yuv420p10le", "H.264 10-bit video (High 10 and above)")]
+    [InlineData("-pix_fmt yuv422p10le", "H.264 4:2:2 chroma")]
     public void UnsupportedStreamsAreRefusedByName(string options, string feature)
     {
         using Scratch scratch = new();
@@ -346,9 +373,10 @@ public sealed class DecoderTests
             Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = profile, Level = 51, BitDepth = 8, Width = 3840, Height = 2160 }));
         }
 
-        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = 110 }));
+        Assert.True(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = 110, BitDepth = 10 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = 122 }));
         Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Profile = 88 }));
-        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { BitDepth = 10 }));
+        Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { BitDepth = 12 }));
         Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Subsampling = ChromaSubsampling.Yuv444 }));
         Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.H264) { Width = 16384, Height = 16384 }));
         Assert.False(factory.Supports(new VideoFormatQuery(VideoCodec.Vp9)));
