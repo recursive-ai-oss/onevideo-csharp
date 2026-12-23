@@ -44,7 +44,7 @@ internal sealed class EditMap
 
                 // A length of nothing on the last edit means the rest of the media.
                 bool open = length <= TimeSpan.Zero && i == edits.Count - 1;
-                if (media < read || (length <= TimeSpan.Zero && !open))
+                if (media < TimeSpan.Zero || media < read || (length <= TimeSpan.Zero && !open))
                 {
                     return null;
                 }

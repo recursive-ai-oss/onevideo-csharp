@@ -40,7 +40,7 @@ internal static class Mp4Bytes
     {
         var top = Children(file);
         Assert.Equal("moov", top[^1].Type);
-        int total = tracks.Max(t => t.Sum(e => e.Length)); // none: the movie header keeps its own
+        int total = (int)Math.Clamp(tracks.Max(t => t.Sum(e => (long)e.Length)), 0, int.MaxValue); // none: the movie header keeps its own
         int track = 0;
         byte[] moov = Box("moov", [.. Children(top[^1].Body).Select(box =>
         {
@@ -62,7 +62,7 @@ internal static class Mp4Bytes
             {
                 if (b.Type == "tkhd" && edits.Length > 0)
                 {
-                    Int(edits.Sum(e => e.Length)).CopyTo(b.Body, 20);
+                    Int(edits.Sum(e => (long)e.Length)).CopyTo(b.Body, 20);
                 }
 
                 return Box(b.Type, b.Body);

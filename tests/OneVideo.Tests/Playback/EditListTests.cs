@@ -120,6 +120,25 @@ public class EditListTests
     }
 
     [Fact]
+    public void HostileEditListsEndInAnErrorOrPlay()
+    {
+        int[] values = [int.MinValue, -5, 0, 1, 1000, int.MaxValue];
+        var random = new Random(9);
+        for (int round = 0; round < 200; round++)
+        {
+            (int, int)[] Edits() => [.. Enumerable.Range(0, random.Next(1, 4)).Select(_ => (values[random.Next(values.Length)], values[random.Next(values.Length)]))];
+            byte[] file = Mp4Bytes.Edit(Original, Edits(), Edits());
+            using var rig = new Rig(realCodecs: true);
+            rig.Player.Open(new MemoryStream(file));
+            rig.Player.Update();
+            _ = rig.Player.Play();
+            rig.Run(50);
+            rig.Seek(random.NextDouble() * 4);
+            rig.Run(50);
+        }
+    }
+
+    [Fact]
     public void TrimsAsTheGaplessTagSays()
     {
         // Audio alone, 2000 frames of delay by the tag where the encoder's is 1024, and 96000 frames to hear.
