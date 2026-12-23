@@ -87,6 +87,60 @@ public class FilmGrainTests
         }
     }
 
+    [Theory]
+    [InlineData(128)]
+    [InlineData(256)]
+    [InlineData(512)]
+    public void VectorKernelsMatchTheScalarCode(int bits)
+    {
+        using TestFrames frames = new();
+        Random random = new(bits);
+        FilmGrain scalar = new() { VectorBits = 0 };
+        FilmGrain vector = new() { VectorBits = bits };
+        for (int trial = 0; trial < 400; trial++)
+        {
+            // Widths around every lane count, odd and even, and some wide ones.
+            int width = trial < 300 ? 1 + (trial % 150) : 1 + random.Next(700);
+            int height = 1 + random.Next(100);
+            int depth = trial % 2 == 0 ? 8 : 10;
+            bool mono = trial % 13 == 0;
+            VideoFrame input = frames.Rent(width, height, depth, mono, border: 0);
+            TestFrames.Randomize(input, random);
+            if (trial % 5 == 0)
+            {
+                TestFrames.Fill(input, (_, x, y) => ((x + y) & 1) == 0 ? 0 : (1 << depth) - 1);
+            }
+
+            FilmGrainParams parameters = TestFrames.Grain(width, height, random);
+            if (trial % 3 == 0)
+            {
+                // The strongest scaling at the smallest shift.
+                byte[] high = new byte[15];
+                Array.Fill(high, (byte)255);
+                byte[] points = [0, 255];
+                parameters = parameters with
+                {
+                    NumYPoints = 2,
+                    PointYValue = points,
+                    PointYScaling = high,
+                    NumCbPoints = 2,
+                    PointCbValue = points,
+                    PointCbScaling = high,
+                    GrainScalingMinus8 = 0,
+                    GrainScaleShift = 0,
+                    CbMult = trial % 2 == 0 ? 0 : 255,
+                    CbLumaMult = 255,
+                };
+            }
+
+            VideoFrame expected = frames.Rent(width, height, depth, mono, border: 0);
+            VideoFrame actual = frames.Rent(width, height, depth, mono, border: 0);
+            scalar.Apply(parameters, input, expected);
+            vector.Apply(parameters, input, actual);
+            TestFrames.AssertSame(expected, actual, width, height);
+        }
+    }
+
     [Fact]
     public void MatchesOtherDecodersOutput()
     {

@@ -67,6 +67,15 @@ internal interface IAv1Lanes<TSelf>
 
     /// <summary>The first half of the lanes from one place, the second from another.</summary>
     static abstract TSelf Halves(ref short first, ref short second);
+
+    /// <summary>(a * b + (1 &lt;&lt; 14)) &gt;&gt; 15 of each lane. Both at -32768 is not defined.</summary>
+    static abstract TSelf MultiplyRoundScale(TSelf a, TSelf b);
+
+    /// <summary>Loads twice <see cref="Count"/> bytes and gives the rounded average of each adjacent pair, in order.</summary>
+    static abstract TSelf AveragePairs(ref byte source);
+
+    /// <summary>Loads twice <see cref="Count"/> samples and gives the rounded average of each adjacent pair, in order.</summary>
+    static abstract TSelf AveragePairs(ref short source);
 }
 
 internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lanes128>
@@ -219,6 +228,43 @@ internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lane
         new(Vector128.Create(
         Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<short, byte>(ref first)),
         Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<short, byte>(ref second))).AsInt16());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes128 MultiplyRoundScale(Av1Lanes128 a, Av1Lanes128 b)
+    {
+        if (Ssse3.IsSupported)
+        {
+            return new(Ssse3.MultiplyHighRoundScale(a._value, b._value));
+        }
+
+        if (AdvSimd.IsSupported)
+        {
+            return new(AdvSimd.MultiplyRoundedDoublingSaturateHigh(a._value, b._value));
+        }
+
+        (Vector128<int> low, Vector128<int> high) = Vector128.Widen(a._value);
+        (Vector128<int> otherLow, Vector128<int> otherHigh) = Vector128.Widen(b._value);
+        Vector128<int> half = Vector128.Create(1 << 14);
+        return new(Vector128.Narrow(((low * otherLow) + half) >> 15, ((high * otherHigh) + half) >> 15));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes128 AveragePairs(ref byte source)
+    {
+        Vector128<ushort> pairs = Vector128.LoadUnsafe(ref source).AsUInt16();
+        return new(Vector128.ShiftRightLogical((pairs & Vector128.Create((ushort)0xff)) + Vector128.ShiftRightLogical(pairs, 8) + Vector128<ushort>.One, 1).AsInt16());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes128 AveragePairs(ref short source)
+    {
+        Vector128<uint> first = Vector128.LoadUnsafe(ref source).AsUInt32();
+        Vector128<uint> second = Vector128.LoadUnsafe(ref source, (nuint)Count).AsUInt32();
+        Vector128<uint> mask = Vector128.Create(0xffffu);
+        first = Vector128.ShiftRightLogical((first & mask) + Vector128.ShiftRightLogical(first, 16) + Vector128<uint>.One, 1);
+        second = Vector128.ShiftRightLogical((second & mask) + Vector128.ShiftRightLogical(second, 16) + Vector128<uint>.One, 1);
+        return new(Vector128.Narrow(first, second).AsInt16());
+    }
 }
 
 internal readonly struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lanes256>
@@ -328,6 +374,38 @@ internal readonly struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lane
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Av1Lanes256 Halves(ref short first, ref short second) =>
         new(Vector256.Create(Vector128.LoadUnsafe(ref first), Vector128.LoadUnsafe(ref second)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes256 MultiplyRoundScale(Av1Lanes256 a, Av1Lanes256 b)
+    {
+        if (Avx2.IsSupported)
+        {
+            return new(Avx2.MultiplyHighRoundScale(a._value, b._value));
+        }
+
+        (Vector256<int> low, Vector256<int> high) = Vector256.Widen(a._value);
+        (Vector256<int> otherLow, Vector256<int> otherHigh) = Vector256.Widen(b._value);
+        Vector256<int> half = Vector256.Create(1 << 14);
+        return new(Vector256.Narrow(((low * otherLow) + half) >> 15, ((high * otherHigh) + half) >> 15));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes256 AveragePairs(ref byte source)
+    {
+        Vector256<ushort> pairs = Vector256.LoadUnsafe(ref source).AsUInt16();
+        return new(Vector256.ShiftRightLogical((pairs & Vector256.Create((ushort)0xff)) + Vector256.ShiftRightLogical(pairs, 8) + Vector256<ushort>.One, 1).AsInt16());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes256 AveragePairs(ref short source)
+    {
+        Vector256<uint> first = Vector256.LoadUnsafe(ref source).AsUInt32();
+        Vector256<uint> second = Vector256.LoadUnsafe(ref source, (nuint)Count).AsUInt32();
+        Vector256<uint> mask = Vector256.Create(0xffffu);
+        first = Vector256.ShiftRightLogical((first & mask) + Vector256.ShiftRightLogical(first, 16) + Vector256<uint>.One, 1);
+        second = Vector256.ShiftRightLogical((second & mask) + Vector256.ShiftRightLogical(second, 16) + Vector256<uint>.One, 1);
+        return new(Vector256.Narrow(first, second).AsInt16());
+    }
 }
 
 // Used only where Vector512 is accelerated, which in .NET means AVX-512BW is there too.
@@ -417,4 +495,36 @@ internal readonly struct Av1Lanes512(Vector512<short> value) : IAv1Lanes<Av1Lane
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Av1Lanes512 Halves(ref short first, ref short second) =>
         new(Vector512.Create(Vector256.LoadUnsafe(ref first), Vector256.LoadUnsafe(ref second)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes512 MultiplyRoundScale(Av1Lanes512 a, Av1Lanes512 b)
+    {
+        if (Avx512BW.IsSupported)
+        {
+            return new(Avx512BW.MultiplyHighRoundScale(a._value, b._value));
+        }
+
+        (Vector512<int> low, Vector512<int> high) = Vector512.Widen(a._value);
+        (Vector512<int> otherLow, Vector512<int> otherHigh) = Vector512.Widen(b._value);
+        Vector512<int> half = Vector512.Create(1 << 14);
+        return new(Vector512.Narrow(((low * otherLow) + half) >> 15, ((high * otherHigh) + half) >> 15));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes512 AveragePairs(ref byte source)
+    {
+        Vector512<ushort> pairs = Vector512.LoadUnsafe(ref source).AsUInt16();
+        return new(Vector512.ShiftRightLogical((pairs & Vector512.Create((ushort)0xff)) + Vector512.ShiftRightLogical(pairs, 8) + Vector512<ushort>.One, 1).AsInt16());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Av1Lanes512 AveragePairs(ref short source)
+    {
+        Vector512<uint> first = Vector512.LoadUnsafe(ref source).AsUInt32();
+        Vector512<uint> second = Vector512.LoadUnsafe(ref source, (nuint)Count).AsUInt32();
+        Vector512<uint> mask = Vector512.Create(0xffffu);
+        first = Vector512.ShiftRightLogical((first & mask) + Vector512.ShiftRightLogical(first, 16) + Vector512<uint>.One, 1);
+        second = Vector512.ShiftRightLogical((second & mask) + Vector512.ShiftRightLogical(second, 16) + Vector512<uint>.One, 1);
+        return new(Vector512.Narrow(first, second).AsInt16());
+    }
 }

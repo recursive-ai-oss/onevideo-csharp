@@ -1,3 +1,5 @@
+using RecursiveAI.OneVideo.Av1.Kernels;
+
 namespace RecursiveAI.OneVideo.Av1.PostFilter;
 
 /// <summary>Working memory for one thread applying film grain. It grows to the widest frame seen and is then reused.</summary>
@@ -6,6 +8,10 @@ internal sealed class FilmGrainScratch
     private short[][] _current = [[], [], []];
     private short[][] _previous = [[], [], []];
     private int[] _noise = [];
+    private short[] _blend = [];
+    private short[] _scale = [];
+    private short[] _average = [];
+    private short[] _merged = [];
 
     /// <summary>noiseStripe[ lumaNum ] of each plane.</summary>
     internal short[][] Current => _current;
@@ -15,6 +21,15 @@ internal sealed class FilmGrainScratch
 
     /// <summary>One row of noiseImage.</summary>
     internal int[] Noise => _noise;
+
+    // Rows the vector kernels work in.
+    internal short[] Blend => _blend;
+
+    internal short[] Scale => _scale;
+
+    internal short[] Average => _average;
+
+    internal short[] Merged => _merged;
 
     internal void Reserve(int stripeLength, int width)
     {
@@ -30,6 +45,10 @@ internal sealed class FilmGrainScratch
         }
 
         _noise = new int[width];
+        _blend = new short[width];
+        _scale = new short[width];
+        _average = new short[width];
+        _merged = new short[width];
     }
 
     internal void Swap() => (_current, _previous) = (_previous, _current);
@@ -89,6 +108,7 @@ internal sealed partial class FilmGrain
         for (int plane = 0; plane < _numPlanes; plane++)
         {
             InitializeScaling(plane);
+            InitializeScaleTable(plane);
         }
     }
 
@@ -114,11 +134,29 @@ internal sealed partial class FilmGrain
         PostFilterFrames.CheckRange(stripeCount, 0, StripeCount(_params.Height) - firstStripe, nameof(stripeCount));
         if (_bitDepth == 8)
         {
-            AddNoise<byte>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+            Dispatch<byte>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
         }
         else
         {
-            AddNoise<ushort>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+            Dispatch<ushort>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+        }
+    }
+
+    private void Dispatch<T>(VideoFrame inputFrame, VideoFrame outputFrame, int firstStripe, int stripeCount, FilmGrainScratch scratch)
+        where T : unmanaged
+    {
+        switch (VectorBits)
+        {
+            case 512:
+                AddNoise<Av1Lanes512, T>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+                break;
+            case 256:
+                AddNoise<Av1Lanes256, T>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+                break;
+            default:
+                // With 0 bits the lanes are not used: AddNoise takes the scalar code.
+                AddNoise<Av1Lanes128, T>(inputFrame, outputFrame, firstStripe, stripeCount, scratch);
+                break;
         }
     }
 
@@ -361,27 +399,27 @@ internal sealed partial class FilmGrain
                 int left = sub != 0 ? x : x * 2;
                 for (int i = 0; i < StripeRows >> sub; i++)
                 {
-                    for (int j = 0; j < StripeRows >> sub; j++)
+                    int overlapped = _params.OverlapFlag && x > 0 ? 2 >> sub : 0;
+                    int from = ((planeOffsetY + i) * grainStride) + planeOffsetX;
+                    int to = (i * stripeStride) + left;
+                    for (int j = 0; j < overlapped; j++)
                     {
-                        int g = grain[((planeOffsetY + i) * grainStride) + planeOffsetX + j];
-                        int at = (i * stripeStride) + left + j;
-                        if (_params.OverlapFlag && x > 0 && j < (sub != 0 ? 1 : 2))
+                        int g = grain[from + j];
+                        int old = noise[to + j];
+                        if (sub != 0)
                         {
-                            int old = noise[at];
-                            if (sub != 0)
-                            {
-                                g = (old * 23) + (g * 22);
-                            }
-                            else
-                            {
-                                g = j == 0 ? (old * 27) + (g * 17) : (old * 17) + (g * 27);
-                            }
-
-                            g = Math.Clamp(Round2(g, 5), grainMin, grainMax);
+                            g = (old * 23) + (g * 22);
+                        }
+                        else
+                        {
+                            g = j == 0 ? (old * 27) + (g * 17) : (old * 17) + (g * 27);
                         }
 
-                        noise[at] = (short)g;
+                        noise[to + j] = (short)Math.Clamp(Round2(g, 5), grainMin, grainMax);
                     }
+
+                    int rest = (StripeRows >> sub) - overlapped;
+                    grain.AsSpan(from + overlapped, rest).CopyTo(noise.AsSpan(to + overlapped, rest));
                 }
             }
         }
@@ -414,7 +452,8 @@ internal sealed partial class FilmGrain
         }
     }
 
-    private void AddNoise<T>(VideoFrame inputFrame, VideoFrame outputFrame, int firstStripe, int stripeCount, FilmGrainScratch scratch)
+    private void AddNoise<TLanes, T>(VideoFrame inputFrame, VideoFrame outputFrame, int firstStripe, int stripeCount, FilmGrainScratch scratch)
+        where TLanes : struct, IAv1Lanes<TLanes>
         where T : unmanaged
     {
         ref readonly FilmGrainParams p = ref _params;
@@ -492,8 +531,25 @@ internal sealed partial class FilmGrain
                         continue;
                     }
 
-                    NoiseRow(scratch, plane, lumaNum, y - (lumaNum * 16), stripeStride, noise);
                     Span<T> luma = inputY.Row(y << 1);
+                    if (VectorBits != 0)
+                    {
+                        ReadOnlySpan<short> grain = NoiseRow<TLanes>(scratch, plane, lumaNum, y - (lumaNum * 16), stripeStride, chromaWidth);
+                        Span<short> index = scratch.Average.AsSpan(0, chromaWidth);
+                        AverageLuma<TLanes, T>(luma, index);
+                        if (!p.ChromaScalingFromLuma)
+                        {
+                            Span<short> merged = scratch.Merged.AsSpan(0, chromaWidth);
+                            Merge<TLanes, T>(index, source, merged, lumaMult, mult, offset, (256 << (_bitDepth - 8)) - 1);
+                            index = merged;
+                        }
+
+                        Lookup<short>(index, _scale[plane], scratch.Scale);
+                        AddRow<TLanes, T>(source, grain, scratch.Scale, destination, minValue, maxChroma);
+                        continue;
+                    }
+
+                    NoiseRow(scratch, plane, lumaNum, y - (lumaNum * 16), stripeStride, noise);
                     for (int x = 0; x < chromaWidth; x++)
                     {
                         int lumaX = x << 1;
@@ -522,6 +578,14 @@ internal sealed partial class FilmGrain
                 if (p.NumYPoints == 0)
                 {
                     source.CopyTo(destination);
+                    continue;
+                }
+
+                if (VectorBits != 0)
+                {
+                    ReadOnlySpan<short> grain = NoiseRow<TLanes>(scratch, 0, lumaNum, y - (lumaNum * 32), stripeStride, w);
+                    Lookup<T>(source, _scale[0], scratch.Scale);
+                    AddRow<TLanes, T>(source, grain, scratch.Scale, destination, minValue, maxLuma);
                     continue;
                 }
 

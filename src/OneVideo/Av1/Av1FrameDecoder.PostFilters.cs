@@ -1,15 +1,10 @@
 using RecursiveAI.OneVideo.Av1.PostFilter;
-using Grain = RecursiveAI.OneVideo.Av1.PostFilter.FilmGrainParams;
 
 namespace RecursiveAI.OneVideo.Av1;
 
 // The loop filter and the stages after it (sections 7.14 to 7.18), a row at a time.
 internal sealed partial class Av1FrameDecoder
 {
-    private readonly FilmGrain _filmGrain = new();
-    private readonly byte[][] _grainPoints = [new byte[16], new byte[16], new byte[16], new byte[16], new byte[16], new byte[16]];
-    private readonly byte[][] _grainCoefficients = [new byte[25], new byte[25], new byte[25]];
-
     private static void Deblock(Av1FrameJob job, int band)
     {
         FrameHeader h = job.Header;
@@ -98,77 +93,4 @@ internal sealed partial class Av1FrameDecoder
         Units = job.Blocks.LrUnits[plane],
         UnitStride = job.Blocks.LrUnitCols[plane],
     };
-
-    // A frame to hand out: the decoded one, or a copy with film grain (section 7.18.3).
-    private VideoFrame Present(Av1Output output)
-    {
-        VideoFrame frame = output.Frame!;
-        ref global::RecursiveAI.OneVideo.Av1.FilmGrainParams g = ref output.Grain;
-        if (!g.ApplyGrain)
-        {
-            output.Frame = null;
-            frame.Timestamp = output.Timestamp;
-            frame.Duration = output.Duration;
-            return frame;
-        }
-
-        ((ReadOnlySpan<byte>)g.PointYValue).CopyTo(_grainPoints[0]);
-        ((ReadOnlySpan<byte>)g.PointYScaling).CopyTo(_grainPoints[1]);
-        ((ReadOnlySpan<byte>)g.PointCbValue).CopyTo(_grainPoints[2]);
-        ((ReadOnlySpan<byte>)g.PointCbScaling).CopyTo(_grainPoints[3]);
-        ((ReadOnlySpan<byte>)g.PointCrValue).CopyTo(_grainPoints[4]);
-        ((ReadOnlySpan<byte>)g.PointCrScaling).CopyTo(_grainPoints[5]);
-        ((ReadOnlySpan<byte>)g.ArCoeffsYPlus128).CopyTo(_grainCoefficients[0]);
-        ((ReadOnlySpan<byte>)g.ArCoeffsCbPlus128).CopyTo(_grainCoefficients[1]);
-        ((ReadOnlySpan<byte>)g.ArCoeffsCrPlus128).CopyTo(_grainCoefficients[2]);
-        Grain parameters = new()
-        {
-            Width = frame.Visible.Width,
-            Height = frame.Visible.Height,
-            GrainSeed = (ushort)g.GrainSeed,
-            NumYPoints = g.NumYPoints,
-            PointYValue = _grainPoints[0],
-            PointYScaling = _grainPoints[1],
-            ChromaScalingFromLuma = g.ChromaScalingFromLuma,
-            NumCbPoints = g.NumCbPoints,
-            PointCbValue = _grainPoints[2],
-            PointCbScaling = _grainPoints[3],
-            NumCrPoints = g.NumCrPoints,
-            PointCrValue = _grainPoints[4],
-            PointCrScaling = _grainPoints[5],
-            GrainScalingMinus8 = g.GrainScalingMinus8,
-            ArCoeffLag = g.ArCoeffLag,
-            ArCoeffsYPlus128 = _grainCoefficients[0],
-            ArCoeffsCbPlus128 = _grainCoefficients[1],
-            ArCoeffsCrPlus128 = _grainCoefficients[2],
-            ArCoeffShiftMinus6 = g.ArCoeffShiftMinus6,
-            GrainScaleShift = g.GrainScaleShift,
-            CbMult = g.CbMult,
-            CbLumaMult = g.CbLumaMult,
-            CbOffset = g.CbOffset,
-            CrMult = g.CrMult,
-            CrLumaMult = g.CrLumaMult,
-            CrOffset = g.CrOffset,
-            OverlapFlag = g.OverlapFlag,
-            ClipToRestrictedRange = g.ClipToRestrictedRange,
-            MatrixCoefficients = output.Matrix,
-        };
-        VideoFrame grained = _pool.Rent(frame.Format, clear: false);
-        try
-        {
-            _filmGrain.Apply(parameters, frame, grained);
-        }
-        catch
-        {
-            grained.Dispose();
-            throw;
-        }
-
-        grained.SetVisible(frame.Visible);
-        grained.Color = frame.Color;
-        grained.PixelAspectRatio = frame.PixelAspectRatio;
-        grained.Timestamp = output.Timestamp;
-        grained.Duration = output.Duration;
-        return grained;
-    }
 }
