@@ -94,6 +94,16 @@ internal sealed class Vp9ParseState
     public byte[] AbovePartition = [];
     public byte[] AboveSegmentPredicted = [];
 
+    /// <summary>
+    /// Drops what frames leave for later ones, for a flush. A blanked column writes none of it, so the next frame would read
+    /// whatever the frames before the flush left, and how many of those were parsed depends on the threads.
+    /// </summary>
+    public void Forget()
+    {
+        Array.Clear(PreviousMvs);
+        Array.Clear(PreviousSegmentIds);
+    }
+
     /// <summary>Sizes the state for a frame and clears the contexts above.</summary>
     public void Start(int miColumns, int miRows)
     {
