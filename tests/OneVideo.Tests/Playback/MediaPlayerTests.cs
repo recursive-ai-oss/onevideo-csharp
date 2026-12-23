@@ -231,6 +231,69 @@ public class MediaPlayerTests
         Assert.True(worst <= 0.040, $"worst offset {worst * 1000:F1} ms");
     }
 
+    [Theory]
+    [InlineData(1440)]
+    [InlineData(7200)]
+    public void TheFrameOfASeekWaitsForTheSoundFromBeforeToPlayOut(int lag)
+    {
+        using var rig = new Rig(lagFrames: lag, recordSeconds: 10);
+        rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
+        rig.Player.Play();
+        rig.Run(1000);
+        float[] recording = new float[48_000 * 10 * 2];
+        float Sounding() // what the device plays next
+        {
+            rig.Backend.CopyRecording(recording);
+            return recording[rig.Player.AudioOutput!.Counters.FramesPlayed * 2] * 100;
+        }
+
+        rig.Events.Clear();
+        rig.Seek(10);
+        int waited = 0;
+        for (; rig.Frame() < 300 && waited < 1000; waited += 10)
+        {
+            Assert.DoesNotContain(Event.Seeked, rig.Events);
+            rig.Run(10);
+        }
+
+        // Silence, or the sound of the new place: never that of the old one.
+        float sounding = Sounding();
+        Assert.True(sounding == 0 || sounding >= 10, $"the new frame came up against the sound at {sounding:F3} s");
+        Assert.InRange(waited, 10, (lag / 48) + 40);
+        rig.Player.Update();
+        Assert.Contains(Event.Seeked, rig.Events);
+    }
+
+    [Fact]
+    public void APausedSeekDoesNotWaitOnceTheSoundHasPlayedOut()
+    {
+        using var rig = new Rig(lagFrames: 7200);
+        rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
+        rig.Player.Play();
+        rig.Run(1000);
+        rig.Player.Pause();
+        rig.Run(200);
+        rig.Seek(10);
+        Assert.False(rig.Player.Seeking);
+        Assert.Equal(300, rig.Frame());
+    }
+
+    [Fact]
+    public void ASeekDoesNotWaitForEverOnADeviceThatStopsPlaying()
+    {
+        using var rig = new Rig(lagFrames: 4800);
+        rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
+        rig.Player.Play();
+        rig.Run(1000);
+        rig.Seek(10);
+        Assert.True(rig.Player.Seeking);
+        rig.Clock.Advance(TimeSpan.FromMilliseconds(200));
+        rig.Player.Update();
+        rig.Player.Update();
+        Assert.False(rig.Player.Seeking);
+        Assert.Equal(300, rig.Frame());
+    }
+
     [Fact]
     public void RateChangeKeepsThePictureWithTheSound()
     {

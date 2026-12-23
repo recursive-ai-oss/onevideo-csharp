@@ -22,6 +22,7 @@ public sealed partial class MediaPlayer : IDisposable
     private const double MaxRate = 16;
     private static readonly TimeSpan TimeUpdateInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan StalledAfter = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan LongestSoundQueued = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan Slack = TimeSpan.FromMilliseconds(1);
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(350);
 
@@ -43,6 +44,7 @@ public sealed partial class MediaPlayer : IDisposable
     private long _stamp;
     private long _lastTimeUpdate;
     private long _waitingSince = -1;
+    private long _seekStamp;
     private bool _stalledRaised;
     private bool _primed;
     private bool _loadedData;
@@ -448,6 +450,7 @@ public sealed partial class MediaPlayer : IDisposable
         _ended = false;
         _endReached = false;
         _primed = false;
+        _seekStamp = _options.Clock.GetTimestamp();
         _keyframeSeek = precision == SeekPrecision.Keyframe && _video is not null;
         _video?.Seek(_position, precision);
         _audioSeekPending = _keyframeSeek && _audio is not null;
@@ -515,11 +518,7 @@ public sealed partial class MediaPlayer : IDisposable
     {
         ThrowIfDisposed();
         Tick();
-        if (_video is not null && _video.Advance(_position))
-        {
-            _videoWorker?.Wake();
-        }
-
+        AdvanceVideo();
         frame = _video?.Take();
         return frame is not null;
     }
@@ -786,11 +785,7 @@ public sealed partial class MediaPlayer : IDisposable
 
     private void Pump()
     {
-        if (_video?.Advance(_position) == true)
-        {
-            _videoWorker?.Wake();
-        }
-
+        AdvanceVideo();
         ResolveKeyframeSeek();
         if (!_options.DecodeOnCallerThread || Error is not null)
         {
@@ -800,7 +795,7 @@ public sealed partial class MediaPlayer : IDisposable
         while (true)
         {
             bool progressed = _video?.Step() ?? false;
-            _video?.Advance(_position);
+            AdvanceVideo();
             ResolveKeyframeSeek();
             if (_video is { Ended: true })
             {
@@ -828,7 +823,23 @@ public sealed partial class MediaPlayer : IDisposable
                 _audio?.Seek(landed, _rate);
             }
 
-            _video.Advance(_position);
+            AdvanceVideo();
+        }
+    }
+
+    private void AdvanceVideo()
+    {
+        // What the device had queued at a seek is still heard: the new picture waits until it has played out. A device that
+        // stops reporting without being lost must not hold the seek for ever, hence the limit.
+        if (Seeking && !_deviceLost && _output is { Started: true, SoundQueued: true }
+            && _options.Clock.GetElapsedTime(_seekStamp) < LongestSoundQueued)
+        {
+            return;
+        }
+
+        if (_video?.Advance(_position) == true)
+        {
+            _videoWorker?.Wake();
         }
     }
 

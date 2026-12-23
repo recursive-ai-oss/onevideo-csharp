@@ -79,7 +79,8 @@ decoders.Register(new H264DecoderFactory());
 decoders.Register(new Vp9DecoderFactory());
 var clock = Stopwatch.StartNew();
 var recorders = new List<Recorder>();
-void Record(double delay) => recorders.Add(new Recorder(clock, Path.Combine(output, $"{name}.{recorders.Count}.raw"), delay));
+void Record(double delay, string device = "nullsink.monitor") =>
+    recorders.Add(new Recorder(clock, Path.Combine(output, $"{name}.{recorders.Count}.raw"), delay, device));
 Record(delay: 0);
 var frames = new List<Appearance>();
 var samples = new List<Sample>();
@@ -192,7 +193,10 @@ foreach ((string action, double argument, double seconds) in steps)
         // The server's commands run on their own, so that the player goes on being driven while they take effect.
         // A recorder is left running until the end for the same reason: ending one takes long enough to drop frames.
         case "unplug":
-            _ = Shell.Start("pactl unload-module module-null-sink && echo '         sink removed'");
+            _ = Shell.Start("pactl unload-module module-null-sink && echo '         sink removed'; pactl list short sinks | cut -f2");
+            // The server makes a stand-in sink, which the player moves to. A recording moved there would lose samples.
+            recorders.ForEach(r => r.Until = Math.Min(r.Until, clock.Elapsed.TotalSeconds));
+            Record(delay: 0.5, "@DEFAULT_MONITOR@");
             break;
         case "plug":
             _ = Shell.Start("pactl load-module module-null-sink sink_name=nullsink rate=48000 channels=2 >/dev/null && pactl set-default-sink nullsink && echo '         sink back'");
@@ -245,6 +249,11 @@ ReadOnlySpan<float> interleaved = MemoryMarshal.Cast<byte, float>(bytes.AsSpan()
 for (int i = 0; i < reference.Length; i++)
 {
     reference[i] = interleaved[i * 2];
+}
+
+for (int i = 0; i < recorders.Count; i++)
+{
+    Note($"recording {i}, from {recorders[i].Origin:F1} s: {string.Join(", ", recorders[i].Slips())}");
 }
 
 var report = new Report(recorders, reference, frames, samples, phases);
