@@ -161,7 +161,7 @@ public class MediaEventTests
     {
         using Rig rig = Player();
         rig.Seek(5);
-        Expect("seeking 1ps", "canplay 4p", "canplaythrough 4p", "timeupdate 4p", "seeked 4p");
+        Expect("seeking 1ps", "timeupdate 4p", "seeked 4p", "canplay 4p", "canplaythrough 4p");
     }
 
     [Fact]
@@ -173,7 +173,7 @@ public class MediaEventTests
         _log.Clear();
         rig.Seek(5);
         Assert.Equal(
-            ["seeking 1s", "timeupdate 1s", "waiting 1s", "canplay 4", "playing 4", "canplaythrough 4", "timeupdate 4", "seeked 4"], _log);
+            ["seeking 1s", "timeupdate 1s", "waiting 1s", "timeupdate 4", "seeked 4", "canplay 4", "playing 4", "canplaythrough 4"], _log);
     }
 
     [Fact]
@@ -191,7 +191,7 @@ public class MediaEventTests
         rig.Seek(11);
         video.Available = 600;
         rig.Run(100);
-        Expect("seeking 1ps", "canplay 4p", "canplaythrough 4p", "timeupdate 4p", "seeked 4p");
+        Expect("seeking 1ps", "timeupdate 4p", "seeked 4p", "canplay 4p", "canplaythrough 4p");
     }
 
     [Fact]
@@ -225,7 +225,7 @@ public class MediaEventTests
 
         Note(rig.Player.Play());
         rig.Player.Update();
-        Expect("seeking 1s", "play 1s", "waiting 1s", "canplay 4", "playing 4", "promise resolved", "canplaythrough 4", "seeked 4");
+        Expect("seeking 1s", "play 1s", "waiting 1s", "seeked 4", "canplay 4", "playing 4", "promise resolved", "canplaythrough 4");
     }
 
     [Fact]
@@ -262,7 +262,7 @@ public class MediaEventTests
         Note(rig.Player.Play());
         rig.Run(1200);
         Assert.Equal(
-            ["seeking 1s", "timeupdate 1s", "waiting 1s", "canplay 4", "playing 4", "canplaythrough 4", "timeupdate 4", "seeked 4"],
+            ["seeking 1s", "timeupdate 1s", "waiting 1s", "timeupdate 4", "seeked 4", "canplay 4", "playing 4", "canplaythrough 4"],
             _log.SkipWhile(e => e != "seeking 1s").Take(8));
         Assert.DoesNotContain("ended 4", _log);
     }
@@ -395,7 +395,7 @@ public class MediaEventTests
         Expect("seeking 1s", "timeupdate 1s", "waiting 1s");
 
         rig.Append(video, TestStream.Video(300, 420));
-        Assert.Equal(["canplay 4", "playing 4", "canplaythrough 4", "timeupdate 4", "seeked 4"], _log.Where(e => e != "progress 4"));
+        Assert.Equal(["timeupdate 4", "seeked 4", "canplay 4", "playing 4", "canplaythrough 4"], _log.Where(e => e != "progress 4"));
     }
 
     [Fact]

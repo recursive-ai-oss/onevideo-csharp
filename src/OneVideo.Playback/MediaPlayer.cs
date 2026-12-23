@@ -899,13 +899,12 @@ public sealed partial class MediaPlayer : IDisposable
         // HTML: playback that has ended has nothing to advance to.
         bool ending = (!Seeking || seekDone) && MediaEnd() is { } last && _position >= last - Slack && !(Loop && last > TimeSpan.Zero)
             && (_video is null || _video.Primed);
-        SetReadyState(ending && state > MediaReadyState.HaveCurrentData ? MediaReadyState.HaveCurrentData : state, ending);
         if (seekDone)
         {
             Seeking = false;
-            Raise(MediaPlayerEvent.TimeUpdate);
-            Raise(MediaPlayerEvent.Seeked);
         }
+
+        SetReadyState(ending && state > MediaReadyState.HaveCurrentData ? MediaReadyState.HaveCurrentData : state, ending, seekDone);
 
         long now = _options.Clock.GetTimestamp();
         if (!waiting || !stalled)
@@ -972,19 +971,28 @@ public sealed partial class MediaPlayer : IDisposable
     }
 
     // The events of HTML's ready state changes.
-    private void SetReadyState(MediaReadyState state, bool ending = false)
+    private void SetReadyState(MediaReadyState state, bool ending = false, bool sought = false)
     {
         MediaReadyState old = ReadyState;
-        if (state == old)
-        {
-            return;
-        }
 
         ReadyState = state;
         if (state >= MediaReadyState.HaveCurrentData && !_loadedData)
         {
             _loadedData = true;
             Raise(MediaPlayerEvent.LoadedData);
+        }
+
+        // A seek that this completes says so before it says that playback can go on, which is Chrome's order; HTML leaves
+        // the two to when the data turns out to be there.
+        if (sought)
+        {
+            Raise(MediaPlayerEvent.TimeUpdate);
+            Raise(MediaPlayerEvent.Seeked);
+        }
+
+        if (state == old)
+        {
+            return;
         }
 
         if (old < MediaReadyState.HaveFutureData && state >= MediaReadyState.HaveFutureData)
