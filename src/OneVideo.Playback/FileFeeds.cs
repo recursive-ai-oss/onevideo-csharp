@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using OneAudio;
+using OneAudio.Aac;
 using OneAudio.Mp3;
 using RecursiveAI.OneMedia;
 using RecursiveAI.OneMedia.Audio;
@@ -144,10 +145,15 @@ internal sealed class FileVideoFeed : IVideoFeed
 /// <remarks>
 /// A seek is the decoder's own. The one over the media's own timeline, for sound an edit list cuts, has none, so there a new
 /// decoder is read forward to the target.
+/// <para>
+/// Sound that turns out to be damaged or cut short ends there, without an error: the rest of what is playing goes on. AAC,
+/// whose packets stand alone, conceals or skips what is damaged and carries on.
+/// </para>
 /// </remarks>
 internal sealed class FileAudioFeed : IAudioFeed
 {
     private const int SkipFrames = 4096;
+    private const int MaxFailures = 50; // reads in a row that damage may spoil
 
     private readonly IMediaSource? _source;
     private readonly Func<MediaFile> _open;
@@ -159,6 +165,8 @@ internal sealed class FileAudioFeed : IAudioFeed
     private float[]? _discard;
     private long _silence;
     private long _skip;
+    private int _failures;
+    private bool _broken; // the sound was given up on: a seek needs a new decoder
 
     /// <param name="open">Opens the file again, with its own reader.</param>
     /// <param name="trackIndex">The audio track.</param>
@@ -203,18 +211,58 @@ internal sealed class FileAudioFeed : IAudioFeed
         {
             // A piece at a time, so a long skip can be abandoned.
             _discard ??= new float[SkipFrames * Channels];
-            int skipped = _decoder.Read(_discard.AsSpan(0, (int)Math.Min(SkipFrames, _skip) * Channels));
-            _skip = skipped > 0 ? _skip - skipped : 0;
+            int skipped = Decode(_discard.AsSpan(0, (int)Math.Min(SkipFrames, _skip) * Channels));
+            _skip = skipped > 0 ? _skip - skipped : skipped < 0 ? _skip : 0;
             frames = 0;
             return FeedStatus.Data;
         }
 
-        frames = _decoder.Read(destination[..(room * Channels)]);
-        return frames > 0 ? FeedStatus.Data : FeedStatus.Ended;
+        int read = Decode(destination[..(room * Channels)]);
+        frames = Math.Max(0, read);
+        return read != 0 ? FeedStatus.Data : FeedStatus.Ended;
+    }
+
+    // The frames read: 0 at the end of the sound, -1 when damage gave nothing this time and there may be more.
+    private int Decode(Span<float> destination)
+    {
+        if (_broken)
+        {
+            return 0;
+        }
+
+        long before = _decoder.PositionFrames;
+        try
+        {
+            int frames = _decoder.Read(destination);
+            _failures = 0;
+            return frames;
+        }
+        catch (Exception e) when (e is AudioFormatException or InvalidDataException)
+        {
+            // What the read had decoded before it failed is in place, and counted.
+            int good = (int)Math.Clamp(_decoder.PositionFrames - before, 0, destination.Length / Channels);
+            if (good > 0)
+            {
+                return good;
+            }
+
+            if (_decoder is AacDecoder && ++_failures <= MaxFailures)
+            {
+                return -1;
+            }
+
+            _broken = true;
+            return 0;
+        }
     }
 
     public void Seek(TimeSpan time)
     {
+        if (_broken)
+        {
+            Reopen();
+        }
+
         long frame = Frames(time) - _start;
         _silence = Math.Max(0, -frame);
         _skip = 0;
@@ -231,7 +279,17 @@ internal sealed class FileAudioFeed : IAudioFeed
 
         if (_decoder.CanSeek)
         {
-            _decoder.Seek(frame);
+            try
+            {
+                _decoder.Seek(frame);
+            }
+            catch (Exception e) when (e is AudioFormatException or InvalidDataException)
+            {
+                // Damage on the way there: read up to it instead, past what can be passed.
+                Reopen();
+                _skip = frame;
+            }
+
             return;
         }
 
@@ -242,12 +300,19 @@ internal sealed class FileAudioFeed : IAudioFeed
             return;
         }
 
-        CloseDecoder();
-        _decoder = CreateDecoder();
+        Reopen();
         _skip = frame;
     }
 
     public void Dispose() => CloseDecoder();
+
+    private void Reopen()
+    {
+        CloseDecoder();
+        _decoder = CreateDecoder();
+        _broken = false;
+        _failures = 0;
+    }
 
     private static void Only(MediaFile file, int trackIndex)
     {
@@ -316,7 +381,14 @@ internal sealed class FileAudioFeed : IAudioFeed
             return Mp3Codec.Instance.CreateDecoder(new Mp3PacketSource(_file.Demuxer!, track, ownsDemuxer: false), new AudioLimits());
         }
 
-        return _media ? SourceAudioFeed.OpenDecoder(_file.Demuxer!, track) : _file.Decode(track);
+        IAudioDecoder decoder = _media ? SourceAudioFeed.OpenDecoder(_file.Demuxer!, track) : _file.Decode(track);
+        if (decoder is AacDecoder aac)
+        {
+            // Silence in the place of a damaged packet, so that what follows stays in time.
+            aac.ConcealErrors = true;
+        }
+
+        return decoder;
     }
 
     private void CloseDecoder()
