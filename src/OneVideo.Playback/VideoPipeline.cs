@@ -45,6 +45,7 @@ internal sealed class VideoPipeline : IDisposable
     private bool _prerolling = true;
     private bool _needKeyframe = true;
     private bool _havePacket;
+    private long _hidden; // packets sent whose frames are not to be shown
     private bool _draining;
     private int _errors;
     private int _held; // packets the decoder has taken and not given a frame for
@@ -384,7 +385,7 @@ internal sealed class VideoPipeline : IDisposable
 
         try
         {
-            _havePacket = !_decoder.TrySend(_feed.Current);
+            _havePacket = !_decoder.TrySend(Packet());
         }
         catch (VideoDataException)
         {
@@ -403,8 +404,17 @@ internal sealed class VideoPipeline : IDisposable
         return true;
     }
 
+    // A frame to be hidden is told apart, whatever order the decoder gives frames in, by a time no frame to be shown has.
+    private VideoPacket Packet()
+    {
+        VideoPacket packet = _feed.Current;
+        return !_feed.IsHidden ? packet
+            : new VideoPacket(packet.Data, new TimeSpan(long.MinValue + _hidden), packet.Duration, packet.IsKeyframe, packet.AlphaData);
+    }
+
     private void Sent()
     {
+        _hidden += _feed.IsHidden ? 1 : 0;
         _held++;
         VideoPacket sent = _feed.Current;
         _covered |= sent.Timestamp + sent.Duration > _workingTarget;
@@ -497,7 +507,7 @@ internal sealed class VideoPipeline : IDisposable
             Interlocked.Increment(ref _corrupt);
         }
 
-        if (_skipThrough is { } delivered && frame.Timestamp <= delivered)
+        if (frame.Timestamp.Ticks < long.MinValue / 2 || (_skipThrough is { } delivered && frame.Timestamp <= delivered))
         {
             frame.Dispose();
             return;

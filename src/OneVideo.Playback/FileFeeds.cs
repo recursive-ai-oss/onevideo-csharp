@@ -40,6 +40,8 @@ internal sealed class FileVideoFeed : IVideoFeed
 
     public bool IsDisposable { get; private set; }
 
+    public bool IsHidden { get; private set; }
+
     public VideoPacket Current => new(_data.AsSpan(0, _length), _timestamp, _duration, _keyframe, _alpha.AsSpan(0, _alphaLength));
 
     public FeedStatus Next()
@@ -58,6 +60,7 @@ internal sealed class FileVideoFeed : IVideoFeed
             _duration = info.Duration.IsKnown ? info.Duration.ToTimeSpan() : default;
             _keyframe = info.IsKeyframe;
             IsDisposable = (info.Flags & PacketAttributes.Disposable) != 0;
+            IsHidden = (info.Flags & PacketAttributes.Discard) != 0;
             return FeedStatus.Data;
         }
 

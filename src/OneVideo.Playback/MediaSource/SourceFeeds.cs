@@ -50,6 +50,8 @@ internal sealed class SourceVideoFeed : IVideoFeed
 
     public bool IsDisposable { get; private set; }
 
+    public bool IsHidden { get; private set; }
+
     public VideoPacket Current => new(_data.AsSpan(0, _length), new TimeSpan(_pts), new TimeSpan(_duration), _key);
 
     public FeedStatus Next()
@@ -166,6 +168,7 @@ internal sealed class SourceVideoFeed : IVideoFeed
         _duration = frame.End - frame.Pts;
         _key = frame.IsKey;
         IsDisposable = frame.IsDisposable;
+        IsHidden = frame.IsHidden;
         _last = frame;
         _end = Math.Max(_end, frame.End);
     }
