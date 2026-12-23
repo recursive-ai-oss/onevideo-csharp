@@ -171,6 +171,25 @@ public sealed class Av1DecoderTests
         Fuzzer.Run(new Av1DecoderFactory(), VideoCodec.Av1, streams, 40);
     }
 
+    // One thread never reads what follows a damaged frame in its packet, so a key frame there is not one to go on from.
+    [Fact]
+    public void ADamagedFrameTakesTheRestOfItsPacketAtEveryThreadCount()
+    {
+        VideoDecoderOptions options = new() { MaxWidth = 512, MaxHeight = 512, ThreadCount = 1 };
+        using IVideoDecoder one = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
+        using IVideoDecoder many = new Av1DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.Av1), options with { ThreadCount = 8 });
+        using MemoryStream bytes = new();
+        List<TestPacket> packets = Packets(Av1Streams.Screen);
+
+        // Zeros from here on fail the key frame in its tile, past everything read before the threads start.
+        byte[] damaged = [.. packets[0].Data];
+        damaged.AsSpan(363).Clear();
+        List<TestPacket> both = [packets[0] with { Data = [.. damaged, .. packets[0].Data] }, packets[1]];
+
+        Assert.Equal(Decode(one, both, bytes), Decode(many, both, bytes));
+    }
+
     private static TestPacket Damage(TestPacket packet, Random random)
     {
         byte[] data = [.. packet.Data];
