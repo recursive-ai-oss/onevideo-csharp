@@ -77,6 +77,34 @@ public sealed class FuzzTests
         }
     }
 
+    // A slice that fails after its last macroblock takes it back; the next one must not deblock across the hole.
+    [Fact]
+    public void DeblocksNoMacroblockThatAFailedSliceTookBack()
+    {
+        TestPacket[] stream = [.. PacketReaders.AnnexB(File.ReadAllBytes(Corpus.Require("h264/SVA_CL1_E/SVA_CL1_E.264")))];
+        byte[] damaged = [.. stream[48].Data];
+        Convert.FromHexString("223AD3337C").CopyTo(damaged, 15);
+        using IVideoDecoder decoder = new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), new VideoDecoderOptions { ThreadCount = 1 });
+        List<string> frames = [];
+
+        foreach (byte[] data in new[] { stream[0].Data, damaged })
+        {
+            try
+            {
+                Assert.True(decoder.TrySend(new VideoPacket(data, default)));
+            }
+            catch (VideoDataException)
+            {
+            }
+
+            Receive(decoder, frames);
+        }
+
+        decoder.Drain();
+        Receive(decoder, frames);
+        Assert.Equal(2, frames.Count);
+    }
+
     // Every stream of the corpus: progressive, field, macroblock-adaptive and monochrome.
     [Fact]
     public void DamagedStreamsOnSeveralThreads()

@@ -299,6 +299,9 @@ internal sealed unsafe class PictureJob
             if (address < State.Info.Length && State.Info[address].Slice == State.Slices.Count - 1)
             {
                 State.Info[address].Slice = -1;
+
+                // A later slice must not deblock its row as though nothing were missing there.
+                State.Decoded = Math.Min(State.Decoded, address);
             }
 
             Slices.ClearResidual();
