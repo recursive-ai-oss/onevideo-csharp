@@ -95,6 +95,8 @@ for daemon in pipewire wireplumber pipewire-pulse; do
 done
 for _ in $(seq 100); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
 pactl load-module module-null-sink sink_name=nullsink rate=48000 channels=2 >/dev/null
+# The session manager may still be starting, and the server refuses a default sink until it has.
+for _ in $(seq 300); do pactl set-default-sink nullsink 2>/dev/null && exit 0; sleep 0.1; done
 pactl set-default-sink nullsink
 EOF
 trap 'kill $(cat "$private/pids") 2>/dev/null || true' EXIT

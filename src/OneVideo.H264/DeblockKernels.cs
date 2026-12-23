@@ -11,19 +11,26 @@ internal static unsafe class DeblockKernels
 {
     /// <summary>Filters one luma (16 sample) or chroma (8 sample) edge.</summary>
     /// <param name="q">The first sample after the edge.</param>
-    /// <param name="across">The distance from a sample to the next one across the edge; 1 for an edge between columns.</param>
+    /// <param name="across">The bytes from a sample to the next one across the edge; one sample for an edge between columns.</param>
     /// <param name="stride">The picture's stride, used when <paramref name="across"/> is 1.</param>
     /// <param name="tc0">Per sample along the edge, t'C0, or -1 where bS is 0. Ignored for bS 4.</param>
     /// <param name="intra">True for bS 4, which then holds along the whole edge.</param>
     /// <param name="alpha">The threshold across the edge.</param>
     /// <param name="beta">The threshold on each side.</param>
     /// <param name="chroma">True for a chroma edge.</param>
+    /// <param name="max">The largest sample value; above 255 the samples are 16 bits wide.</param>
     [SkipLocalsInit]
-    public static void Filter(byte* q, int across, int stride, short* tc0, bool intra, int alpha, int beta, bool chroma)
+    public static void Filter(byte* q, int across, int stride, short* tc0, bool intra, int alpha, int beta, bool chroma, int max = 255)
     {
+        if (max != 255)
+        {
+            FilterHigh((ushort*)q, across >> 1, stride >> 1, tc0, intra, alpha, beta, chroma, max);
+            return;
+        }
+
         if (across != 1)
         {
-            Edge(q, across, tc0, intra, alpha, beta, chroma);
+            Edge(q, across, tc0, intra, alpha, beta, chroma, max);
             return;
         }
 
@@ -31,31 +38,105 @@ internal static unsafe class DeblockKernels
         if (chroma)
         {
             Transpose8x4(q - 2, stride, columns);
-            Edge(columns + 32, 16, tc0, intra, alpha, beta, chroma);
+            Edge(columns + 32, 16, tc0, intra, alpha, beta, chroma, max);
             Transpose4x8(columns, q - 2, stride);
         }
         else
         {
             Transpose16x8(q - 4, stride, columns);
-            Edge(columns + 64, 16, tc0, intra, alpha, beta, chroma);
+            Edge(columns + 64, 16, tc0, intra, alpha, beta, chroma, max);
             Transpose8x16(columns, q - 4, stride);
         }
     }
 
-    private static void Edge(byte* q, int across, short* tc0, bool intra, int alpha, int beta, bool chroma)
+    // across and stride in samples.
+    [SkipLocalsInit]
+    private static void FilterHigh(ushort* q, int across, int stride, short* tc0, bool intra, int alpha, int beta, bool chroma, int max)
+    {
+        if (across != 1)
+        {
+            Edge(q, across, tc0, intra, alpha, beta, chroma, max);
+            return;
+        }
+
+        ushort* columns = stackalloc ushort[8 * 16];
+        if (chroma)
+        {
+            // Eight lines of four samples become four rows of eight, and back.
+            Transpose4x4(q - 2, stride, columns, 16);
+            Transpose4x4(q - 2 + (4 * stride), stride, columns + 4, 16);
+            Edge(columns + 32, 16, tc0, intra, alpha, beta, chroma, max);
+            Transpose4x4(columns, 16, q - 2, stride);
+            Transpose4x4(columns + 4, 16, q - 2 + (4 * stride), stride);
+            return;
+        }
+
+        // Sixteen lines of eight samples become eight rows of sixteen, a 4x4 square at a time.
+        for (int y = 0; y < 16; y += 4)
+        {
+            Transpose4x4(q - 4 + (y * stride), stride, columns + y, 16);
+            Transpose4x4(q + (y * stride), stride, columns + 64 + y, 16);
+        }
+
+        Edge(columns + 64, 16, tc0, intra, alpha, beta, chroma, max);
+        for (int y = 0; y < 16; y += 4)
+        {
+            Transpose4x4(columns + y, 16, q - 4 + (y * stride), stride);
+            Transpose4x4(columns + 64 + y, 16, q + (y * stride), stride);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Transpose4x4(ushort* from, int fromStride, ushort* to, int toStride)
+    {
+        Vector128<ushort> a = Zip.Low16(Row4(from), Row4(from + fromStride));
+        Vector128<ushort> b = Zip.Low16(Row4(from + (2 * fromStride)), Row4(from + (3 * fromStride)));
+        Vector128<ulong> first = Zip.Low32(a.AsUInt32(), b.AsUInt32()).AsUInt64();
+        Vector128<ulong> second = Zip.High32(a.AsUInt32(), b.AsUInt32()).AsUInt64();
+        Unsafe.WriteUnaligned(to, first.GetElement(0));
+        Unsafe.WriteUnaligned(to + toStride, first.GetElement(1));
+        Unsafe.WriteUnaligned(to + (2 * toStride), second.GetElement(0));
+        Unsafe.WriteUnaligned(to + (3 * toStride), second.GetElement(1));
+    }
+
+    private static Vector128<ushort> Row4(ushort* from) => Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(from)).AsUInt16();
+
+    // across is in samples.
+    private static void Edge<T>(T* q, int across, short* tc0, bool intra, int alpha, int beta, bool chroma, int max)
+        where T : unmanaged
     {
         if (chroma)
         {
-            Segment<Shorts128<Eight>>(q, across, tc0, intra, alpha, beta, chroma);
+            Segment<Shorts128<Eight>, T>(q, across, tc0, intra, alpha, beta, chroma, max);
         }
         else if (Vector256.IsHardwareAccelerated)
         {
-            Segment<Shorts16>(q, across, tc0, intra, alpha, beta, chroma);
+            Segment<Shorts16, T>(q, across, tc0, intra, alpha, beta, chroma, max);
         }
         else
         {
-            Segment<Shorts128<Eight>>(q, across, tc0, intra, alpha, beta, chroma);
-            Segment<Shorts128<Eight>>(q + 8, across, tc0 + 8, intra, alpha, beta, chroma);
+            Segment<Shorts128<Eight>, T>(q, across, tc0, intra, alpha, beta, chroma, max);
+            Segment<Shorts128<Eight>, T>(q + 8, across, tc0 + 8, intra, alpha, beta, chroma, max);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V Load<V, T>(T* from)
+        where V : struct, IShorts<V>
+        where T : unmanaged => sizeof(T) == 1 ? V.Load((byte*)from) : V.Load((short*)from);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Store<V, T>(V value, T* to)
+        where V : struct, IShorts<V>
+        where T : unmanaged
+    {
+        if (sizeof(T) == 1)
+        {
+            V.Store(value, (byte*)to);
+        }
+        else
+        {
+            V.Store(value, (short*)to);
         }
     }
 
@@ -68,17 +149,18 @@ internal static unsafe class DeblockKernels
         where V : struct, IShorts<V> => V.Min(V.Max(value, V.Create(0) - bound), bound);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static V Clip<V>(V value)
-        where V : struct, IShorts<V> => V.Min(V.Max(value, V.Create(0)), V.Create(255));
+    private static V Clip<V>(V value, int max)
+        where V : struct, IShorts<V> => V.Min(V.Max(value, V.Create(0)), V.Create(max));
 
     /// <summary>Clauses 8.7.2.3 and 8.7.2.4 on as many samples along the edge as a vector has lanes.</summary>
-    public static void Segment<V>(byte* q, int across, short* tc0, bool intra, int alpha, int beta, bool chroma)
+    public static void Segment<V, T>(T* q, int across, short* tc0, bool intra, int alpha, int beta, bool chroma, int max)
         where V : struct, IShorts<V>
+        where T : unmanaged
     {
-        V p0 = V.Load(q - across);
-        V p1 = V.Load(q - (2 * across));
-        V q0 = V.Load(q);
-        V q1 = V.Load(q + across);
+        V p0 = Load<V, T>(q - across);
+        V p1 = Load<V, T>(q - (2 * across));
+        V q0 = Load<V, T>(q);
+        V q1 = Load<V, T>(q + across);
         V betas = V.Create(beta);
         V step = Distance(p0, q0);
         V mask = V.LessThan(step, V.Create(alpha)) & V.LessThan(Distance(p1, p0), betas) & V.LessThan(Distance(q1, q0), betas);
@@ -100,21 +182,21 @@ internal static unsafe class DeblockKernels
         {
             if (intra)
             {
-                V.Store(V.Select(mask, ((p1 << 1) + p0 + q1 + two) >> 2, p0), q - across);
-                V.Store(V.Select(mask, ((q1 << 1) + q0 + p1 + two) >> 2, q0), q);
+                Store(V.Select(mask, ((p1 << 1) + p0 + q1 + two) >> 2, p0), q - across);
+                Store(V.Select(mask, ((q1 << 1) + q0 + p1 + two) >> 2, q0), q);
             }
             else
             {
                 V delta = Limit((((q0 - p0) << 2) + (p1 - q1) + four) >> 3, clipping + V.Create(1)) & mask;
-                V.Store(Clip(p0 + delta), q - across);
-                V.Store(Clip(q0 - delta), q);
+                Store(Clip(p0 + delta, max), q - across);
+                Store(Clip(q0 - delta, max), q);
             }
 
             return;
         }
 
-        V p2 = V.Load(q - (3 * across));
-        V q2 = V.Load(q + (2 * across));
+        V p2 = Load<V, T>(q - (3 * across));
+        V q2 = Load<V, T>(q + (2 * across));
         V flatP = V.LessThan(Distance(p2, p0), betas) & mask;
         V flatQ = V.LessThan(Distance(q2, q0), betas) & mask;
         if (!intra)
@@ -122,29 +204,29 @@ internal static unsafe class DeblockKernels
             // A mask lane is -1, so subtracting it adds one to tC.
             V delta = Limit((((q0 - p0) << 2) + (p1 - q1) + four) >> 3, clipping - flatP - flatQ) & mask;
             V average = (p0 + q0 + V.Create(1)) >> 1;
-            V.Store(Clip(p0 + delta), q - across);
-            V.Store(Clip(q0 - delta), q);
-            V.Store(p1 + (Limit((p2 + average - (p1 << 1)) >> 1, clipping) & flatP), q - (2 * across));
-            V.Store(q1 + (Limit((q2 + average - (q1 << 1)) >> 1, clipping) & flatQ), q + across);
+            Store(Clip(p0 + delta, max), q - across);
+            Store(Clip(q0 - delta, max), q);
+            Store(p1 + (Limit((p2 + average - (p1 << 1)) >> 1, clipping) & flatP), q - (2 * across));
+            Store(q1 + (Limit((q2 + average - (q1 << 1)) >> 1, clipping) & flatQ), q + across);
             return;
         }
 
         V strong = V.LessThan(step, V.Create((alpha >> 2) + 2));
         V strongP = flatP & strong;
         V strongQ = flatQ & strong;
-        V p3 = V.Load(q - (4 * across));
-        V q3 = V.Load(q + (3 * across));
+        V p3 = Load<V, T>(q - (4 * across));
+        V q3 = Load<V, T>(q + (3 * across));
         V inner = p0 + q0;
         V sumP = p1 + inner;
         V sumQ = q1 + inner;
         V weakP = ((p1 << 1) + p0 + q1 + two) >> 2;
         V weakQ = ((q1 << 1) + q0 + p1 + two) >> 2;
-        V.Store(V.Select(mask, V.Select(strongP, (p2 + (sumP << 1) + q1 + four) >> 3, weakP), p0), q - across);
-        V.Store(V.Select(strongP, (p2 + sumP + two) >> 2, p1), q - (2 * across));
-        V.Store(V.Select(strongP, ((p3 << 1) + (p2 << 1) + p2 + sumP + four) >> 3, p2), q - (3 * across));
-        V.Store(V.Select(mask, V.Select(strongQ, (q2 + (sumQ << 1) + p1 + four) >> 3, weakQ), q0), q);
-        V.Store(V.Select(strongQ, (q2 + sumQ + two) >> 2, q1), q + across);
-        V.Store(V.Select(strongQ, ((q3 << 1) + (q2 << 1) + q2 + sumQ + four) >> 3, q2), q + (2 * across));
+        Store(V.Select(mask, V.Select(strongP, (p2 + (sumP << 1) + q1 + four) >> 3, weakP), p0), q - across);
+        Store(V.Select(strongP, (p2 + sumP + two) >> 2, p1), q - (2 * across));
+        Store(V.Select(strongP, ((p3 << 1) + (p2 << 1) + p2 + sumP + four) >> 3, p2), q - (3 * across));
+        Store(V.Select(mask, V.Select(strongQ, (q2 + (sumQ << 1) + p1 + four) >> 3, weakQ), q0), q);
+        Store(V.Select(strongQ, (q2 + sumQ + two) >> 2, q1), q + across);
+        Store(V.Select(strongQ, ((q3 << 1) + (q2 << 1) + q2 + sumQ + four) >> 3, q2), q + (2 * across));
     }
 
     private static Vector128<byte> Row8(byte* from) => Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(from)).AsByte();

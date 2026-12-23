@@ -10,13 +10,14 @@ namespace RecursiveAI.OneVideo.Tests.H264;
 public sealed class AllocationTests
 {
     [Theory]
-    [InlineData("-bf 3 -x264-params keyint=12:ref=4:weightp=2:direct=temporal:repeat-headers=1")]
-    [InlineData("-bf 3 -x264-params keyint=12:ref=4:tff=1:slices=2:repeat-headers=1")]
+    [InlineData("-pix_fmt yuv420p -bf 3 -x264-params keyint=12:ref=4:weightp=2:direct=temporal:repeat-headers=1")]
+    [InlineData("-pix_fmt yuv420p -bf 3 -x264-params keyint=12:ref=4:tff=1:slices=2:repeat-headers=1")]
+    [InlineData("-bf 3 -pix_fmt yuv420p10le -x264-params keyint=12:ref=4:weightp=2:tff=1:repeat-headers=1")]
     public void SteadyStateDecodingOnEightThreadsAllocatesNothing(string options)
     {
         using Scratch scratch = new();
         string file = scratch.Path("a.h264");
-        Ffmpeg.Run($"-f lavfi -i testsrc2=size=320x240:rate=30 -frames:v 48 -pix_fmt yuv420p -c:v libx264 {options} -f h264 {file}");
+        Ffmpeg.Run($"-f lavfi -i testsrc2=size=320x240:rate=30 -frames:v 48 -c:v libx264 {options} -f h264 {file}");
         TestPacket[] packets = [.. PacketReaders.AnnexB(File.ReadAllBytes(file))];
         using IVideoDecoder decoder = new H264DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.H264), new VideoDecoderOptions { ThreadCount = 8 });
 

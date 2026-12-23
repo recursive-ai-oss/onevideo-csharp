@@ -232,7 +232,7 @@ internal sealed unsafe class PictureJob
         Picture.Corrupt = true;
         for (int plane = 0; plane < (Picture.U == null ? 1 : 3); plane++)
         {
-            int width = plane == 0 ? Picture.Width : Picture.Width / 2;
+            int width = (plane == 0 ? Picture.Width : Picture.Width / 2) << Picture.Shift;
             int height = plane == 0 ? Picture.Height : Picture.Height / 2;
             int stride = plane == 0 ? Picture.StrideY : Picture.StrideC;
             byte* samples = plane == 0 ? Picture.Y : plane == 1 ? Picture.U : Picture.V;
@@ -395,20 +395,25 @@ internal sealed unsafe class PictureJob
                 int size = plane == 0 ? 16 : 8;
                 int step = State.Parity < 0 ? 1 : 2;
                 int stride = plane == 0 ? current.StrideY : current.StrideC;
-                int offset = State.Parity < 0 ? (y * size * stride) + (x * size) : ((((y >> 1) * size * 2) + State.Parity) * stride) + (x * size);
+                int width = size << current.Shift;
+                int offset = (State.Parity < 0 ? y * size * stride : (((y >> 1) * size * 2) + State.Parity) * stride) + (x * width);
                 byte* to = (plane == 0 ? current.Y : plane == 1 ? current.U : current.V) + offset;
                 byte* from = source is null ? null : (plane == 0 ? source.Y : plane == 1 ? source.U : source.V) + offset;
                 stride *= step;
                 for (int row = 0; row < size; row++, to += stride)
                 {
-                    Span<byte> line = new(to, size);
-                    if (from is null)
+                    Span<byte> line = new(to, width);
+                    if (from is not null)
+                    {
+                        new ReadOnlySpan<byte>(from + (row * stride), width).CopyTo(line);
+                    }
+                    else if (plane == 0 || current.Shift == 0)
                     {
                         line.Fill(plane == 0 ? (byte)0 : (byte)128);
                     }
                     else
                     {
-                        new ReadOnlySpan<byte>(from + (row * stride), size).CopyTo(line);
+                        new Span<ushort>(to, size).Fill((ushort)(1 << (current.BitDepth - 1)));
                     }
                 }
             }

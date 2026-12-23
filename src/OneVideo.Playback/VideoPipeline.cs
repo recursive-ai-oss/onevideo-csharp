@@ -115,12 +115,28 @@ internal sealed class VideoPipeline : IDisposable
         }
     }
 
-    /// <summary>The source has no data and nothing decoded reaches past <paramref name="position"/>.</summary>
-    public bool Stalled(TimeSpan position)
+    /// <summary>Where the frames decoded for the current position end, or null before the first.</summary>
+    public TimeSpan? DecodedEnd
+    {
+        get
+        {
+            lock (_lock)
+            {
+                VideoFrame? last = _count > 0 ? _queue[(_head + _count - 1) % _queue.Length] : HasFrame ? _current : null;
+                return last is null ? null : last.Timestamp + last.Duration;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The source has no data, or <paramref name="blocked"/> says a read for it is unanswered, and nothing decoded reaches past
+    /// <paramref name="position"/>.
+    /// </summary>
+    public bool Stalled(TimeSpan position, bool blocked)
     {
         lock (_lock)
         {
-            return _waiting && _count == 0 && !(HasFrame && _current!.Timestamp + _current.Duration > position);
+            return (_waiting || (blocked && !_ended)) && _count == 0 && !(HasFrame && _current!.Timestamp + _current.Duration > position);
         }
     }
 

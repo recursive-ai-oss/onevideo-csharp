@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Numerics;
 
 namespace RecursiveAI.OneVideo.H264;
@@ -564,8 +565,9 @@ internal sealed unsafe partial class SliceDecoder
         int reference1 = _referenceCache[CacheSize + at];
         int strideY = _strideY;
         int strideC = _strideC;
-        byte* luma = _dstY + (y * 4 * strideY) + (x * 4);
-        int chromaOffset = (y * 2 * strideC) + (x * 2);
+        int wide = _wide;
+        byte* luma = _dstY + (y * 4 * strideY) + ((x * 4) << wide);
+        int chromaOffset = (y * 2 * strideC) + ((x * 2) << wide);
         byte* u = _dstU + chromaOffset;
         byte* v = _dstV + chromaOffset;
         int lumaWidth = width * 4;
@@ -573,9 +575,12 @@ internal sealed unsafe partial class SliceDecoder
         int chromaWidth = width * 2;
         int chromaHeight = height * 2;
 
-        byte* other = stackalloc byte[256 + 64 + 64];
-        byte* otherU = other + 256;
-        byte* otherV = otherU + 64;
+        // The second prediction, packed: 16 luma samples a line and 8 of each chroma plane.
+        byte* other = stackalloc byte[2 * (256 + 64 + 64)];
+        byte* otherU = other + (256 << wide);
+        byte* otherV = otherU + (64 << wide);
+        int otherY = 16 << wide;
+        int otherC = 8 << wide;
 
         bool both = reference0 >= 0 && reference1 >= 0;
         if (reference0 >= 0)
@@ -589,7 +594,7 @@ internal sealed unsafe partial class SliceDecoder
             Mv mv = _motionCache[CacheSize + at];
             if (both)
             {
-                Predict(picture, mv, x, y, lumaWidth, lumaHeight, other, 16, otherU, otherV, 8);
+                Predict(picture, mv, x, y, lumaWidth, lumaHeight, other, otherY, otherU, otherV, otherC);
             }
             else
             {
@@ -601,6 +606,7 @@ internal sealed unsafe partial class SliceDecoder
         if (isExplicit)
         {
             SliceHeader h = _header;
+            int up = _bitDepth - 8; // offsets are in units of 8-bit samples (equations 8-291 to 8-297)
 
             // Field macroblocks of MBAFF frames use the weights of the frame each field is part of.
             int shift = _mbaff && _field ? 1 : 0;
@@ -608,26 +614,26 @@ internal sealed unsafe partial class SliceDecoder
             {
                 int w0 = (reference0 >> shift) * 3;
                 int w1 = (32 + (reference1 >> shift)) * 3;
-                InterPrediction.WeightBoth(luma, strideY, other, 16, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w0], h.Weights[w1], (h.Offsets[w0] + h.Offsets[w1] + 1) >> 1);
+                WeightBoth(luma, strideY, other, otherY, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w0], h.Weights[w1], (((h.Offsets[w0] + h.Offsets[w1]) << up) + 1) >> 1);
                 if (_monochrome)
                 {
                     return;
                 }
 
-                InterPrediction.WeightBoth(u, strideC, otherU, 8, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 1], h.Weights[w1 + 1], (h.Offsets[w0 + 1] + h.Offsets[w1 + 1] + 1) >> 1);
-                InterPrediction.WeightBoth(v, strideC, otherV, 8, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 2], h.Weights[w1 + 2], (h.Offsets[w0 + 2] + h.Offsets[w1 + 2] + 1) >> 1);
+                WeightBoth(u, strideC, otherU, otherC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 1], h.Weights[w1 + 1], (((h.Offsets[w0 + 1] + h.Offsets[w1 + 1]) << up) + 1) >> 1);
+                WeightBoth(v, strideC, otherV, otherC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w0 + 2], h.Weights[w1 + 2], (((h.Offsets[w0 + 2] + h.Offsets[w1 + 2]) << up) + 1) >> 1);
             }
             else
             {
                 int w = (reference0 >= 0 ? reference0 >> shift : 32 + (reference1 >> shift)) * 3;
-                InterPrediction.Weight(luma, strideY, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w], h.Offsets[w]);
+                Weight(luma, strideY, lumaWidth, lumaHeight, h.LumaLog2Denom, h.Weights[w], h.Offsets[w] << up);
                 if (_monochrome)
                 {
                     return;
                 }
 
-                InterPrediction.Weight(u, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 1], h.Offsets[w + 1]);
-                InterPrediction.Weight(v, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 2], h.Offsets[w + 2]);
+                Weight(u, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 1], h.Offsets[w + 1] << up);
+                Weight(v, strideC, chromaWidth, chromaHeight, h.ChromaLog2Denom, h.Weights[w + 2], h.Offsets[w + 2] << up);
             }
 
             return;
@@ -648,32 +654,72 @@ internal sealed unsafe partial class SliceDecoder
                 int weight1 = DistanceScale(first, td) >> 2;
                 if (weight1 is >= -64 and <= 128 && weight1 != 32)
                 {
-                    InterPrediction.WeightBoth(luma, strideY, other, 16, lumaWidth, lumaHeight, 5, 64 - weight1, weight1, 0);
+                    WeightBoth(luma, strideY, other, otherY, lumaWidth, lumaHeight, 5, 64 - weight1, weight1, 0);
                     if (_monochrome)
                     {
                         return;
                     }
 
-                    InterPrediction.WeightBoth(u, strideC, otherU, 8, chromaWidth, chromaHeight, 5, 64 - weight1, weight1, 0);
-                    InterPrediction.WeightBoth(v, strideC, otherV, 8, chromaWidth, chromaHeight, 5, 64 - weight1, weight1, 0);
+                    WeightBoth(u, strideC, otherU, otherC, chromaWidth, chromaHeight, 5, 64 - weight1, weight1, 0);
+                    WeightBoth(v, strideC, otherV, otherC, chromaWidth, chromaHeight, 5, 64 - weight1, weight1, 0);
                     return;
                 }
             }
         }
 
-        InterPrediction.Average(luma, strideY, other, 16, lumaWidth, lumaHeight);
+        Average(luma, strideY, other, otherY, lumaWidth, lumaHeight);
         if (_monochrome)
         {
             return;
         }
 
-        InterPrediction.Average(u, strideC, otherU, 8, chromaWidth, chromaHeight);
-        InterPrediction.Average(v, strideC, otherV, 8, chromaWidth, chromaHeight);
+        Average(u, strideC, otherU, otherC, chromaWidth, chromaHeight);
+        Average(v, strideC, otherV, otherC, chromaWidth, chromaHeight);
     }
 
+    // The three ways two predictions are combined or weighted; strides in bytes.
+    private void Average(byte* d, int stride, byte* other, int otherStride, int width, int height)
+    {
+        if (_wide == 0)
+        {
+            InterPrediction.Average(d, stride, other, otherStride, width, height);
+        }
+        else
+        {
+            InterHigh.Average((ushort*)d, stride >> 1, (ushort*)other, otherStride >> 1, width, height);
+        }
+    }
+
+    private void Weight(byte* d, int stride, int width, int height, int logDenominator, int weight, int offset)
+    {
+        if (_wide == 0)
+        {
+            InterPrediction.Weight(d, stride, width, height, logDenominator, weight, offset);
+        }
+        else
+        {
+            InterHigh.Weight((ushort*)d, stride >> 1, width, height, logDenominator, weight, offset, _max);
+        }
+    }
+
+    private void WeightBoth(byte* d, int stride, byte* other, int otherStride, int width, int height, int logDenominator, int weight0, int weight1, int offset)
+    {
+        if (_wide == 0)
+        {
+            InterPrediction.WeightBoth(d, stride, other, otherStride, width, height, logDenominator, weight0, weight1, offset);
+        }
+        else
+        {
+            InterHigh.WeightBoth((ushort*)d, stride >> 1, (ushort*)other, otherStride >> 1, width, height, logDenominator, weight0, weight1, offset, _max);
+        }
+    }
+
+    [SkipLocalsInit]
     private void Predict(in RefPlanes reference, Mv mv, int x, int y, int width, int height, byte* luma, int lumaStride, byte* u, byte* v, int chromaStride)
     {
-        byte* edges = stackalloc byte[21 * 21];
+        // Room for the samples around a block, at 16 bits, when they lie outside the picture.
+        byte* edges = stackalloc byte[2 * 21 * 21];
+        int wide = _wide;
 
         int left = (_mbX * 16) + (x * 4) + (mv.X >> 2);
         int top = (_mbY * 16) + (y * 4) + (mv.Y >> 2);
@@ -684,16 +730,23 @@ internal sealed unsafe partial class SliceDecoder
         if (left - 2 >= -Border && left + width + 3 <= referenceWidth + Border
             && top - 2 >= -reference.BorderY && top + height + 3 <= reference.Height + reference.BorderY)
         {
-            source = reference.Y + (top * stride) + left;
+            source = reference.Y + (top * stride) + (left << wide);
         }
         else
         {
-            Extend(reference.Y, stride, referenceWidth, reference.Height, left - 2, top - 2, width + 5, height + 5, edges, 21);
-            source = edges + (2 * 21) + 2;
-            stride = 21;
+            Extend(reference.Y, stride, referenceWidth, reference.Height, left - 2, top - 2, width + 5, height + 5, edges);
+            source = edges + (((2 * 21) + 2) << wide);
+            stride = 21 << wide;
         }
 
-        InterPrediction.Luma(source, stride, luma, lumaStride, width, height, mv.X & 3, mv.Y & 3);
+        if (wide == 0)
+        {
+            InterPrediction.Luma(source, stride, luma, lumaStride, width, height, mv.X & 3, mv.Y & 3);
+        }
+        else
+        {
+            InterHigh.Luma((ushort*)source, stride >> 1, (ushort*)luma, lumaStride >> 1, width, height, mv.X & 3, mv.Y & 3, _max);
+        }
 
         if (_monochrome)
         {
@@ -715,35 +768,57 @@ internal sealed unsafe partial class SliceDecoder
             stride = reference.StrideC;
             if (inside)
             {
-                source = samples + (chromaTop * stride) + chromaLeft;
+                source = samples + (chromaTop * stride) + (chromaLeft << wide);
             }
             else
             {
-                Extend(samples, stride, referenceWidth / 2, reference.Height / 2, chromaLeft, chromaTop, chromaWidth + 1, chromaHeight + 1, edges, 21);
+                Extend(samples, stride, referenceWidth / 2, reference.Height / 2, chromaLeft, chromaTop, chromaWidth + 1, chromaHeight + 1, edges);
                 source = edges;
-                stride = 21;
+                stride = 21 << wide;
             }
 
-            InterPrediction.Chroma(source, stride, plane == 0 ? u : v, chromaStride, chromaWidth, chromaHeight, mv.X & 7, chromaY & 7);
+            byte* to = plane == 0 ? u : v;
+            if (wide == 0)
+            {
+                InterPrediction.Chroma(source, stride, to, chromaStride, chromaWidth, chromaHeight, mv.X & 7, chromaY & 7);
+            }
+            else
+            {
+                InterHigh.Chroma((ushort*)source, stride >> 1, (ushort*)to, chromaStride >> 1, chromaWidth, chromaHeight, mv.X & 7, chromaY & 7);
+            }
+        }
+    }
+
+    // Extend at the picture's sample size, into lines of 21 samples; the plane's stride is in bytes.
+    private void Extend(byte* plane, int stride, int width, int height, int left, int top, int columns, int rows, byte* to)
+    {
+        if (_wide == 0)
+        {
+            Extend(plane, stride, width, height, left, top, columns, rows, to, 21);
+        }
+        else
+        {
+            Extend((ushort*)plane, stride >> 1, width, height, left, top, columns, rows, (ushort*)to, 21);
         }
     }
 
     /// <summary>Copies a rectangle that may lie partly or wholly outside a plane, repeating the plane's edges.</summary>
-    internal static void Extend(byte* plane, int stride, int width, int height, int left, int top, int columns, int rows, byte* to, int toStride)
+    internal static void Extend<T>(T* plane, int stride, int width, int height, int left, int top, int columns, int rows, T* to, int toStride)
+        where T : unmanaged
     {
         // Each row is the first sample repeated, a run copied from the plane, then the last sample repeated.
         int before = Math.Clamp(-left, 0, columns);
         int inside = Math.Clamp(width - left, before, columns) - before;
         for (int y = 0; y < rows; y++, to += toStride)
         {
-            byte* from = plane + (Math.Clamp(top + y, 0, height - 1) * stride);
-            new Span<byte>(to, before).Fill(from[0]);
+            T* from = plane + (Math.Clamp(top + y, 0, height - 1) * stride);
+            new Span<T>(to, before).Fill(from[0]);
             if (inside > 0)
             {
-                new ReadOnlySpan<byte>(from + left + before, inside).CopyTo(new Span<byte>(to + before, inside));
+                new ReadOnlySpan<T>(from + left + before, inside).CopyTo(new Span<T>(to + before, inside));
             }
 
-            new Span<byte>(to + before + inside, columns - before - inside).Fill(from[width - 1]);
+            new Span<T>(to + before + inside, columns - before - inside).Fill(from[width - 1]);
         }
     }
 }
