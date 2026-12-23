@@ -176,7 +176,7 @@ internal sealed partial class Av1FrameDecoder
                     throw new VideoDataException("AV1 frame refers to a reference frame that was not decoded.");
                 }
 
-                if (reference.BitDepth != s.BitDepth || reference.MonoChrome != s.MonoChrome)
+                if (reference.BitDepth != s.BitDepth || reference.MonoChrome != s.MonoChrome || reference.SubsamplingX != s.SubsamplingX)
                 {
                     throw new VideoDataException("An AV1 reference frame has a different sample format.");
                 }
@@ -842,7 +842,7 @@ internal sealed partial class Av1FrameDecoder
             }
 
             h.LoopRestorationSize[0] = 256 >> (2 - shift);
-            int uvShift = usesChroma ? (int)r.ReadBits(1) : 0;
+            int uvShift = usesChroma && Sequence.SubsamplingX != 0 && Sequence.SubsamplingY != 0 ? (int)r.ReadBits(1) : 0;
             h.LoopRestorationSize[1] = h.LoopRestorationSize[2] = h.LoopRestorationSize[0] >> uvShift;
         }
     }
@@ -1058,13 +1058,14 @@ internal sealed partial class Av1FrameDecoder
 
         g.NumYPoints = ReadPoints(ref r, 14, g.PointYValue, g.PointYScaling);
         g.ChromaScalingFromLuma = !s.MonoChrome && r.ReadBit();
-        if (!s.MonoChrome && !g.ChromaScalingFromLuma && g.NumYPoints != 0)
+        bool halved = s.SubsamplingX != 0;
+        if (!s.MonoChrome && !g.ChromaScalingFromLuma && !(halved && g.NumYPoints == 0))
         {
             g.NumCbPoints = ReadPoints(ref r, 10, g.PointCbValue, g.PointCbScaling);
             g.NumCrPoints = ReadPoints(ref r, 10, g.PointCrValue, g.PointCrScaling);
         }
 
-        if (g.NumCbPoints == 0 != (g.NumCrPoints == 0))
+        if (halved && g.NumCbPoints == 0 != (g.NumCrPoints == 0))
         {
             throw new VideoDataException("AV1 film grain must cover both chroma planes or neither.");
         }

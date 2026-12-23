@@ -55,13 +55,13 @@ internal sealed partial class Av1FrameDecoder
         VideoFrameFormat format = new(
             (h.FrameWidth + 127) & ~127,
             (h.FrameHeight + 127) & ~127,
-            s.MonoChrome ? ChromaSubsampling.Monochrome : ChromaSubsampling.Yuv420,
+            s.MonoChrome ? ChromaSubsampling.Monochrome : s.SubsamplingX == 0 ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420,
             s.BitDepth);
 
         if (_threads.Count > 1)
         {
             // Frames in flight hold up to four buffers each, so large pictures get fewer of them.
-            long bytes = (long)format.Width * format.Height * (s.BitDepth > 8 ? 3 : 2);
+            long bytes = (long)format.Width * format.Height * (s.BitDepth > 8 ? 3 : 2) * (s.SubsamplingX == 0 ? 2 : 1);
             _depth = (int)Math.Clamp(_options.MaxFrameMemory / ((s.FilmGrainParamsPresent ? 11 : 10) * bytes), 1, Math.Min(MaxDepth, 2 + (_threads.Count / 2)));
 
             // Frames that show nothing leave jobs behind without filling the output.
@@ -194,6 +194,7 @@ internal sealed partial class Av1FrameDecoder
         picture.RenderHeight = h.RenderHeight;
         picture.BitDepth = s.BitDepth;
         picture.MonoChrome = s.MonoChrome;
+        picture.SubsamplingX = s.SubsamplingX;
         picture.OrderHint = h.OrderHint;
         h.OrderHints.CopyTo(picture.SavedOrderHints, 0);
         h.GmParams.CopyTo(picture.GmParams, 0);

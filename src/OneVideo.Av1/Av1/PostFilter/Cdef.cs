@@ -180,12 +180,15 @@ internal static partial class Cdef
         PlaneView<T> currU = default, cdefU = default, currV = default, cdefV = default;
         if (numPlanes > 1)
         {
-            currU = new(currFrame, VideoPlane.U, miCols * 2, miRows * 2);
-            cdefU = new(cdefFrame, VideoPlane.U, miCols * 2, miRows * 2);
-            currV = new(currFrame, VideoPlane.V, miCols * 2, miRows * 2);
-            cdefV = new(cdefFrame, VideoPlane.V, miCols * 2, miRows * 2);
+            currU = new(currFrame, VideoPlane.U, miCols * (4 >> currFrame.Format.ChromaShiftX), miRows * (4 >> currFrame.Format.ChromaShiftY));
+            cdefU = new(cdefFrame, VideoPlane.U, miCols * (4 >> cdefFrame.Format.ChromaShiftX), miRows * (4 >> cdefFrame.Format.ChromaShiftY));
+            currV = new(currFrame, VideoPlane.V, miCols * (4 >> currFrame.Format.ChromaShiftX), miRows * (4 >> currFrame.Format.ChromaShiftY));
+            cdefV = new(cdefFrame, VideoPlane.V, miCols * (4 >> cdefFrame.Format.ChromaShiftX), miRows * (4 >> cdefFrame.Format.ChromaShiftY));
         }
 
+        // Samples of a chroma plane under one 4x4 luma block, and the width of an 8x8 block there.
+        int unit = 4 >> currFrame.Format.ChromaShiftX;
+        int size = 2 * unit;
         Span<int> block = stackalloc int[BlockStride * BlockStride];
         int rowEnd = Math.Min(miRows, (row64 + 1) * 16);
         for (int r = row64 * 16; r < rowEnd; r += 2)
@@ -197,8 +200,8 @@ internal static partial class Cdef
                 CopyBlock(currY, cdefY, c * 4, r * 4, 8);
                 if (numPlanes > 1)
                 {
-                    CopyBlock(currU, cdefU, c * 2, r * 2, 4);
-                    CopyBlock(currV, cdefV, c * 2, r * 2, 4);
+                    CopyBlock(currU, cdefU, c * unit, r * unit, size);
+                    CopyBlock(currV, cdefV, c * unit, r * unit, size);
                 }
 
                 if (idx == -1)
@@ -235,12 +238,12 @@ internal static partial class Cdef
 
                 priStr = p.CdefUvPriStrength.Span[idx] << coeffShift;
                 secStr = p.CdefUvSecStrength.Span[idx] << coeffShift;
-                dir = priStr == 0 ? 0 : yDir; // Cdef_Uv_Dir is the identity for 4:2:0.
+                dir = priStr == 0 ? 0 : yDir; // Cdef_Uv_Dir is the identity for 4:2:0 and 4:4:4.
                 int damping = p.CdefDamping + coeffShift - 1;
-                LoadBlock(currU, block, c * 2, r * 2, 4);
-                FilterBlock(block, cdefU, c * 2, r * 2, 4, priStr, secStr, damping, dir, coeffShift);
-                LoadBlock(currV, block, c * 2, r * 2, 4);
-                FilterBlock(block, cdefV, c * 2, r * 2, 4, priStr, secStr, damping, dir, coeffShift);
+                LoadBlock(currU, block, c * unit, r * unit, size);
+                FilterBlock(block, cdefU, c * unit, r * unit, size, priStr, secStr, damping, dir, coeffShift);
+                LoadBlock(currV, block, c * unit, r * unit, size);
+                FilterBlock(block, cdefV, c * unit, r * unit, size, priStr, secStr, damping, dir, coeffShift);
             }
         }
     }

@@ -7,9 +7,9 @@ internal sealed class TestFrames : IDisposable
 {
     private readonly VideoFramePool _pool = new();
 
-    public VideoFrame Rent(int width, int height, int depth = 8, bool mono = false, int border = 16) =>
+    public VideoFrame Rent(int width, int height, int depth = 8, bool mono = false, int border = 16, bool full = false) =>
         _pool.Rent(new VideoFrameFormat(
-            width, height, mono ? ChromaSubsampling.Monochrome : ChromaSubsampling.Yuv420, depth, border));
+            width, height, mono ? ChromaSubsampling.Monochrome : full ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420, depth, border));
 
     public void Dispose() => _pool.Dispose();
 
@@ -66,7 +66,7 @@ internal sealed class TestFrames : IDisposable
     {
         for (int plane = 0; plane < Planes(expected); plane++)
         {
-            int sub = plane == 0 ? 0 : 1;
+            int sub = plane == 0 ? 0 : expected.Format.ChromaShiftX;
             for (int y = 0; y < (height + sub) >> sub; y++)
             {
                 for (int x = 0; x < (width + sub) >> sub; x++)

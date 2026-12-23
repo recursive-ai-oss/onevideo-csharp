@@ -149,7 +149,7 @@ internal sealed partial class Av1FrameDecoder
         {
             if (unit.Stage == Av1Stage.PrepareGrain)
             {
-                job.Filter.Prepare(job.Parameters, job.Source.Format.BitDepth, job.Source.Format.Subsampling == ChromaSubsampling.Monochrome);
+                job.Filter.Prepare(job.Parameters, job.Source.Format.BitDepth, job.Source.Format.Subsampling);
             }
             else
             {

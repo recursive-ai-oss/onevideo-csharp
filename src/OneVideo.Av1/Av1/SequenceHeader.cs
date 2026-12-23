@@ -65,9 +65,9 @@ internal sealed class SequenceHeader
         SequenceHeader s = new();
         BitReader r = new(data);
         s.SeqProfile = (int)r.ReadBits(3);
-        if (s.SeqProfile != 0)
+        if (s.SeqProfile > 1)
         {
-            throw new UnsupportedVideoException(s.SeqProfile == 1 ? "AV1 High profile" : s.SeqProfile == 2 ? "AV1 Professional profile" : "AV1 reserved profile");
+            throw new UnsupportedVideoException(s.SeqProfile == 2 ? "AV1 Professional profile (4:2:2 and 12-bit)" : "AV1 reserved profile");
         }
 
         s.StillPicture = r.ReadBit();
@@ -184,7 +184,7 @@ internal sealed class SequenceHeader
         // color_config()
         bool highBitDepth = r.ReadBit();
         s.BitDepth = highBitDepth ? 10 : 8;
-        s.MonoChrome = r.ReadBit();
+        s.MonoChrome = s.SeqProfile != 1 && r.ReadBit();
         s.ColorPrimaries = s.TransferCharacteristics = s.MatrixCoefficients = 2;
         if (r.ReadBit())
         {
@@ -193,20 +193,33 @@ internal sealed class SequenceHeader
             s.MatrixCoefficients = (int)r.ReadBits(8);
         }
 
-        s.SubsamplingX = s.SubsamplingY = 1;
+        // Main profile is 4:2:0 or monochrome, High profile 4:4:4.
+        s.SubsamplingX = s.SubsamplingY = s.SeqProfile == 1 ? 0 : 1;
         if (s.MonoChrome)
         {
             s.ColorRange = r.ReadBit();
         }
         else
         {
+            // sRGB stored as G, B and R planes: full range, and nothing about it is coded.
             if (s.ColorPrimaries == 1 && s.TransferCharacteristics == 13 && s.MatrixCoefficients == 0)
             {
-                throw new VideoDataException("AV1 Main profile cannot carry 4:4:4 RGB.");
+                if (s.SeqProfile != 1)
+                {
+                    throw new VideoDataException("AV1 Main profile cannot carry 4:4:4 RGB.");
+                }
+
+                s.ColorRange = true;
+            }
+            else
+            {
+                s.ColorRange = r.ReadBit();
+                if (s.SeqProfile == 0)
+                {
+                    s.ChromaSamplePosition = (int)r.ReadBits(2);
+                }
             }
 
-            s.ColorRange = r.ReadBit();
-            s.ChromaSamplePosition = (int)r.ReadBits(2);
             s.SeparateUvDeltaQ = r.ReadBit();
         }
 
