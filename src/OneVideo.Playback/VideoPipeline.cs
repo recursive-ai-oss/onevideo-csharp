@@ -293,6 +293,7 @@ internal sealed class VideoPipeline : IDisposable
             _candidate?.Dispose();
             _candidate = null;
             _prerolling = _workingPrecision == SeekPrecision.Exact;
+            SkipToTarget();
             _needKeyframe = true;
             _havePacket = false;
             _draining = false;
@@ -489,6 +490,7 @@ internal sealed class VideoPipeline : IDisposable
     private bool Resume()
     {
         _decoder.Flush();
+        SkipToTarget();
         VideoPacket packet = _feed.Current;
         if (packet.IsKeyframe && !(_lastPushed >= packet.Timestamp))
         {
@@ -600,6 +602,16 @@ internal sealed class VideoPipeline : IDisposable
         }
 
         _needKeyframe = true;
+        SkipToTarget();
+    }
+
+    // While finding an exact frame the decoder need only give the last of those before it. Flushing cancels that.
+    private void SkipToTarget()
+    {
+        if (_prerolling && _workingPrecision == SeekPrecision.Exact)
+        {
+            _decoder.SkipTo(_workingTarget);
+        }
     }
 
     private void Finish()
