@@ -116,18 +116,18 @@ internal static partial class InverseTransform
                 {
                     for (int x = 0; x < w; x += 16)
                     {
-                        Vector128.SubtractSaturate(Vector128.AddSaturate(Vector128.LoadUnsafe(ref row, (nuint)x), up), down).StoreUnsafe(ref row, (nuint)x);
+                        Saturate(Vector128.LoadUnsafe(ref row, (nuint)x), up, down).StoreUnsafe(ref row, (nuint)x);
                     }
                 }
                 else if (w == 8)
                 {
                     Vector128<byte> held = Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref row)).AsByte();
-                    Unsafe.WriteUnaligned(ref row, Vector128.SubtractSaturate(Vector128.AddSaturate(held, up), down).AsUInt64().ToScalar());
+                    Unsafe.WriteUnaligned(ref row, Saturate(held, up, down).AsUInt64().ToScalar());
                 }
                 else
                 {
                     Vector128<byte> held = Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<uint>(ref row)).AsByte();
-                    Unsafe.WriteUnaligned(ref row, Vector128.SubtractSaturate(Vector128.AddSaturate(held, up), down).AsUInt32().ToScalar());
+                    Unsafe.WriteUnaligned(ref row, Saturate(held, up, down).AsUInt32().ToScalar());
                 }
             }
 
@@ -155,6 +155,18 @@ internal static partial class InverseTransform
                 Unsafe.WriteUnaligned(ref at, sum.AsUInt64().ToScalar());
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> Saturate(Vector128<byte> samples, Vector128<byte> up, Vector128<byte> down)
+    {
+#if NET9_0_OR_GREATER
+        return Vector128.SubtractSaturate(Vector128.AddSaturate(samples, up), down);
+#else
+        // Saturating arithmetic is not portable before .NET 9: a sum stops at 255 and a difference at 0.
+        Vector128<byte> sum = Vector128.Min(samples, ~up) + up;
+        return Vector128.Max(sum, down) - down;
+#endif
     }
 
     // destination[c * destinationStride + r] = source[r * sourceStride + c], for r below rows and c below columns, both

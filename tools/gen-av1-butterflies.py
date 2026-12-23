@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/OneVideo/Av1/Kernels/Av1Butterflies.cs: the butterfly steps of AV1 specification 7.13.2 as straight-line code.
+"""Writes src/OneVideo.Av1/Av1/Kernels/Av1Butterflies.cs: the butterfly steps of AV1 specification 7.13.2 as straight-line code.
 
     python3 tools/gen-av1-butterflies.py
 
