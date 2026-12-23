@@ -162,7 +162,8 @@ public sealed class VideoColorConverter
     {
         VideoPlaneLayout layout = frame.GetLayout(plane);
         int bytes = frame.Format.BytesPerSample;
-        byte* start = (byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref MemoryMarshal.GetReference(frame.PlaneBytes(plane)));
+        byte* start = (byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref MemoryMarshal.GetReference(
+            bytes == 1 ? frame.GetPlane(plane) : MemoryMarshal.AsBytes(frame.GetPlane16(plane))));
         return new PlanePointer(start + ((long)layout.Origin * bytes), (long)layout.Stride * bytes);
     }
 
