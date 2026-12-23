@@ -210,7 +210,7 @@ internal sealed partial class TileDecoder
         Span<TPixel> dst = frame[((y * stride) + x)..];
         if (plane == 0 && _useFilterIntra)
         {
-            IntraPrediction.Recursive(dst, stride, _above, _left, w, h, _filterIntraMode, _bitDepth);
+            IntraPrediction.Recursive(dst, stride, _above, _left, w, h, _filterIntraMode, _bitDepth, _vectorBits);
         }
         else if (mode >= VPred && mode <= D67Pred)
         {
@@ -223,11 +223,11 @@ internal sealed partial class TileDecoder
             }
 
             IntraPrediction.Directional(
-                dst, stride, _above, _left, w, h, angle, haveLeft, haveAbove, _seq.EnableIntraEdgeFilter, filterType, maxX - x + 1, maxY - y + 1, _bitDepth);
+                dst, stride, _above, _left, w, h, angle, haveLeft, haveAbove, _seq.EnableIntraEdgeFilter, filterType, maxX - x + 1, maxY - y + 1, _bitDepth, _vectorBits);
         }
         else if (mode == SmoothPred || mode == SmoothVPred || mode == SmoothHPred)
         {
-            IntraPrediction.Smooth(dst, stride, above, left, mode, log2W, log2H);
+            IntraPrediction.Smooth(dst, stride, above, left, mode, log2W, log2H, _vectorBits);
         }
         else if (mode == DcPred)
         {
@@ -235,7 +235,7 @@ internal sealed partial class TileDecoder
         }
         else
         {
-            IntraPrediction.Paeth(dst, stride, above, left, corner, w, h);
+            IntraPrediction.Paeth(dst, stride, above, left, corner, w, h, _vectorBits);
         }
     }
 

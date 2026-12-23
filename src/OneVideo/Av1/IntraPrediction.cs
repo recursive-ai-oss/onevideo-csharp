@@ -1,19 +1,39 @@
 using System.Numerics;
+using RecursiveAI.OneVideo.Av1.Kernels;
 using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>
 /// The intra prediction processes of section 7.11.2. The edge arrays <c>aboveRow</c> and <c>leftCol</c> hold index
-/// <c>i</c> of the specification's arrays at <c>i + Edge</c>.
+/// <c>i</c> of the specification's arrays at <c>i + Edge</c>. <c>vectorBits</c> is the width of the vector forms, or 0 for
+/// the scalar code that follows the specification.
 /// </summary>
-internal static class IntraPrediction
+internal static partial class IntraPrediction
 {
     private const int Edge = 16;
 
-    public static void Paeth<TPixel>(Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int corner, int w, int h)
+    public static void Paeth<TPixel>(Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int corner, int w, int h, int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
+        if (vectorBits != 0)
+        {
+            if (w >= 16 && vectorBits >= 512)
+            {
+                PaethVector<Av1IntLanes512, TPixel>(dst, stride, above, left, corner, w, h);
+            }
+            else if (w >= 8 && vectorBits >= 256)
+            {
+                PaethVector<Av1IntLanes256, TPixel>(dst, stride, above, left, corner, w, h);
+            }
+            else
+            {
+                PaethVector<Av1IntLanes128, TPixel>(dst, stride, above, left, corner, w, h);
+            }
+
+            return;
+        }
+
         for (int i = 0; i < h; i++)
         {
             for (int j = 0; j < w; j++)
@@ -28,7 +48,7 @@ internal static class IntraPrediction
         }
     }
 
-    public static void Recursive<TPixel>(Span<TPixel> dst, int stride, int[] aboveRow, int[] leftCol, int w, int h, int mode, int bitDepth)
+    public static void Recursive<TPixel>(Span<TPixel> dst, int stride, int[] aboveRow, int[] leftCol, int w, int h, int mode, int bitDepth, int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         Span<int> p = stackalloc int[7];
@@ -63,6 +83,22 @@ internal static class IntraPrediction
                     {
                         p[i] = int.CreateTruncating(dst[(((i2 << 1) + i - 5) * stride) + (j4 << 2) - 1]);
                     }
+                }
+
+                if (vectorBits != 0)
+                {
+                    Span<TPixel> top = dst.Slice(((i2 << 1) * stride) + (j4 << 2), 4);
+                    Span<TPixel> bottom = dst.Slice((((i2 << 1) + 1) * stride) + (j4 << 2), 4);
+                    if (vectorBits >= 256)
+                    {
+                        FilterPiece<Av1IntLanes256, TPixel>(top, bottom, p, mode, max);
+                    }
+                    else
+                    {
+                        FilterPiece<Av1IntLanes128, TPixel>(top, bottom, p, mode, max);
+                    }
+
+                    continue;
                 }
 
                 for (int n = 0; n < 8; n++)
@@ -123,11 +159,29 @@ internal static class IntraPrediction
         _ => T.SmWeights64,
     };
 
-    public static void Smooth<TPixel>(Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int mode, int log2W, int log2H)
+    public static void Smooth<TPixel>(Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int mode, int log2W, int log2H, int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         int w = 1 << log2W;
         int h = 1 << log2H;
+        if (vectorBits != 0)
+        {
+            if (w >= 16 && vectorBits >= 512)
+            {
+                SmoothVector<Av1IntLanes512, TPixel>(dst, stride, above, left, mode, w, h);
+            }
+            else if (w >= 8 && vectorBits >= 256)
+            {
+                SmoothVector<Av1IntLanes256, TPixel>(dst, stride, above, left, mode, w, h);
+            }
+            else
+            {
+                SmoothVector<Av1IntLanes128, TPixel>(dst, stride, above, left, mode, w, h);
+            }
+
+            return;
+        }
+
         ReadOnlySpan<byte> wx = SmoothWeights(log2W);
         ReadOnlySpan<byte> wy = SmoothWeights(log2H);
         for (int i = 0; i < h; i++)
@@ -169,7 +223,8 @@ internal static class IntraPrediction
         int filterType,
         int columnsInFrame,
         int rowsInFrame,
-        int bitDepth)
+        int bitDepth,
+        int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         int upsampleAbove = 0;
@@ -227,6 +282,64 @@ internal static class IntraPrediction
         else if (angle > 180)
         {
             dy = T.DrIntraDerivative[270 - angle];
+        }
+
+        // Upsampled edges are read two apart, which only small blocks do; they stay scalar where the step is along the row.
+        if (vectorBits != 0)
+        {
+            if (angle < 90 && upsampleAbove == 0)
+            {
+                if (w >= 16 && vectorBits >= 512)
+                {
+                    DirectionalAbove<Av1IntLanes512, TPixel>(dst, stride, aboveRow, w, h, dx);
+                }
+                else if (w >= 8 && vectorBits >= 256)
+                {
+                    DirectionalAbove<Av1IntLanes256, TPixel>(dst, stride, aboveRow, w, h, dx);
+                }
+                else
+                {
+                    DirectionalAbove<Av1IntLanes128, TPixel>(dst, stride, aboveRow, w, h, dx);
+                }
+
+                return;
+            }
+
+            if (angle > 90 && angle < 180 && upsampleAbove == 0)
+            {
+                if (w >= 16 && vectorBits >= 512)
+                {
+                    DirectionalBoth<Av1IntLanes512, TPixel>(dst, stride, aboveRow, leftCol, w, h, dx, dy, upsampleLeft);
+                }
+                else if (w >= 8 && vectorBits >= 256)
+                {
+                    DirectionalBoth<Av1IntLanes256, TPixel>(dst, stride, aboveRow, leftCol, w, h, dx, dy, upsampleLeft);
+                }
+                else
+                {
+                    DirectionalBoth<Av1IntLanes128, TPixel>(dst, stride, aboveRow, leftCol, w, h, dx, dy, upsampleLeft);
+                }
+
+                return;
+            }
+
+            if (angle > 180 && upsampleLeft == 0)
+            {
+                if (h >= 16 && vectorBits >= 512)
+                {
+                    DirectionalLeft<Av1IntLanes512, TPixel>(dst, stride, leftCol, w, h, dy);
+                }
+                else if (h >= 8 && vectorBits >= 256)
+                {
+                    DirectionalLeft<Av1IntLanes256, TPixel>(dst, stride, leftCol, w, h, dy);
+                }
+                else
+                {
+                    DirectionalLeft<Av1IntLanes128, TPixel>(dst, stride, leftCol, w, h, dy);
+                }
+
+                return;
+            }
         }
 
         for (int i = 0; i < h; i++)
