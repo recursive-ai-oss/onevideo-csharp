@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using OneAudio;
+using OneAudio.Mp3;
 using RecursiveAI.OneMedia;
 using RecursiveAI.OneMedia.Audio;
 using RecursiveAI.OneMedia.Matroska;
@@ -245,9 +246,15 @@ internal sealed class FileAudioFeed : IAudioFeed
     }
 
     // Where the first frame the decoder delivers belongs on the timeline. That is not where the first packet is when the
-    // decoder trims the encoder's delay off the front (AAC, Opus), or when the first packet only primes it (Vorbis).
+    // decoder trims the encoder's delay off the front (AAC, MP3, Opus), or when the first packet only primes it (Vorbis).
     private static TimeSpan SoundStart(MediaFile file, MediaTrack track, bool media)
     {
+        // An MP3 file's decoder trims what its own header says, and starts where the file does.
+        if (file.Format == MediaFormatId.MpegAudio && track.Codec == RecursiveAI.OneMedia.CodecId.Mp3)
+        {
+            return TimeSpan.Zero;
+        }
+
         IDemuxer demuxer = file.Demuxer!;
         if (!demuxer.TryReadPacket(out var packet))
         {
@@ -271,7 +278,7 @@ internal sealed class FileAudioFeed : IAudioFeed
             return start + TimeSpan.FromSeconds(preSkip / 48000.0);
         }
 
-        bool delayed = !media && track.Codec == RecursiveAI.OneMedia.CodecId.Aac;
+        bool delayed = !media && (track.Codec == RecursiveAI.OneMedia.CodecId.Aac || track.Codec == RecursiveAI.OneMedia.CodecId.Mp3);
         return delayed && track.Edit.Priming.IsKnown ? start + track.Edit.Priming.ToTimeSpan() : start;
     }
 
@@ -281,9 +288,20 @@ internal sealed class FileAudioFeed : IAudioFeed
         Only(_file, _trackIndex);
         MediaTrack track = _file.Tracks[_trackIndex];
 
+        // WAVE and MP3 files are read by OneAudio's own readers, which seek to the sample.
         if (_source is not null && _file.Format == MediaFormatId.Wav)
         {
             return WavDecoder.Open(new SourceStream(_source));
+        }
+
+        if (_source is not null && _file.Format == MediaFormatId.MpegAudio && track.Codec == RecursiveAI.OneMedia.CodecId.Mp3)
+        {
+            return Mp3Decoder.Open(new SourceStream(_source), new AudioLimits());
+        }
+
+        if (track.Codec == RecursiveAI.OneMedia.CodecId.Mp3 && _file.Format != MediaFormatId.MpegAudio)
+        {
+            return Mp3Codec.Instance.CreateDecoder(new Mp3PacketSource(_file.Demuxer!, track, ownsDemuxer: false), new AudioLimits());
         }
 
         return _media ? SourceAudioFeed.OpenDecoder(_file.Demuxer!, track) : _file.Decode(track);

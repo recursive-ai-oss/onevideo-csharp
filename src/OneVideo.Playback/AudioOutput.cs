@@ -17,26 +17,13 @@ internal sealed class AudioOutput : IDisposable
     private long _abandoned; // device frames that went down with a lost stream
     private long _inFlight; // as last seen on a working device
     private long _losses;
+    private bool _unusable; // the device cannot be started at all
 
     public AudioOutput(AudioPipeline pipeline, IAudioDeviceBackend? backend, TimeProvider clock)
     {
         _pipeline = pipeline;
         _clock = clock;
-        Device = AudioOutputDevice.Open(Render, new DeviceStreamOptions { SampleRate = AudioPipeline.OutputRate, Channels = 2 }, backend ?? SilentInBrowser());
-    }
-
-    // The system's audio backend starts a thread for its device, which a browser cannot do. A manual backend with no devices
-    // starts none and reads as having no device, so playback runs silently on the clock. A host can pass its own.
-    private static ManualBackend? SilentInBrowser()
-    {
-        if (!OperatingSystem.IsBrowser())
-        {
-            return null;
-        }
-
-        var backend = new ManualBackend();
-        backend.SetDevices([]);
-        return backend;
+        Device = AudioOutputDevice.Open(Render, new DeviceStreamOptions { SampleRate = AudioPipeline.OutputRate, Channels = 2 }, backend);
     }
 
     public AudioOutputDevice Device { get; }
@@ -58,7 +45,15 @@ internal sealed class AudioOutput : IDisposable
         if (!Started)
         {
             Started = true;
-            Device.Start();
+            try
+            {
+                Device.Start();
+            }
+            catch (PlatformNotSupportedException)
+            {
+                // A browser cannot start the system backend's thread: playback runs silently on the clock.
+                _unusable = true;
+            }
         }
     }
 
@@ -90,7 +85,7 @@ internal sealed class AudioOutput : IDisposable
         }
 
         _losses = counters.DeviceLosses;
-        return Started && Device.State == DeviceState.NoDevice;
+        return Started && (_unusable || Device.State == DeviceState.NoDevice);
     }
 
     /// <summary>The media time now being heard, or null while it is not moving.</summary>

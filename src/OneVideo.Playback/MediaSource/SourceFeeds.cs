@@ -1,6 +1,5 @@
 using OneAudio;
 using OneAudio.Aac;
-using OneAudio.Mp3;
 using RecursiveAI.OneMedia;
 using RecursiveAI.OneMedia.Audio;
 
@@ -293,6 +292,12 @@ internal sealed class SourceAudioFeed : IAudioFeed
         _position += frames;
         if (frames == 0)
         {
+            // What has merely not arrived yet carries on where this left off, in the same decoder.
+            if (_position > _openedAt && _packets is { Starved: true })
+            {
+                return FeedStatus.Waiting;
+            }
+
             Finish();
         }
         else
@@ -387,8 +392,6 @@ internal sealed class SourceAudioFeed : IAudioFeed
     // The decoder has given all it will.
     private void Finish()
     {
-        // OneAudio's Opus and Vorbis decoders stay ended once their source has returned false (still so in 1.9.1), so a
-        // decoder is never resumed: the next data gets a new one.
         Close();
         _discard = 0;
         if (_position > _openedAt)
@@ -468,7 +471,7 @@ internal sealed class SourceAudioFeed : IAudioFeed
         try
         {
             IAudioDecoder decoder = (_source.Options.AudioDecoder ?? OpenDecoder)(packets, packets.Track);
-            _decoder = new StereoDecoder(decoder);
+            _decoder = new StereoDecoder(decoder, () => packets.Starved);
             _packets = packets;
         }
         catch (Exception e) when (e is AudioFormatException and not UnsupportedAudioFormatException or InvalidDataException)
@@ -489,13 +492,10 @@ internal sealed class SourceAudioFeed : IAudioFeed
 
     internal static IAudioDecoder OpenDecoder(IDemuxer demuxer, MediaTrack track)
     {
-        // MP3 is decoded from a stream of bytes, and its frames are one.
-        if (track.Codec == RecursiveAI.OneMedia.CodecId.Mp3)
-        {
-            return Mp3Decoder.Open(new PacketStream(demuxer), new AudioLimits());
-        }
-
-        var source = new UntrimmedPacketSource(MediaTrackPacketSource.Create(demuxer, track));
+        IPacketSource packets = track.Codec == RecursiveAI.OneMedia.CodecId.Mp3
+            ? new Mp3PacketSource(demuxer, track, ownsDemuxer: false)
+            : MediaTrackPacketSource.Create(demuxer, track);
+        var source = new UntrimmedPacketSource(packets);
         return MediaAudioExtensions.CreateRegistry().GetCodec(source.Codec).CreateDecoder(source, new AudioLimits());
     }
 
@@ -684,78 +684,23 @@ internal sealed class SourceAudioFeed : IAudioFeed
             return _buffer[index + 1];
         }
 
+        /// <summary>There is nothing after what was last given, yet: a later read may find more.</summary>
+        public bool Starved
+        {
+            get
+            {
+                lock (_source.Gate)
+                {
+                    return _previous is { } last && _cut is null && !last.Cut && _source.ReadyState != MediaSourceReadyState.Ended
+                        && _buffer.IndexOf(last) == _buffer.Count - 1;
+                }
+            }
+        }
+
         public MediaTime Seek(MediaTime target, SeekMode mode = SeekMode.PreviousKeyframe) => throw new NotSupportedException();
 
         public void Dispose()
         {
-        }
-    }
-
-    /// <summary>The packets' bytes end to end.</summary>
-    private sealed class PacketStream(IDemuxer demuxer) : Stream
-    {
-        private byte[] _data = new byte[2048];
-        private int _start;
-        private int _end;
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            if (_start == _end)
-            {
-                if (!demuxer.TryReadPacket(out RecursiveAI.OneMedia.PacketView packet))
-                {
-                    return 0;
-                }
-
-                if (packet.Data.Length > _data.Length)
-                {
-                    _data = new byte[Math.Max(packet.Data.Length, 2 * _data.Length)];
-                }
-
-                packet.Data.CopyTo(_data);
-                (_start, _end) = (0, packet.Data.Length);
-            }
-
-            int length = Math.Min(buffer.Length, _end - _start);
-            _data.AsSpan(_start, length).CopyTo(buffer);
-            _start += length;
-            return length;
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                demuxer.Dispose();
-            }
-
-            base.Dispose(disposing);
         }
     }
 
