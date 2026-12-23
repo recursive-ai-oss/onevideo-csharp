@@ -89,9 +89,12 @@ printf 'pcm.!default { type %s }\nctl.!default { type %s }\n' "${ALSA_PLUGIN:-pi
 # The server, as a script of its own so that SoundCheck can start it again after killing it.
 cat >"$private/start-server" <<'EOF'
 : >"$private/pids"
+# The other two give up if PipeWire is not listening yet. A killed server leaves its socket behind.
+rm -f "$XDG_RUNTIME_DIR/pipewire-0"
 for daemon in pipewire wireplumber pipewire-pulse; do
     $daemon >>"$private/server.log" 2>&1 &
     echo $! >>"$private/pids"
+    for _ in $(seq 300); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.1; done
 done
 for _ in $(seq 100); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
 pactl load-module module-null-sink sink_name=nullsink rate=48000 channels=2 >/dev/null
