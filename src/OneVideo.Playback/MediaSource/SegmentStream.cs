@@ -26,6 +26,9 @@ internal interface ISegmentStream : IDisposable
     /// <summary>The packet, after <see cref="Read"/> returned one; valid until the next call.</summary>
     PacketView Current { get; }
 
+    /// <summary>The alpha plane that comes with the current packet, or nothing.</summary>
+    ReadOnlySpan<byte> Alpha => default;
+
     /// <summary>Copies bytes to the end of the stream; they may be split anywhere.</summary>
     void Append(ReadOnlySpan<byte> data);
 

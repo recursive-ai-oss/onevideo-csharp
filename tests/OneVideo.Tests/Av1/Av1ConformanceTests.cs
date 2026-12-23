@@ -173,7 +173,7 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
         }
     }
 
-    private static IEnumerable<TestPacket> Packets(string path)
+    internal static IEnumerable<TestPacket> Packets(string path)
     {
         if (path.EndsWith(".ivf", StringComparison.Ordinal))
         {

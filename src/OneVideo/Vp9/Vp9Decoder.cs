@@ -331,6 +331,7 @@ internal sealed partial class Vp9Decoder : IVideoDecoder, IDecodeWork<Vp9Unit>
             probabilities.Reset();
         }
 
+        _parse.Forget();
         _lastWidth = 0;
         _lastHeight = 0;
         _lastShown = false;

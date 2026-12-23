@@ -184,6 +184,16 @@ public sealed class VideoFrame : IDisposable
         IsCorrupt = false;
         FieldOrder = VideoFieldOrder.Progressive;
         VideoFramePool.ComputeLayout(format, _planes, _offsets);
+        if (_pool.Guarded)
+        {
+            for (int i = 0, guards = 0; i < 4; i++)
+            {
+                if (format.HasPlane((VideoPlane)i))
+                {
+                    _offsets[i] += ++guards * FrameGuard.Size;
+                }
+            }
+        }
     }
 
     internal void CopyPropertiesFrom(VideoFrame other)

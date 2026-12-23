@@ -172,6 +172,9 @@ internal sealed class Av1Output
     /// <summary>A key frame: after an error, decoding can go on from here.</summary>
     public bool StartsAfresh;
 
+    /// <summary>Which packet it came in.</summary>
+    public long Packet;
+
     public TimeSpan Timestamp;
     public TimeSpan Duration;
     public FilmGrainParams Grain;

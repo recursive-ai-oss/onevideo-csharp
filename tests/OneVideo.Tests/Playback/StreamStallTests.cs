@@ -24,7 +24,7 @@ public class StreamStallTests
         MediaPlayer player = rig.Player;
         player.Open(stream);
         Task play = player.Play();
-        UntilStalled(rig);
+        UntilStalled(rig, stream);
         Assert.True(play.IsCompletedSuccessfully);
         Assert.Equal(MediaReadyState.HaveCurrentData, player.ReadyState);
         Assert.False(player.Paused);
@@ -60,7 +60,7 @@ public class StreamStallTests
         MediaPlayer player = rig.Player;
         player.Open(stream);
         _ = player.Play();
-        UntilStalled(rig);
+        UntilStalled(rig, stream);
 
         rig.Events.Clear();
         player.Seek(TimeSpan.FromSeconds(6));
@@ -91,7 +91,7 @@ public class StreamStallTests
         var rig = new Rig(threads: true);
         rig.Player.Open(stream);
         _ = rig.Player.Play();
-        UntilStalled(rig);
+        UntilStalled(rig, stream);
 
         var watch = Stopwatch.StartNew();
         rig.Player.Seek(TimeSpan.FromSeconds(1));
@@ -137,7 +137,7 @@ public class StreamStallTests
         using var rig = new Rig(threads: true);
         rig.Player.Open(stream);
         _ = rig.Player.Play();
-        UntilStalled(rig);
+        UntilStalled(rig, stream);
         TimeSpan held = rig.Player.CurrentTime;
         Run(rig, 1000);
         Assert.Equal(held, rig.Player.CurrentTime);
@@ -177,7 +177,7 @@ public class StreamStallTests
         using var rig = new Rig(threads: true);
         rig.Player.Open(stream);
         _ = rig.Player.Play();
-        UntilStalled(rig);
+        UntilStalled(rig, stream);
         stream.Break();
         Until(rig, () => rig.Player.Error is not null);
         Assert.Equal(MediaErrorCode.Network, rig.Player.Error!.Code);
@@ -186,11 +186,14 @@ public class StreamStallTests
     // Time on the manual clock, with a little real time in each step for the decoding threads.
     private static void Run(Rig rig, int milliseconds) => rig.Run(milliseconds, static () => Thread.Sleep(2));
 
-    // Playing, and then run out of data.
-    private static void UntilStalled(Rig rig)
+    // Playing, and then out of data: the stream is being waited on and playback has had time to use up what it had. A
+    // decoding thread that is merely slow lowers the state too, for a moment.
+    private static void UntilStalled(Rig rig, StallingStream stream)
     {
         Until(rig, () => rig.Events.Contains(MediaPlayerEvent.Playing));
-        Until(rig, () => rig.Player.ReadyState < MediaReadyState.HaveFutureData);
+        Until(rig, () => stream.Reading && rig.Player.ReadyState < MediaReadyState.HaveFutureData);
+        Run(rig, 500);
+        Assert.True(rig.Player.ReadyState < MediaReadyState.HaveFutureData);
     }
 
     private static void Until(Rig rig, Func<bool> done)

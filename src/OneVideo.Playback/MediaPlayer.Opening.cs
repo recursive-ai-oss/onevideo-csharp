@@ -21,7 +21,7 @@ public sealed partial class MediaPlayer
             file = MediaFile.Open(source, options: options);
             MediaTrack? videoTrack = file.Video;
             MediaTrack? audioTrack = withAudio ? file.Audio : null;
-            TimeSpan? duration = file.Duration;
+            TimeSpan? duration = PresentedDuration(file);
             if (videoTrack is not null)
             {
                 video = new FileVideoFeed(file, videoTrack);
@@ -29,8 +29,14 @@ public sealed partial class MediaPlayer
             }
 
             // Audio reads through its own demuxer.
-            FileAudioFeed? audio = audioTrack is null ? null
-                : new FileAudioFeed(() => MediaFile.Open(source, options: options), audioTrack.Index, source);
+            IAudioFeed? audio = null;
+            if (audioTrack is not null)
+            {
+                EditMap? edits = EditMap.Create(audioTrack) is { IsCut: true } cut ? cut : null;
+                audio = new FileAudioFeed(() => MediaFile.Open(source, options: options), audioTrack.Index, source, media: edits is not null);
+                audio = edits is null ? audio : new EditedAudioFeed(audio, edits);
+            }
+
             return new Loaded(video, audio, duration);
         }
         catch
@@ -42,6 +48,25 @@ public sealed partial class MediaPlayer
         {
             file?.Dispose();
         }
+    }
+
+    // An iTunes gapless tag says how much of the sound is heard, and leaves the movie header stating all of it: without an
+    // edit list to say otherwise, such a file is as long as its longest track.
+    private static TimeSpan? PresentedDuration(MediaFile file)
+    {
+        if (file.Audio is { Edit: { Edits: null or { Count: 0 } } edit, Duration.IsKnown: true } audio && file.Format == MediaFormatId.IsoBmff
+            && (edit.Priming is { IsKnown: true, Ticks: > 0 } || edit.EndPadding is { IsKnown: true, Ticks: > 0 }))
+        {
+            TimeSpan sound = audio.Duration.ToTimeSpan();
+            TimeSpan picture = file.Video is { Duration.IsKnown: true } video ? video.Duration.ToTimeSpan() : default;
+            TimeSpan longest = picture > sound ? picture : sound;
+            if (longest > TimeSpan.Zero)
+            {
+                return longest;
+            }
+        }
+
+        return file.Duration;
     }
 
     private void Load(Func<IMediaSource> open)
@@ -141,7 +166,7 @@ public sealed partial class MediaPlayer
         }
     }
 
-    private sealed record Loaded(FileVideoFeed? Video, FileAudioFeed? Audio, TimeSpan? Duration)
+    private sealed record Loaded(FileVideoFeed? Video, IAudioFeed? Audio, TimeSpan? Duration)
     {
         public void Dispose()
         {

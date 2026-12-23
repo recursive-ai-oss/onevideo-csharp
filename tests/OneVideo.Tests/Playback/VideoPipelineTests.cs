@@ -146,6 +146,8 @@ public class VideoPipelineTests
 
         public VideoPacket Current => new(packets[_next - 1].Data, FakeVideoFeed.Time(_next - 1), default, _next == 1);
 
+        public bool IsHidden => false;
+
         public bool IsDisposable => false;
 
         public FeedStatus Next() => _next++ < packets.Count ? FeedStatus.Data : FeedStatus.Ended;

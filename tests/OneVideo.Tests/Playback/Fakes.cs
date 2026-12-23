@@ -26,6 +26,8 @@ internal sealed class FakeVideoFeed(int frames, int keyInterval = 30) : IVideoFe
 
     public VideoPacket Current => new(_packet.AsSpan(0, Damaged(_current) ? 3 : 4), Time(_current), Time(_current + 1) - Time(_current), _current % keyInterval == 0);
 
+    public bool IsHidden => false;
+
     public bool IsDisposable => false;
 
     public static TimeSpan Time(long frame) => new(frame * TimeSpan.TicksPerSecond / 30);

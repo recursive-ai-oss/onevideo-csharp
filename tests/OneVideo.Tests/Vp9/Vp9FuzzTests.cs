@@ -88,6 +88,80 @@ public sealed class Vp9FuzzTests
         }
     }
 
+    [Fact]
+    public void DamagedStreamsOnSeveralThreads()
+    {
+        List<(string, Func<IEnumerable<TestPacket>>)> streams =
+        [
+            ("alpha", () => Vp8.Vp8DecoderTests.WebM(Vp9Streams.Alpha)),
+            ("10-bit", () => Vp8.Vp8DecoderTests.WebM(Vp9Streams.Depth10)),
+            ("12-bit", () => Vp8.Vp8DecoderTests.WebM(Vp9Streams.Depth12)),
+        ];
+        string directory = Path.Combine(Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "", "vp9");
+        if (Directory.Exists(directory))
+        {
+            streams.AddRange(Directory.GetFiles(directory)
+                .Where(f => Path.GetExtension(f) is ".webm" or ".ivf").Order(StringComparer.Ordinal)
+                .Select(f => (Path.GetFileName(f), (Func<IEnumerable<TestPacket>>)(() => Vp9TestStreams.Packets(f)))));
+        }
+
+        Fuzzer.Run(new RecursiveAI.OneVideo.Vp9.Vp9DecoderFactory(), VideoCodec.Vp9, streams, 40);
+    }
+
+    // A blanked frame writes no motion vectors, so the next one reads what a flush has to have dropped.
+    [Fact]
+    public void AfterAFlushDamagedFramesDecodeAsOnANewDecoder()
+    {
+        List<TestPacket> packets = Vp9TestStreams.Load("vp90-2-02-size-18x16.webm");
+        byte[] before = [.. packets[1].Data];
+        Convert.FromHexString("8DCCAD936E").CopyTo(before, 15);
+        byte[] key = [.. packets[0].Data];
+        key[14] = 0xB3;
+        byte[] last = [.. packets[9].Data];
+        last.AsSpan(44, last.Length - 44 - 67).Clear();
+        using IVideoDecoder used = Vp9TestStreams.CreateDecoder(new VideoDecoderOptions { ThreadCount = 1 });
+        using IVideoDecoder fresh = Vp9TestStreams.CreateDecoder(new VideoDecoderOptions { ThreadCount = 1 });
+
+        Pictures(used, [packets[0].Data, before]);
+        used.Flush();
+        byte[][] after = [key, packets[4].Data, packets[5].Data, packets[6].Data, last];
+
+        Assert.Equal(Pictures(fresh, after), Pictures(used, after));
+    }
+
+    private static List<string> Pictures(IVideoDecoder decoder, byte[][] packets)
+    {
+        List<string> pictures = [];
+        foreach (byte[] data in packets)
+        {
+            try
+            {
+                Assert.True(decoder.TrySend(new VideoPacket(data, default)));
+            }
+            catch (VideoException)
+            {
+            }
+
+            try
+            {
+                while (decoder.TryReceive(out VideoFrame? frame))
+                {
+                    using (frame)
+                    {
+                        using MemoryStream bytes = new();
+                        ConformanceHarness.Write(frame, bytes);
+                        pictures.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes.ToArray())));
+                    }
+                }
+            }
+            catch (VideoException)
+            {
+            }
+        }
+
+        return pictures;
+    }
+
     private static int Setting(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : fallback;
 
