@@ -5,9 +5,11 @@
     <Project Path="samples/PlatformCheck/PlatformCheck.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/AndroidCodecSmoke/AndroidCodecSmoke.csproj" />
     <Project Path="tools/SoundCheck/SoundCheck.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/OneVideo.Android/OneVideo.Android.csproj" />
     <Project Path="src/OneVideo.Av1/OneVideo.Av1.csproj" />
     <Project Path="src/OneVideo/OneVideo.csproj" />
     <Project Path="src/OneVideo.H264/OneVideo.H264.csproj" />

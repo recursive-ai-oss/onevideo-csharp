@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="../../samples/PlatformCheck/Clips/*.ivf" Link="Android/Clips/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Av1/Data/*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Playback/Data/*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Playback/MediaSource/Data/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
@@ -23,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+    <ProjectReference Include="../../src/OneVideo.Android/OneVideo.Android.csproj" />
     <ProjectReference Include="../../src/OneVideo.H264/OneVideo.H264.csproj" />
     <ProjectReference Include="../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
   </ItemGroup>

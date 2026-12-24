@@ -175,6 +175,15 @@ internal sealed class Av1Output
     /// <summary>Which packet it came in.</summary>
     public long Packet;
 
+    /// <summary>The order the entries were made in: less than a frame's error entry means made before that frame.</summary>
+    public long Serial;
+
+    /// <summary>
+    /// A frame held back that a later one replaced while frames were still unchecked: given out only if one of them turns out
+    /// to be damaged.
+    /// </summary>
+    public bool Superseded;
+
     public TimeSpan Timestamp;
     public TimeSpan Duration;
     public FilmGrainParams Grain;

@@ -13,7 +13,7 @@ namespace RecursiveAI.OneVideo.Vp9;
 /// strength, one line to a 16-bit lane, which holds every value the filters form at 8 to 12 bits. Lines along a vertical edge
 /// are turned into lanes and back.
 /// </summary>
-internal static class Vp9LoopFilterKernels
+internal static partial class Vp9LoopFilterKernels
 {
     private static bool CanTurn => Sse2.IsSupported || AdvSimd.Arm64.IsSupported;
 

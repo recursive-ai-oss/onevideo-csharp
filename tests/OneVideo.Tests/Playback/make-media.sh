@@ -40,6 +40,11 @@ ffmpeg $q -ss 200 -t $length -i "$tos" \
     -f lavfi -i "$(noise 3)" -filter_complex '[0:v]scale=320:134,format=yuv420p[c];[c][1:v]alphamerge,fps=24[v]' \
     -map '[v]' -map 2:a -ac 2 -c:v libvpx -pix_fmt yuva420p -auto-alt-ref 0 -g 96 -b:v 500k -deadline good -cpu-used 4 -c:a libopus -b:a 96k "$out/vp8-alpha-opus.webm"
 
+ffmpeg $q -ss 200 -t $length -i "$tos" \
+    -f lavfi -i "color=black:size=320x134:rate=48:duration=$length,format=gray,geq=lum='clip((90-hypot(X-160-90*sin(T/3),Y-67))*16,0,255)'" \
+    -f lavfi -i "$(noise 3)" -filter_complex '[0:v]scale=320:134,format=yuv420p[c];[c][1:v]alphamerge,fps=24[v]' \
+    -map '[v]' -map 2:a -ac 2 -c:v libvpx-vp9 -pix_fmt yuva420p -auto-alt-ref 0 -g 96 -b:v 500k -deadline good -cpu-used 4 -c:a libopus -b:a 96k "$out/vp9-alpha-opus.webm"
+
 # Sound that starts a second and a half after the picture.
 late() {
     name=$1 seed=$2
@@ -51,12 +56,13 @@ late late-opus.webm 8 -c:a libopus -b:a 96k
 late late-vorbis.webm 9 -c:a libvorbis -q:a 3
 late late-aac.mkv 10 -c:a aac -b:a 128k
 
-for file in h264-aac.mp4 vp8-opus.webm vp8-vorbis.webm vp9-opus.webm vp9-aac.mp4 vp8-alpha-opus.webm late-opus.webm late-vorbis.webm late-aac.mkv av1-aac.mp4 av1-opus.webm av1-10-opus.mp4 av1-10-vorbis.webm; do
+for file in h264-aac.mp4 vp8-opus.webm vp8-vorbis.webm vp9-opus.webm vp9-aac.mp4 vp8-alpha-opus.webm vp9-alpha-opus.webm late-opus.webm late-vorbis.webm late-aac.mkv av1-aac.mp4 av1-opus.webm av1-10-opus.mp4 av1-10-vorbis.webm; do
     pixels=yuv420p
     decoder=
     case $file in av1-10-*) pixels=yuv420p10le ;; esac
-    # libvpx, because ffmpeg's own VP8 decoder leaves the alpha out.
+    # libvpx, because ffmpeg's own VP8 and VP9 decoders leave the alpha out.
     [ $file = vp8-alpha-opus.webm ] && pixels=yuva420p && decoder='-c:v libvpx'
+    [ $file = vp9-alpha-opus.webm ] && pixels=yuva420p && decoder='-c:v libvpx-vp9'
     ffmpeg $q -copyts $decoder -i "$out/$file" -map 0:v -fps_mode passthrough -enc_time_base -1 -pix_fmt $pixels -f framemd5 "$out/${file%.*}.framemd5"
     # The sound on the file's timeline from zero: silence up to where a late track starts, nothing from before zero.
     ffmpeg $q -copyts -i "$out/$file" -map 0:a -af aresample=first_pts=0 -ac 2 -ar 48000 -f f32le "$out/${file%.*}.f32"

@@ -93,6 +93,12 @@ public interface IVideoDecoder : IDisposable
     {
     }
 
+    /// <summary>
+    /// True when <see cref="TryReceive"/> returned false only so as not to take long over work that is not done: call it again,
+    /// also when full or draining. The default is false.
+    /// </summary>
+    bool IsCatchingUp => false;
+
     /// <summary>Marks the end of the stream. <see cref="Flush"/> before sending again.</summary>
     void Drain();
 

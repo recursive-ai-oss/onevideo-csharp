@@ -20,6 +20,7 @@ public class RealMediaTests
     [InlineData("vp8-opus.webm")]
     [InlineData("vp8-vorbis.webm")]
     [InlineData("vp8-alpha-opus.webm")]
+    [InlineData("vp9-alpha-opus.webm")]
     [InlineData("vp9-opus.webm")]
     [InlineData("vp9-aac.mp4")]
     [InlineData("late-opus.webm")]

@@ -171,7 +171,7 @@ for name,n,fn in [('Dct4',4,lambda g:dct(g,2)),('Dct8',8,lambda g:dct(g,3)),('Dc
         out.append(HEAD.replace('(Span<T> t)','(Span<T> s)')%(' | MethodImplOptions.NoInlining','private','%sPart%d'%(name,k+1))); out.append('\n'.join(lines)); out.append('    }\n')
         calls.append('        %sPart%d(s);'%(name,k+1))
     out.append(HEAD%('', 'public', name))
-    pre=['        %sBuffer<T> buffer = default;'%name, '        Span<T> s = buffer;', '        t[..%d].CopyTo(s);'%n]
+    pre=['        // Each slot is written before it is read, so the scratch values need no zeroing.', '        Unsafe.SkipInit(out %sBuffer<T> buffer);'%name, '        Span<T> s = buffer;', '        t[..%d].CopyTo(s);'%n]
     out.append('\n'.join(pre+calls+['        t[%d] = s[%d];'%(i,slot[g.t[i]]) for i in range(n)])); out.append('    }\n')
     out.append('    [InlineArray(%d)]\n    private struct %sBuffer<T>\n    {\n        private T _first;\n    }\n'%(nxt,name))
 out[-1]=out[-1].rstrip()

@@ -316,6 +316,12 @@ internal sealed class VideoPipeline : IDisposable
             return true;
         }
 
+        // Work still to do, which comes before a drain or a change of decoders counts as finished.
+        if (_decoder.IsCatchingUp)
+        {
+            return true;
+        }
+
         if (_restarting)
         {
             SwitchDecoder();
