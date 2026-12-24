@@ -19,6 +19,7 @@ internal sealed class AudioOutput : IDisposable
     private long _inFlight; // as last seen on a working device
     private long _losses;
     private bool _unusable; // the device cannot be started at all
+    private bool _suspended;
 
     public AudioOutput(AudioPipeline pipeline, IAudioDeviceBackend? backend, TimeProvider clock)
     {
@@ -34,6 +35,32 @@ internal sealed class AudioOutput : IDisposable
     public bool Playing
     {
         set => _playing = value;
+    }
+
+    /// <summary>
+    /// Stops the device's stream while the player is paused, so that it costs no power and the system sees no sound being
+    /// played. What it has queued stays, and is heard when it goes on.
+    /// </summary>
+    public bool Suspended
+    {
+        set
+        {
+            if (!Started || _unusable || value == _suspended)
+            {
+                return;
+            }
+
+            _suspended = value;
+            if (value)
+            {
+                Device.Suspend();
+            }
+            else
+            {
+                Device.Resume();
+                _lastPlayed = -1; // the time spent stopped is not time that sound has moved on
+            }
+        }
     }
 
     public float Gain

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A test player for Android. It needs the .NET android workload, an Android SDK and a JDK, so it is not part of the solution.
+       README.md says how to build and run it. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>AndroidPlay</RootNamespace>
+    <ApplicationId>ai.recursive.onevideo.androidplay</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <!-- CoreCLR with the libraries compiled ahead. CoreCLR on Android is still marked experimental in .NET 10. -->
+    <UseMonoRuntime>false</UseMonoRuntime>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+    <PublishReadyToRunCrossgen2ExtraArgs>--opt-cross-module:*</PublishReadyToRunCrossgen2ExtraArgs>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);XA1040</MSBuildWarningsAsMessages>
+    <!-- Trim everything, so that a library's trimming fault cannot hide. -->
+    <TrimMode>full</TrimMode>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <SuppressTrimAnalysisWarnings>false</SuppressTrimAnalysisWarnings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+    <ProjectReference Include="../../src/OneVideo.H264/OneVideo.H264.csproj" />
+    <ProjectReference Include="../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
+    <PackageReference Include="RecursiveAI.OneMedia" />
+    <!-- Keeps all of the libraries, so that all of them are analyzed and compiled. -->
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo.Av1" RootMode="All" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo" RootMode="All" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo.H264" RootMode="All" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneVideo.Playback" RootMode="All" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneMedia" RootMode="All" />
+    <TrimmerRootAssembly Include="RecursiveAI.OneMedia.Audio" RootMode="All" />
+    <TrimmerRootAssembly Include="OneAudio" RootMode="All" />
+    <TrimmerRootAssembly Include="OneAudio.Devices" RootMode="All" />
+  </ItemGroup>
+</Project>
