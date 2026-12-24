@@ -17,6 +17,7 @@ make high720 1280x720 120 -bf 3
 make high1080 1920x1080 90 -bf 3
 make odd-crop 854x482 60 -bf 2
 make small 176x144 60 -bf 3
+make large 4096x2304 10 -bf 2
 make interlaced 720x576 60 -bf 2 -flags +ildct+ilme -x264-params tff=1
 # One track whose size and parameter sets change midway.
 ffmpeg $q -f lavfi -i testsrc2=s=640x360:r=30 -frames:v 40 $x -bf 3 "$out/a.h264"

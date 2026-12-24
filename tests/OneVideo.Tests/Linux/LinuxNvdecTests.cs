@@ -224,6 +224,40 @@ public class LinuxNvdecTests
         output.WriteLine($"after 100 more opened and closed: {GpuMemory()}");
     }
 
+    // Opens decoders of the largest size until the card has no memory left. It takes all of the card: run it only where
+    // nothing else needs it.
+    [Fact]
+    public void WhenTheCardIsFullTheErrorSaysSoAndFreeingOneHelps()
+    {
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("ONEVIDEO_H264_FILL") != "1", "ONEVIDEO_H264_FILL is not set.");
+        LinuxVideoDecoderFactory factory = Factory();
+        (VideoCodecConfiguration c, List<(byte[] Data, bool Key)> p) = Read("large");
+        var open = new List<IVideoDecoder>();
+        try
+        {
+            Exception? full = null;
+            while (full is null && open.Count < 1000)
+            {
+                IVideoDecoder decoder = factory.Create(c, VideoDecoderOptions.Default);
+                open.Add(decoder);
+                full = Record.Exception(() => First(decoder, p));
+            }
+
+            TestContext.Current.TestOutputHelper!.WriteLine($"{open.Count - 1} decoders, then {full?.GetType().Name}: {full?.Message}");
+            Assert.IsType<VideoDecoderBusyException>(full);
+
+            // Two go; the one that was refused gets its turn.
+            open[0].Dispose();
+            open[1].Dispose();
+            open[^1].Flush();
+            First(open[^1], p);
+        }
+        finally
+        {
+            open.ForEach(d => d.Dispose());
+        }
+    }
+
     private static string GpuMemory()
     {
         var start = new ProcessStartInfo("nvidia-smi", "--query-compute-apps=pid,used_memory --format=csv,noheader") { RedirectStandardOutput = true };

@@ -18,13 +18,16 @@ internal sealed unsafe class NvApi : INvApi
 
     private readonly Lazy<(Functions Functions, string? Missing)> _library = new(Load);
 
+    private readonly Lock _lock = new();
+    private Context? _current; // the context new decoders join
+
     public NvCaps Probe()
     {
-        using Device device = new(Require(), null);
+        using Device device = new(this, Require(), null);
         return device.Caps();
     }
 
-    public INvDevice Open(INvSink sink) => new Device(Require(), sink);
+    public INvDevice Open(INvSink sink) => new Device(this, Require(), sink);
 
     private Functions Require()
     {
@@ -59,8 +62,8 @@ internal sealed unsafe class NvApi : INvApi
         {
             Init = (delegate* unmanaged<uint, int>)Find(cuda, "cuInit"),
             DeviceGet = (delegate* unmanaged<int*, int, int>)Find(cuda, "cuDeviceGet"),
-            Retain = (delegate* unmanaged<nint*, int, int>)Find(cuda, "cuDevicePrimaryCtxRetain"),
-            Release = (delegate* unmanaged<int, int>)Find(cuda, "cuDevicePrimaryCtxRelease_v2"),
+            Create = (delegate* unmanaged<nint*, uint, int, int>)Find(cuda, "cuCtxCreate_v2"),
+            Destroy = (delegate* unmanaged<nint, int>)Find(cuda, "cuCtxDestroy_v2"),
             Push = (delegate* unmanaged<nint, int>)Find(cuda, "cuCtxPushCurrent_v2"),
             Pop = (delegate* unmanaged<nint*, int>)Find(cuda, "cuCtxPopCurrent_v2"),
             Memcpy = (delegate* unmanaged<Memcpy2D*, int>)Find(cuda, "cuMemcpy2D_v2"),
@@ -78,6 +81,54 @@ internal sealed unsafe class NvApi : INvApi
         return (f, missing);
     }
 
+    // One context serves the decoders of a process, each counted, the last one out destroying it. After any failure but a
+    // lack of memory it takes no newcomers: a device lost, in standby for one, takes its context with it, and a decoder
+    // opened afresh must not be handed the dead one because another has not noticed yet.
+    private Context Join(in Functions f, int device)
+    {
+        lock (_lock)
+        {
+            nint handle;
+            if (_current is { } context)
+            {
+                Check(f.Push(context.Handle), "cuCtxPushCurrent");
+            }
+            else
+            {
+                Check(f.Create(&handle, 0, device), "cuCtxCreate"); // it is current on this thread
+                context = _current = new Context(handle);
+            }
+
+            context.Users++;
+            return context;
+        }
+    }
+
+    private void Leave(in Functions f, Context context, bool failed)
+    {
+        lock (_lock)
+        {
+            nint popped;
+            f.Pop(&popped);
+            if ((failed || context.Users == 1) && _current == context)
+            {
+                _current = null;
+            }
+
+            if (--context.Users == 0)
+            {
+                f.Destroy(context.Handle);
+            }
+        }
+    }
+
+    private sealed class Context(nint handle)
+    {
+        public nint Handle { get; } = handle;
+
+        public int Users { get; set; }
+    }
+
     private static void Check(int result, string call)
     {
         if (result != 0)
@@ -90,8 +141,8 @@ internal sealed unsafe class NvApi : INvApi
     {
         public delegate* unmanaged<uint, int> Init;
         public delegate* unmanaged<int*, int, int> DeviceGet;
-        public delegate* unmanaged<nint*, int, int> Retain;
-        public delegate* unmanaged<int, int> Release;
+        public delegate* unmanaged<nint*, uint, int, int> Create;
+        public delegate* unmanaged<nint, int> Destroy;
         public delegate* unmanaged<nint, int> Push;
         public delegate* unmanaged<nint*, int> Pop;
         public delegate* unmanaged<Memcpy2D*, int> Memcpy;
@@ -109,42 +160,41 @@ internal sealed unsafe class NvApi : INvApi
 
     private sealed class Device : INvDevice
     {
+        private readonly NvApi _api;
         private readonly Functions _f;
-        private readonly int _device;
+        private bool _failed;
         private GCHandle _sink;
-        private nint _context;
+        private Context? _context;
         private nint _parser;
         private nint _decoder;
         private int _width;
         private int _height;
 
-        public Device(in Functions functions, INvSink? sink)
+        public Device(NvApi api, in Functions functions, INvSink? sink)
         {
+            _api = api;
             _f = functions;
             Check(_f.Init(0), "cuInit");
             int device;
             Check(_f.DeviceGet(&device, 0), "cuDeviceGet");
-            _device = device;
-            nint context;
-            Check(_f.Retain(&context, device), "cuDevicePrimaryCtxRetain");
-            int pushed = _f.Push(context);
-            if (pushed != 0)
-            {
-                _f.Release(device);
-                Check(pushed, "cuCtxPushCurrent");
-            }
-
-            _context = context;
+            _context = api.Join(_f, device);
             if (sink is not null)
             {
                 _sink = GCHandle.Alloc(sink);
             }
         }
 
+        // A call of this device's that fails for another reason than memory makes its context suspect.
+        private void Use(int result, string call)
+        {
+            _failed |= result is not (0 or OutOfMemory);
+            Check(result, call);
+        }
+
         public NvCaps Caps()
         {
             DecodeCaps caps = new() { Codec = CodecH264, ChromaFormat = Chroma420 };
-            Check(_f.GetCaps(&caps), "cuvidGetDecoderCaps");
+            Use(_f.GetCaps(&caps), "cuvidGetDecoderCaps");
             return caps.IsSupported != 0
                 ? new NvCaps(caps.MinWidth, caps.MinHeight, Capped(caps.MaxWidth), Capped(caps.MaxHeight), caps.MaxMacroblocks)
                 : throw new NvException("the graphics card does not decode H.264");
@@ -168,7 +218,7 @@ internal sealed unsafe class NvApi : INvApi
                 Display = &OnDisplay,
             };
             nint parser;
-            Check(_f.CreateParser(&parser, &parameters), "cuvidCreateVideoParser");
+            Use(_f.CreateParser(&parser, &parameters), "cuvidCreateVideoParser");
             _parser = parser;
         }
 
@@ -184,7 +234,7 @@ internal sealed unsafe class NvApi : INvApi
                     Payload = bytes,
                     Timestamp = timestamp,
                 };
-                Check(_f.ParseData(_parser, &packet), "cuvidParseVideoData");
+                Use(_f.ParseData(_parser, &packet), "cuvidParseVideoData");
             }
         }
 
@@ -214,11 +264,11 @@ internal sealed unsafe class NvApi : INvApi
                 OutputSurfaces = new CULong(1),
             };
             nint decoder;
-            Check(_f.CreateDecoder(&decoder, &info), "cuvidCreateDecoder");
+            Use(_f.CreateDecoder(&decoder, &info), "cuvidCreateDecoder");
             _decoder = decoder;
         }
 
-        public void Decode(nint picture) => Check(_f.DecodePicture(_decoder, picture), "cuvidDecodePicture");
+        public void Decode(nint picture) => Use(_f.DecodePicture(_decoder, picture), "cuvidDecodePicture");
 
         public bool Copy(in NvDisplay display, Span<byte> luma, int lumaStride, Span<byte> chroma, int chromaStride)
         {
@@ -234,7 +284,7 @@ internal sealed unsafe class NvApi : INvApi
             };
             ulong source;
             uint pitch;
-            Check(_f.Map(_decoder, display.Index, &source, &pitch, &parameters), "cuvidMapVideoFrame");
+            Use(_f.Map(_decoder, display.Index, &source, &pitch, &parameters), "cuvidMapVideoFrame");
             try
             {
                 DecodeStatus status = default;
@@ -267,22 +317,20 @@ internal sealed unsafe class NvApi : INvApi
                 WidthInBytes = (nuint)width,
                 Height = (nuint)rows,
             };
-            Check(_f.Memcpy(&copy), "cuMemcpy2D");
+            Use(_f.Memcpy(&copy), "cuMemcpy2D");
         }
 
         public void Dispose()
         {
-            if (_context == 0)
+            if (_context is null)
             {
                 return;
             }
 
             DestroyParser();
             DestroyDecoder();
-            nint popped;
-            _f.Pop(&popped);
-            _f.Release(_device);
-            _context = 0;
+            _api.Leave(_f, _context, _failed);
+            _context = null;
             if (_sink.IsAllocated)
             {
                 _sink.Free();
