@@ -23,6 +23,11 @@ public sealed class Av1ConformanceTests(ITestOutputHelper output)
     [InlineData("av1-1-b10-23-film_grain-50.ivf")]
     public void MatchesTheVector(string name) => Assert.Null(Check(Corpus.Require($"av1/{name}")));
 
+    // A very large frame whose global motion vectors reach past the range of a coded vector.
+    [Fact]
+    public void AVectorPredictedFromBeyondTheCodedRangeMatches() =>
+        Assert.Null(Check(Corpus.Require("argon/profile2_core/streams/test15825.obu")));
+
     [Fact]
     public void Sweep()
     {

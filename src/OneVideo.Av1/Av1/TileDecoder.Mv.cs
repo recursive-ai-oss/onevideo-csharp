@@ -137,7 +137,9 @@ internal sealed partial class TileDecoder
             }
         }
 
-        return LowerPrecision(Mv.From((int)Math.Clamp(row, -(1 << 14) + 1, (1 << 14) - 1), (int)Math.Clamp(col, -(1 << 14) + 1, (1 << 14) - 1)));
+        // The process does not clamp: in a very large frame a global vector can lie beyond the range of a coded one, and
+        // a new vector predicted from it come back inside. The clamp is to what a vector can hold.
+        return LowerPrecision(Mv.From((int)Math.Clamp(row, -short.MaxValue, short.MaxValue), (int)Math.Clamp(col, -short.MaxValue, short.MaxValue)));
     }
 
     private static long Round2Signed(long x, int n) => x >= 0 ? (x + (1L << (n - 1))) >> n : -((-x + (1L << (n - 1))) >> n);

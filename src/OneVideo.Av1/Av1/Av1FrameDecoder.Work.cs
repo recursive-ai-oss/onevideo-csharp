@@ -44,6 +44,9 @@ internal readonly record struct Av1Unit(Av1Stage Stage, Av1FrameJob Job, int Row
 // restoration follow it row by row. Film grain follows a shown frame down, into a frame of its own.
 internal sealed partial class Av1FrameDecoder
 {
+    // The samples of a picture in halves of its luma samples, with a margin for 4:2:0: how much memory it takes.
+    private static int SizeInHalves(SequenceHeader s) => s.SubsamplingX == 0 ? 4 : s.SubsamplingY == 0 ? 3 : 2;
+
     private RefPicture? _primary;
 
     // Takes a job for the frame whose header was just read and settles everything that depends on the reference slots.
@@ -57,7 +60,7 @@ internal sealed partial class Av1FrameDecoder
         if (_threads.Count > 1)
         {
             // Frames in flight hold up to four buffers each, so large pictures get fewer of them.
-            long bytes = (long)format.Width * format.Height * (s.BitDepth > 8 ? 3 : 2) * (s.SubsamplingX == 0 ? 2 : 1);
+            long bytes = (long)format.Width * format.Height * (s.BitDepth > 8 ? 3 : 2) * SizeInHalves(s) / 2;
             _depth = (int)Math.Clamp(_options.MaxFrameMemory / ((s.FilmGrainParamsPresent ? 11 : 10) * bytes), 1, Math.Min(MaxDepth, 2 + (_threads.Count / 2)));
 
             // Frames that show nothing leave jobs behind without filling the output.
@@ -126,7 +129,10 @@ internal sealed partial class Av1FrameDecoder
     private static VideoFrameFormat Format(FrameHeader h, SequenceHeader s) => new(
         (h.FrameWidth + 127) & ~127,
         (h.FrameHeight + 127) & ~127,
-        s.MonoChrome ? ChromaSubsampling.Monochrome : s.SubsamplingX == 0 ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420,
+        s.MonoChrome ? ChromaSubsampling.Monochrome
+            : s.SubsamplingX == 0 ? ChromaSubsampling.Yuv444
+            : s.SubsamplingY == 0 ? ChromaSubsampling.Yuv422
+            : ChromaSubsampling.Yuv420,
         s.BitDepth);
 
     private static RefPicture? Hold(RefPicture? picture)
@@ -268,6 +274,7 @@ internal sealed partial class Av1FrameDecoder
         picture.BitDepth = s.BitDepth;
         picture.MonoChrome = s.MonoChrome;
         picture.SubsamplingX = s.SubsamplingX;
+        picture.SubsamplingY = s.SubsamplingY;
         picture.OrderHint = h.OrderHint;
         h.OrderHints.CopyTo(picture.SavedOrderHints, 0);
         h.GmParams.CopyTo(picture.GmParams, 0);
@@ -332,7 +339,7 @@ internal sealed partial class Av1FrameDecoder
             }
 
             // Where each frame needs the one before, putting them off only delays them and holds their storage.
-            long bytes = (long)h.FrameWidth * h.FrameHeight * (job.Sequence.BitDepth > 8 ? 3 : 2) * (job.Sequence.SubsamplingX == 0 ? 2 : 1);
+            long bytes = (long)h.FrameWidth * h.FrameHeight * (job.Sequence.BitDepth > 8 ? 3 : 2) * SizeInHalves(job.Sequence) / 2;
             while (_deferred.Count > Math.Clamp(_options.MaxFrameMemory / (4 * bytes), 0, MaxDeferred))
             {
                 Activate(_deferred[0]);

@@ -7,11 +7,19 @@ internal sealed class TestFrames : IDisposable
 {
     private readonly VideoFramePool _pool = new();
 
-    public VideoFrame Rent(int width, int height, int depth = 8, bool mono = false, int border = 16, bool full = false) =>
+    public VideoFrame Rent(int width, int height, int depth = 8, bool mono = false, int border = 16, ChromaSubsampling chroma = ChromaSubsampling.Yuv420) =>
         _pool.Rent(new VideoFrameFormat(
-            width, height, mono ? ChromaSubsampling.Monochrome : full ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420, depth, border));
+            width, height, mono ? ChromaSubsampling.Monochrome : chroma, depth, border));
 
     public void Dispose() => _pool.Dispose();
+
+    /// <summary>One of the three chroma formats, by turns.</summary>
+    public static ChromaSubsampling Chroma(int trial) => (trial % 3) switch
+    {
+        0 => ChromaSubsampling.Yuv420,
+        1 => ChromaSubsampling.Yuv444,
+        _ => ChromaSubsampling.Yuv422,
+    };
 
     public static int Planes(VideoFrame frame) => frame.Format.Subsampling == ChromaSubsampling.Monochrome ? 1 : 3;
 
@@ -66,10 +74,11 @@ internal sealed class TestFrames : IDisposable
     {
         for (int plane = 0; plane < Planes(expected); plane++)
         {
-            int sub = plane == 0 ? 0 : expected.Format.ChromaShiftX;
-            for (int y = 0; y < (height + sub) >> sub; y++)
+            int subX = plane == 0 ? 0 : expected.Format.ChromaShiftX;
+            int subY = plane == 0 ? 0 : expected.Format.ChromaShiftY;
+            for (int y = 0; y < (height + subY) >> subY; y++)
             {
-                for (int x = 0; x < (width + sub) >> sub; x++)
+                for (int x = 0; x < (width + subX) >> subX; x++)
                 {
                     int want = Get(expected, plane, x, y);
                     int got = Get(actual, plane, x, y);

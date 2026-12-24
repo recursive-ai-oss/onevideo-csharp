@@ -97,13 +97,14 @@ public sealed class MediaTypeSupportTests
         var real = new VideoDecoderRegistry();
         real.Register(new RecursiveAI.OneVideo.Av1.Av1DecoderFactory());
         var av1 = new MediaTypeSupport(real);
-        foreach (string refused in (string[])["av01.1.04M.08.0.110.01.01.01.0", "av01.2.04M.08", "av01.0.04M.12", "av01.0.04M.08.0.000.01.01.01.0",
+        foreach (string refused in (string[])["av01.1.04M.08.0.110.01.01.01.0", "av01.2.04M.08.0.110.01.01.01.0", "av01.2.04M.12", "av01.0.04M.12", "av01.0.04M.08.0.000.01.01.01.0",
             "av01.0.04M.08.0.100.01.01.01.0", "av01.0.24M.08", "av01"])
         {
             Assert.False(av1.IsTypeSupported($"video/mp4; codecs=\"{refused}\""), refused);
         }
 
-        foreach (string taken in (string[])["av01.0.00M.08", "av01.0.13H.10", "av01.0.04M.08.1.110.01.01.01.0", "av01.0.31M.10", "av01.1.04M.08", "av01.1.04M.10.0.000.01.13.00.1"])
+        foreach (string taken in (string[])["av01.0.00M.08", "av01.0.13H.10", "av01.0.04M.08.1.110.01.01.01.0", "av01.0.31M.10", "av01.1.04M.08", "av01.1.04M.10.0.000.01.13.00.1",
+            "av01.2.04M.08", "av01.2.04M.10.0.100.01.01.01.0", "av01.2.04M.08.1.110.01.01.01.0"])
         {
             Assert.Equal("probably", av1.CanPlayType($"video/webm; codecs=\"{taken}\""));
             Assert.True(av1.IsTypeSupported($"video/mp4; codecs=\"{taken}\""));

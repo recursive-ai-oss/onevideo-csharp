@@ -176,7 +176,8 @@ internal sealed partial class Av1FrameDecoder
                     throw new VideoDataException("AV1 frame refers to a reference frame that was not decoded.");
                 }
 
-                if (reference.BitDepth != s.BitDepth || reference.MonoChrome != s.MonoChrome || reference.SubsamplingX != s.SubsamplingX)
+                if (reference.BitDepth != s.BitDepth || reference.MonoChrome != s.MonoChrome || reference.SubsamplingX != s.SubsamplingX
+                    || reference.SubsamplingY != s.SubsamplingY)
                 {
                     throw new VideoDataException("An AV1 reference frame has a different sample format.");
                 }
@@ -1058,7 +1059,7 @@ internal sealed partial class Av1FrameDecoder
 
         g.NumYPoints = ReadPoints(ref r, 14, g.PointYValue, g.PointYScaling);
         g.ChromaScalingFromLuma = !s.MonoChrome && r.ReadBit();
-        bool halved = s.SubsamplingX != 0;
+        bool halved = s.SubsamplingX != 0 && s.SubsamplingY != 0; // 4:2:0 and monochrome
         if (!s.MonoChrome && !g.ChromaScalingFromLuma && !(halved && g.NumYPoints == 0))
         {
             g.NumCbPoints = ReadPoints(ref r, 10, g.PointCbValue, g.PointCbScaling);

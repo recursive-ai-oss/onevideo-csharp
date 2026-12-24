@@ -379,8 +379,14 @@ public sealed class MediaTypeSupport
         }
 
         int profile = parts[1][0] - '0';
-        // Left out, the chroma is the one the profile implies.
-        ChromaSubsampling subsampling = profile == 1 ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420;
+        // Left out, the chroma is the one the profile implies; the Professional one is taken for 4:2:2, its only colour
+        // format at 8 and 10 bits.
+        ChromaSubsampling subsampling = profile switch
+        {
+            1 => ChromaSubsampling.Yuv444,
+            2 => ChromaSubsampling.Yuv422,
+            _ => ChromaSubsampling.Yuv420,
+        };
         if (parts.Length == 10)
         {
             if (parts[4] is not ("0" or "1") || parts[5].Length != 3 || !Number(parts[5], out _)

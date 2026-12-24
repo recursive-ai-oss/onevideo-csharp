@@ -62,11 +62,11 @@ public class FilmGrainTests
             int height = 1 + random.Next(trial < 75 ? 40 : 140);
             int depth = trial % 2 == 0 ? 8 : 10;
             bool mono = trial % 7 == 0;
-            bool full = trial % 3 == 1;
-            VideoFrame input = frames.Rent(width, height, depth, mono, border: 0, full: full);
+            ChromaSubsampling chroma = TestFrames.Chroma(trial);
+            VideoFrame input = frames.Rent(width, height, depth, mono, border: 0, chroma: chroma);
             TestFrames.Randomize(input, random);
-            VideoFrame whole = frames.Rent(width, height, depth, mono, border: 0, full: full);
-            VideoFrame split = frames.Rent(width, height, depth, mono, border: 0, full: full);
+            VideoFrame whole = frames.Rent(width, height, depth, mono, border: 0, chroma: chroma);
+            VideoFrame split = frames.Rent(width, height, depth, mono, border: 0, chroma: chroma);
             FilmGrainParams parameters = TestFrames.Grain(width, height, random);
             if (trial % 11 == 0)
             {
@@ -77,7 +77,7 @@ public class FilmGrainTests
             }
 
             grain.Apply(parameters, input, whole);
-            grain.Prepare(parameters, depth, mono ? ChromaSubsampling.Monochrome : full ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420);
+            grain.Prepare(parameters, depth, mono ? ChromaSubsampling.Monochrome : chroma);
             int stripes = FilmGrain.StripeCount(height);
             int middle = random.Next(stripes + 1);
             grain.ApplyStripes(input, split, middle, stripes - middle, new FilmGrainScratch());
@@ -107,8 +107,8 @@ public class FilmGrainTests
             int height = 1 + random.Next(100);
             int depth = trial % 2 == 0 ? 8 : 10;
             bool mono = trial % 13 == 0;
-            bool full = trial % 3 == 1;
-            VideoFrame input = frames.Rent(width, height, depth, mono, border: 0, full: full);
+            ChromaSubsampling chroma = TestFrames.Chroma(trial);
+            VideoFrame input = frames.Rent(width, height, depth, mono, border: 0, chroma: chroma);
             TestFrames.Randomize(input, random);
             if (trial % 5 == 0)
             {
@@ -137,8 +137,8 @@ public class FilmGrainTests
                 };
             }
 
-            VideoFrame expected = frames.Rent(width, height, depth, mono, border: 0, full: full);
-            VideoFrame actual = frames.Rent(width, height, depth, mono, border: 0, full: full);
+            VideoFrame expected = frames.Rent(width, height, depth, mono, border: 0, chroma: chroma);
+            VideoFrame actual = frames.Rent(width, height, depth, mono, border: 0, chroma: chroma);
             scalar.Apply(parameters, input, expected);
             vector.Apply(parameters, input, actual);
             TestFrames.AssertSame(expected, actual, width, height);

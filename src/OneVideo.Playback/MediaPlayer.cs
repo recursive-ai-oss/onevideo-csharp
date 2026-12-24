@@ -1045,6 +1045,7 @@ public sealed partial class MediaPlayer : IDisposable
         if (_output is not null)
         {
             _output.Playing = Advancing && _rate > 0;
+            _output.Suspended = Paused;
             _output.Gain = _muted || _rate < 0.25 || _rate > 4 ? 0 : (float)_volume;
         }
     }
