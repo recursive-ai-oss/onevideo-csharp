@@ -45,6 +45,7 @@ internal sealed class AvcStream
     private readonly int _lengthSize; // 0 for Annex B
     private readonly Sps?[] _sps = new Sps?[32];
     private readonly Pps?[] _pps = new Pps?[256];
+    private readonly Action<AvcSequence>? _check;
     private byte[] _out = new byte[4096];
     private int _length;
 
@@ -53,9 +54,10 @@ internal sealed class AvcStream
     private sealed record Pps(byte[] Data, int SpsId);
 
     /// <exception cref="VideoDataException">The <c>avcC</c> record is damaged.</exception>
-    public AvcStream(VideoCodecConfiguration configuration)
+    public AvcStream(VideoCodecConfiguration configuration, Action<AvcSequence>? check = null)
     {
         _configuration = configuration;
+        _check = check; // sees every sequence parameter set before it is kept or handed on, and throws to refuse it
         ReadOnlySpan<byte> data = configuration.Data.Span;
         if (data.IsEmpty || data[0] != 1)
         {
@@ -118,6 +120,11 @@ internal sealed class AvcStream
             }
 
             int type = unit[0] & 31;
+            if (type > 12)
+            {
+                continue; // extensions, which no decoder here is given
+            }
+
             switch (type)
             {
                 case 1 or 5 when ppsId < 0:
@@ -203,6 +210,14 @@ internal sealed class AvcStream
             }
 
             unit = rest.Slice(_lengthSize, (int)length);
+
+            // Behind start codes, one inside a unit would start a unit nothing here has read (section 7.4.1 forbids it).
+            ReadOnlySpan<byte> forbidden = [0, 0, 1];
+            if (unit.IndexOf(forbidden) >= 0)
+            {
+                throw new VideoDataException("A NAL unit holds a start code.");
+            }
+
             rest = rest[(_lengthSize + (int)length)..];
             return true;
         }
@@ -331,6 +346,7 @@ internal sealed class AvcStream
         }
 
         (int sps, AvcSequence info) = ReadSps(ref r);
+        _check?.Invoke(info);
         if (_sps[sps] is not { } kept || !unit.SequenceEqual(kept.Data))
         {
             _sps[sps] = new Sps(unit.ToArray(), info);
