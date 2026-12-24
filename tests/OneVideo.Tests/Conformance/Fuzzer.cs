@@ -15,7 +15,9 @@ internal static class Fuzzer
 
     private static int Setting(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), out int value) ? value : 0;
 
-    private readonly record struct Step(bool Flush, byte[] Data, byte[]? Alpha, bool Receive, bool Hold);
+    private readonly record struct Step(bool Flush, byte[] Data, byte[]? Alpha, bool Receive, bool Hold, int? SkipTo = null);
+
+    private static int _skips;
 
     public static void Run(IVideoDecoderFactory factory, VideoCodec codec, IReadOnlyList<(string Name, Func<IEnumerable<TestPacket>> Load)> sources, int cases)
     {
@@ -28,6 +30,7 @@ internal static class Fuzzer
         string? log = Environment.GetEnvironmentVariable("ONEVIDEO_FUZZ_LOG");
         Stopwatch clock = Stopwatch.StartNew();
         int done = 0;
+        _skips = 0;
         List<string> failures = [];
         for (; failures.Count < 8 && (seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : done < cases); done++)
         {
@@ -61,7 +64,7 @@ internal static class Fuzzer
             }
         }
 
-        Console.WriteLine($"FUZZ {codec.Name}: {failures.Count} failures, {done} cases from seed {seed} on {sources.Count} streams in {clock.Elapsed.TotalSeconds:F0} s");
+        Console.WriteLine($"FUZZ {codec.Name}: {failures.Count} failures, {done} cases from seed {seed} on {sources.Count} streams, {_skips} skipping seeks, in {clock.Elapsed.TotalSeconds:F0} s");
         Assert.True(failures.Count == 0, string.Join('\n', failures));
     }
 
@@ -72,6 +75,19 @@ internal static class Fuzzer
         TestPacket[] stream = streams(first);
         int rate = random.Next(8) == 0 ? 0 : random.Next(1, 40);
         int limit = random.Next(4) == 0 ? random.Next(1, 30) : 90;
+
+        // An exact seek: a packet's timestamp is its step's index, so the wanted time is a step still to come.
+        void Skip()
+        {
+            _skips++;
+            steps.Add(new Step(false, [], null, false, false, steps.Count + random.Next(1, 50)));
+        }
+
+        if (random.Next(4) == 0)
+        {
+            Skip();
+        }
+
         for (int i = 0; i < stream.Length && steps.Count < limit; i++)
         {
             // Now and then carry on in another stream, mostly of another size, at its start or part way in.
@@ -86,6 +102,10 @@ internal static class Fuzzer
             {
                 steps.Add(new Step(true, [], null, false, false));
                 i = random.Next(2) == 0 ? 0 : random.Next(stream.Length);
+                if (random.Next(2) == 0)
+                {
+                    Skip();
+                }
             }
 
             if (i >= stream.Length)
@@ -200,6 +220,12 @@ internal static class Fuzzer
                 {
                     decoder.Flush();
                     parts.Add([]);
+                    continue;
+                }
+
+                if (step.SkipTo is { } time)
+                {
+                    decoder.SkipTo(TimeSpan.FromTicks(time));
                     continue;
                 }
 
