@@ -425,6 +425,7 @@ internal sealed partial class Av1FrameDecoder
     {
         Av1Output output = _freeOutputs.Count > 0 ? _freeOutputs.Pop() : new Av1Output();
         output.Packet = _packet;
+        output.Serial = ++_serial;
         lock (_threads.Sync)
         {
             output.Picture = Hold(picture)!;
@@ -471,6 +472,13 @@ internal sealed partial class Av1FrameDecoder
         }
         else
         {
+            // A frame held back that this one covers is not wanted.
+            if (_held is { } held)
+            {
+                _held = null;
+                Supersede(held);
+            }
+
             Queue(output);
         }
     }
@@ -520,13 +528,33 @@ internal sealed partial class Av1FrameDecoder
                 return;
             }
 
-            Release(held);
+            Supersede(held);
         }
 
         _held = output;
     }
 
-    // Before a shown frame: the one held back is wanted if this one is past the time, and is superseded if this one covers it.
+    // A frame held back that a later one replaces. The later one, or a frame before it, may still turn out to be damaged, and
+    // then this one is wanted after all: it waits behind their entries, and is let go when it is reached.
+    private void Supersede(Av1Output held)
+    {
+        while (_outputs.TryPeek(out Av1Output? head) && head.Superseded)
+        {
+            Release(_outputs.Dequeue());
+        }
+
+        if (_outputs.Count == 0)
+        {
+            Release(held);
+            return;
+        }
+
+        held.Superseded = true;
+        _outputs.Enqueue(held);
+    }
+
+    // Before a shown frame: the one held back is wanted if this one is past the time. One that this frame covers stays until
+    // this one is queued, so that damage to this one leaves it.
     private void SettleHeld(TimeSpan timestamp, TimeSpan duration)
     {
         if (_held is not { } held || IsOver(timestamp, duration))
@@ -537,11 +565,6 @@ internal sealed partial class Av1FrameDecoder
         if (timestamp > _skipTo || timestamp < held.Timestamp)
         {
             GiveOutHeld();
-        }
-        else
-        {
-            _held = null;
-            Release(held);
         }
     }
 
@@ -569,6 +592,7 @@ internal sealed partial class Av1FrameDecoder
 
         output.Picture = null!;
         output.StartsAfresh = false;
+        output.Superseded = false;
         _freeOutputs.Push(output);
     }
 
@@ -578,6 +602,13 @@ internal sealed partial class Av1FrameDecoder
         frame = null;
         while (_outputs.TryPeek(out Av1Output? head))
         {
+            if (head.Superseded)
+            {
+                // Everything it waited behind was sound.
+                Release(_outputs.Dequeue());
+                continue;
+            }
+
             bool ready;
             lock (_threads.Sync)
             {
@@ -597,12 +628,13 @@ internal sealed partial class Av1FrameDecoder
             _outputs.Dequeue();
             Exception? error = head.Picture.Error;
             long packet = head.Packet;
+            long serial = head.Serial;
             if (head.Frame is null)
             {
                 Release(head);
                 if (error is not null && error != RefPicture.ReferenceFailed)
                 {
-                    SkipDamaged(packet);
+                    SkipDamaged(packet, serial);
                     ExceptionDispatchInfo.Throw(error);
                 }
 
@@ -631,27 +663,141 @@ internal sealed partial class Av1FrameDecoder
         return false;
     }
 
-    // What one thread does on an error, when later frames are already on their way: the rest of the damaged packet is dropped,
-    // as though never read, nothing more is shown until a key frame, and without one among them the decoder waits for the next.
-    private void SkipDamaged(long damaged)
+    // What one thread does on an error, when later frames are already on their way: the frame held back from before the damage
+    // is given out, the rest of the damaged packet is dropped as though never read, nothing more is shown until a key frame,
+    // and without one among them the decoder waits for the next.
+    private void SkipDamaged(long damagedPacket, long damaged)
     {
-        while (_outputs.TryPeek(out Av1Output? next))
+        Av1Output? wanted = null; // the latest frame from before the damage that was replaced or is still held back
+        long keyFrame = long.MaxValue;
+        bool queuedBefore = false;
+        int kept = 0;
+        for (int left = _outputs.Count; left > 0; left--)
         {
-            if (next.StartsAfresh && next.Packet != damaged)
+            Av1Output next = _outputs.Dequeue();
+            if (next.Serial < damaged)
             {
-                return;
+                if (next.Superseded)
+                {
+                    wanted = Later(wanted, next);
+                    continue;
+                }
+
+                queuedBefore = true;
+            }
+            else
+            {
+                if (keyFrame == long.MaxValue && next.StartsAfresh && next.Packet != damagedPacket)
+                {
+                    keyFrame = next.Serial;
+                }
+
+                if (keyFrame == long.MaxValue || (next.Superseded && next.Serial < keyFrame))
+                {
+                    Drop(next);
+                    continue;
+                }
             }
 
-            _outputs.Dequeue();
-            if (next.Frame is not null)
-            {
-                _queued--;
-            }
-
-            Release(next);
+            _outputs.Enqueue(next);
+            kept++;
         }
 
-        AbandonFrame();
+        if (_held is { } held && held.Serial < keyFrame)
+        {
+            _held = null;
+            if (held.Serial < damaged)
+            {
+                wanted = Later(wanted, held);
+            }
+            else
+            {
+                Release(held);
+            }
+        }
+
+        if (keyFrame == long.MaxValue)
+        {
+            AbandonFrame();
+            ResetReferences();
+        }
+
+        if (wanted is null)
+        {
+            return;
+        }
+
+        // A later one from before the damage is on its way already, or this one is damaged itself.
+        if (queuedBefore || wanted.Picture.Error is not null)
+        {
+            Release(wanted);
+            return;
+        }
+
+        wanted.Superseded = false;
+        Queue(wanted);
+
+        // It goes before what was kept.
+        for (; kept > 0; kept--)
+        {
+            _outputs.Enqueue(_outputs.Dequeue());
+        }
+    }
+
+    private Av1Output Later(Av1Output? one, Av1Output other)
+    {
+        if (one is null)
+        {
+            return other;
+        }
+
+        (Av1Output earlier, Av1Output later) = one.Serial < other.Serial ? (one, other) : (other, one);
+        Release(earlier);
+        return later;
+    }
+
+    // Lets go of an entry taken off the queue before its turn.
+    private void Drop(Av1Output output)
+    {
+        if (!output.Superseded && output.Frame is not null)
+        {
+            _queued--;
+        }
+
+        Release(output);
+    }
+
+    // With threads, the frames before may still be on their way when a key frame comes that is not shown. It does not replace
+    // every reference, so whether they were sound has to be known first: one thread would have dropped all the references.
+    private void ResetIfDamaged()
+    {
+        _threads.WaitUntil(this, static decoder => decoder._jobs.Count == 0);
+        bool failed = false;
+        long damagedPacket = 0;
+        foreach (Av1Output output in _outputs)
+        {
+            if (output.Frame is null && !output.Superseded && output.Picture.Error is { } error && error != RefPicture.ReferenceFailed)
+            {
+                failed = true;
+                damagedPacket = output.Packet;
+            }
+            else if (output.StartsAfresh && output.Packet != damagedPacket)
+            {
+                failed = false;
+            }
+        }
+
+        if (!failed)
+        {
+            return;
+        }
+
+        if (_pending is not null)
+        {
+            Release(_pending);
+            _pending = null;
+        }
+
         ResetReferences();
     }
 
