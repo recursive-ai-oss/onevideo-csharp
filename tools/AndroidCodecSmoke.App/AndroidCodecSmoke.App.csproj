@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The same check as tools/AndroidCodecSmoke, as an app on CoreCLR. It needs the .NET android workload, an Android SDK and a
+       JDK, so it is not part of the solution. Start it with its arguments and files named under its external files directory:
+       adb shell am start -n ai.recursive.onevideo.codecsmoke/.MainActivity -e args "check vp9.ivf", then read logcat's SMOKE tag. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>ai.recursive.onevideo.codecsmoke</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <UseMonoRuntime>false</UseMonoRuntime>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);XA1040</MSBuildWarningsAsMessages>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../AndroidCodecSmoke/Program.cs" Link="Program.cs" />
+    <ProjectReference Include="../../src/OneVideo.Android/OneVideo.Android.csproj" />
+    <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+  </ItemGroup>
+
+</Project>
