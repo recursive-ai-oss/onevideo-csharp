@@ -462,6 +462,9 @@ public sealed partial class MediaPlayer : IDisposable
         Raise(MediaPlayerEvent.Seeking);
         SetReadyState(MediaReadyState.HaveMetadata);
         SyncOutput();
+
+        // After the output has been told to hold the sound, so that nothing rendered from here on is from before the seek.
+        _output?.Discard();
         Wake();
     }
 
@@ -829,8 +832,8 @@ public sealed partial class MediaPlayer : IDisposable
 
     private void AdvanceVideo()
     {
-        // What the device had queued at a seek is still heard: the new picture waits until it has played out. A device that
-        // stops reporting without being lost must not hold the seek for ever, hence the limit.
+        // What the device had queued at a seek and could not discard is still heard: the new picture waits until it has
+        // played out. A device that stops reporting without being lost must not hold the seek for ever, hence the limit.
         if (Seeking && !_deviceLost && _output is { Started: true, SoundQueued: true }
             && _options.Clock.GetElapsedTime(_seekStamp) < LongestSoundQueued)
         {
