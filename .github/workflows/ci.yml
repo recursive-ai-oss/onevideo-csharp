@@ -1,7 +1,7 @@
 name: ci
 
 # Build and test on Linux x64 and arm64, Windows and macOS, and NativeAOT and browser WebAssembly checks on Linux. The
-# weekly run adds the NativeAOT check on macOS and Windows. The conformance streams are not in this repository, so the
+# weekly run and a run started by hand add the NativeAOT check on macOS and Windows. The conformance streams are not in this repository, so the
 # tests that need them are skipped here.
 
 on:
@@ -48,7 +48,7 @@ jobs:
       - name: Test
         run: dotnet test -c Release --no-build
       - name: NativeAOT check (trim and AOT warnings fail the publish)
-        if: github.event_name == 'schedule' && (runner.os == 'Windows' || runner.os == 'macOS')
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (runner.os == 'Windows' || runner.os == 'macOS')
         shell: bash
         run: sh samples/PlatformCheck/run.sh
 

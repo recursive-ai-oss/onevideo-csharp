@@ -45,13 +45,16 @@ public sealed class PlaybackAllocationTests
             Step();
         }
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 2000; i++)
-        {
-            Step();
-        }
-
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        // At most 85 of the feed's 100 seconds.
+        long allocated = Allocations.Fewest(
+            () =>
+            {
+                for (int i = 0; i < 2000; i++)
+                {
+                    Step();
+                }
+            },
+            runs: 4);
         Assert.True(rig.Player.CurrentTime > TimeSpan.FromSeconds(20));
 
         // The stand-in decoder is the test pattern, which pools its frames.

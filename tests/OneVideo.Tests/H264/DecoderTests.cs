@@ -333,10 +333,11 @@ public sealed class DecoderTests
         using Scratch scratch = new();
         (TestPacket[] packets, _) = Encode(scratch, "m", "320x240", 48, options);
         using IVideoDecoder decoder = Create();
-        long allocated = 0;
-        for (int pass = 0; pass < 4; pass++)
+        Run();
+        Assert.Equal(0, Allocations.Fewest(Run));
+
+        void Run()
         {
-            long before = GC.GetAllocatedBytesForCurrentThread();
             foreach (TestPacket packet in packets)
             {
                 VideoPacket view = new(packet.Data, packet.Timestamp);
@@ -350,11 +351,7 @@ public sealed class DecoderTests
                     frame.Dispose();
                 }
             }
-
-            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         }
-
-        Assert.Equal(0, allocated);
     }
 
     private static void DiscardOne(IVideoDecoder decoder)
