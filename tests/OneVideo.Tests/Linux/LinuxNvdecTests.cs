@@ -51,6 +51,46 @@ public class LinuxNvdecTests
         Assert.Equal(expected, Decode(decoder, packets));
     }
 
+    // With the container's times, pictures that come in another order than their packets carry their own.
+    [Theory]
+    [InlineData("high720")]
+    [InlineData("interlaced")]
+    [InlineData("sizes")]
+    [InlineData("h264-aac")]
+    public void EveryPictureCarriesItsOwnTime(string name)
+    {
+        LinuxVideoDecoderFactory factory = Factory();
+        using FileMediaSource source = FileMediaSource.Open(Path.Combine(Media!, name + ".mp4"));
+        using MediaFile file = MediaFile.Open(source);
+        var feed = new FileVideoFeed(file, file.Video!);
+        using IVideoDecoder decoder = factory.Create(feed.Configuration, VideoDecoderOptions.Default);
+        var sent = new List<TimeSpan>();
+        var given = new List<TimeSpan>();
+        void Receive()
+        {
+            while (decoder.TryReceive(out VideoFrame? frame))
+            {
+                given.Add(frame.Timestamp);
+                frame.Dispose();
+            }
+        }
+
+        while (feed.Next() == FeedStatus.Data)
+        {
+            sent.Add(feed.Current.Timestamp);
+            while (!decoder.TrySend(feed.Current))
+            {
+                Receive();
+            }
+
+            Receive();
+        }
+
+        decoder.Drain();
+        Receive();
+        Assert.Equal(sent.Order(), given);
+    }
+
     [Fact]
     public void PlaysWithItsSoundAndSeeksToTheExactFrame()
     {
@@ -91,7 +131,7 @@ public class LinuxNvdecTests
         Assert.Equal(expected, shown);
         Assert.Equal(0, player.Quality.Dropped);
         var sound = new float[48_000 * 30 * 2];
-        Assert.InRange(backend.CopyRecording(sound), 48_000 * 12, 48_000 * 14);
+        Assert.InRange(backend.CopyRecording(sound), 48_000 * 2 * 12, 48_000 * 2 * 13); // samples of two channels
         Assert.True(sound.AsSpan(48_000, 9600).ToArray().Max() > 0.05f);
 
         player.Pause();

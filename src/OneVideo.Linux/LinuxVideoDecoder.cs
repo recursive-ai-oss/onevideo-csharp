@@ -30,7 +30,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
     private static readonly TimeSpan CatchUpSlice = TimeSpan.FromMilliseconds(20);
 
     // What a packet given to the parser says of the picture that comes of it.
-    private readonly record struct Stamp(long Id, TimeSpan Timestamp, TimeSpan Duration, VideoColorDescription Color, PixelAspectRatio Aspect);
+    private record struct Stamp(long Id, TimeSpan Timestamp, TimeSpan Duration, VideoColorDescription Color, PixelAspectRatio Aspect, bool Shown);
 
     private readonly Lock _lock = new();
     private readonly LinuxVideoDecoderFactory _factory;
@@ -48,7 +48,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
     private NvCaps _caps;
     private byte[] _input = new byte[4096];
     private int _inputLength;
-    private long _inputId;
+    private long _inputTime;
     private byte[] _chroma = [];
 
     private int _next; // the first kept packet the parser has not had
@@ -76,7 +76,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
         _kept = new KeptPackets(factory.MaxKeptBytes);
         _open = () => _session!.Device = factory.Api.Open(_session);
         _newParser = () => _session!.Device!.CreateParser();
-        _parse = () => _session!.Device!.Parse(_input.AsSpan(0, _inputLength), _inputId, false);
+        _parse = () => _session!.Device!.Parse(_input.AsSpan(0, _inputLength), _inputTime, false);
         _end = () => _session!.Device!.Parse([], 0, true);
         _latestSent = TimeSpan.MinValue;
     }
@@ -319,7 +319,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
 
         unit.Data.CopyTo(_input);
         _inputLength = unit.Data.Length;
-        _inputId = id;
+        _inputTime = timestamp.Ticks;
         if (_session is null)
         {
             _caps = _factory.Caps();
@@ -351,7 +351,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
 
         AvcSequence sequence = unit.Start ?? _sequence ?? throw new VideoDataException("The stream does not begin at a keyframe.");
         _sequence = sequence;
-        _stamps[id % _stamps.Length] = new Stamp(id, timestamp, duration, sequence.Color, sequence.PixelAspectRatio);
+        _stamps[id % _stamps.Length] = new Stamp(id, timestamp, duration, sequence.Color, sequence.PixelAspectRatio, false);
         Call(_parse);
     }
 
@@ -499,8 +499,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
             throw new VideoDataException("The decoder shows a picture that is not there.");
         }
 
-        Stamp stamp = _stamps[(ulong)display.Timestamp % (ulong)_stamps.Length];
-        if (display.Timestamp <= 0 || stamp.Id != display.Timestamp)
+        if (!TryTake(display.Timestamp, out Stamp stamp))
         {
             return;
         }
@@ -519,6 +518,25 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
         }
 
         _settled = Math.Max(_settled, stamp.Id);
+    }
+
+    // The parser hands back the times it was given, each with the picture it belongs to in presentation order, which need
+    // not be the picture of the packet that brought it: it is the time that says what else belongs to the picture.
+    private bool TryTake(long time, out Stamp stamp)
+    {
+        for (long id = Math.Max(1, _ids - _stamps.Length + 1); id <= _ids; id++)
+        {
+            ref Stamp sent = ref _stamps[id % _stamps.Length];
+            if (sent.Id == id && !sent.Shown && sent.Timestamp.Ticks == time)
+            {
+                sent.Shown = true;
+                stamp = sent;
+                return true;
+            }
+        }
+
+        stamp = default;
+        return false;
     }
 
     private void Give(INvDevice device, in NvFormat format, in NvDisplay display, in Stamp stamp)
