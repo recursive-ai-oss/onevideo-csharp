@@ -77,13 +77,18 @@ internal sealed partial class TileDecoder
             int predW = BlockWidth(_miSize) >> subX;
             int predH = BlockHeight(_miSize) >> subY;
             bool someUseIntra = false;
-            for (int r = 0; r < (num4x4H << subY); r++)
+
+            // Only the chroma of a block under 8 luma samples wide or high covers other blocks than its own.
+            if ((subX != 0 && _bw4 == 1) || (subY != 0 && _bh4 == 1))
             {
-                for (int c = 0; c < (num4x4W << subX); c++)
+                for (int r = 0; r < (num4x4H << subY); r++)
                 {
-                    if (At(candRow + r, candCol + c).Ref0 <= IntraFrame)
+                    for (int c = 0; c < (num4x4W << subX); c++)
                     {
-                        someUseIntra = true;
+                        if (At(candRow + r, candCol + c).Ref0 <= IntraFrame)
+                        {
+                            someUseIntra = true;
+                        }
                     }
                 }
             }
