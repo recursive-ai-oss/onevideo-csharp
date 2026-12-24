@@ -41,11 +41,13 @@ internal static partial class Vp9InterKernels
             sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, step), next), t1);
             sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, 2 * step), next), t2);
             sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, 3 * step), next), t3);
-            sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, 4 * step), next), t4);
-            sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, 5 * step), next), t5);
-            sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, 6 * step), next), t6);
-            sum = AdvSimd.MultiplyAdd(sum, Two(ref Unsafe.Add(ref from, 7 * step), next), t7);
-            Vector64<byte> result = Narrow(sum);
+            
+            // A second accumulator halves the chain each result waits on.
+            Vector128<short> rest = AdvSimd.Multiply(Two(ref Unsafe.Add(ref from, 4 * step), next), t4);
+            rest = AdvSimd.MultiplyAdd(rest, Two(ref Unsafe.Add(ref from, 5 * step), next), t5);
+            rest = AdvSimd.MultiplyAdd(rest, Two(ref Unsafe.Add(ref from, 6 * step), next), t6);
+            rest = AdvSimd.MultiplyAdd(rest, Two(ref Unsafe.Add(ref from, 7 * step), next), t7);
+            Vector64<byte> result = Narrow(sum + rest);
             ref byte to = ref Unsafe.Add(ref destination, y * destinationStride);
             int below = two ? destinationStride : 0;
             if (average)
@@ -80,11 +82,13 @@ internal static partial class Vp9InterKernels
             sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, step)), t1);
             sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, 2 * step)), t2);
             sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, 3 * step)), t3);
-            sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, 4 * step)), t4);
-            sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, 5 * step)), t5);
-            sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, 6 * step)), t6);
-            sum = AdvSimd.MultiplyAdd(sum, Load8(ref Unsafe.Add(ref from, 7 * step)), t7);
-            Vector64<byte> result = Narrow(sum);
+            
+            // A second accumulator halves the chain each result waits on.
+            Vector128<short> rest = AdvSimd.Multiply(Load8(ref Unsafe.Add(ref from, 4 * step)), t4);
+            rest = AdvSimd.MultiplyAdd(rest, Load8(ref Unsafe.Add(ref from, 5 * step)), t5);
+            rest = AdvSimd.MultiplyAdd(rest, Load8(ref Unsafe.Add(ref from, 6 * step)), t6);
+            rest = AdvSimd.MultiplyAdd(rest, Load8(ref Unsafe.Add(ref from, 7 * step)), t7);
+            Vector64<byte> result = Narrow(sum + rest);
             ref byte to = ref Unsafe.Add(ref destination, (y * destinationStride));
             if (average)
             {
