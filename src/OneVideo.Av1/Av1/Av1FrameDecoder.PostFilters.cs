@@ -26,9 +26,18 @@ internal sealed partial class Av1FrameDecoder
         {
             for (int row = band * 16; row < Math.Min(h.MiRows, (band + 1) * 16); row++)
             {
-                for (int col = 0; col < h.MiCols; col++)
+                // CDEF reads them only in the 64x64 blocks it has an index for.
+                for (int chunk = 0; chunk < h.MiCols; chunk += 16)
                 {
-                    job.Skips[(row * h.MiCols) + col] = job.Blocks.At(row, col).Skip;
+                    if (job.Blocks.CdefIdx[((row >> 4) * job.Blocks.CdefStride) + (chunk >> 4)] == -1)
+                    {
+                        continue;
+                    }
+
+                    for (int col = chunk; col < Math.Min(h.MiCols, chunk + 16); col++)
+                    {
+                        job.Skips[(row * h.MiCols) + col] = job.Blocks.At(row, col).Skip;
+                    }
                 }
             }
 

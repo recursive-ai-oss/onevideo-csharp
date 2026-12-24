@@ -38,6 +38,9 @@ internal static partial class Cdef
             scratch.Directions = new byte[8 * (miCols >> 1)];
         }
 
+        // The 64x64 blocks of the row, and which of them have anything to filter in the plane at hand.
+        int chunks = (miCols + 15) >> 4;
+        Span<bool> filtered = stackalloc bool[chunks];
         for (int plane = 0; plane < numPlanes; plane++)
         {
             int subX = plane == 0 ? 0 : currFrame.Format.ChromaShiftX;
@@ -50,6 +53,28 @@ internal static partial class Cdef
             PlaneView<T> destination = new(cdefFrame, (VideoPlane)plane, width, height);
             int top = row64 * 16 * unitY;
             int rows = Math.Min(16 * unitY, height - top);
+
+            ReadOnlySpan<int> primary = plane == 0 ? p.CdefYPriStrength.Span : p.CdefUvPriStrength.Span;
+            ReadOnlySpan<int> secondary = plane == 0 ? p.CdefYSecStrength.Span : p.CdefUvSecStrength.Span;
+            bool any = false;
+            for (int i = 0; i < chunks; i++)
+            {
+                // An index without a strength counts, so that the blocks below see and refuse it.
+                int idx = cdefIdx[(row64 * p.CdefIdxStride) + i];
+                filtered[i] = idx != -1 && ((uint)idx >= (uint)primary.Length || (primary[idx] | secondary[idx]) != 0
+                    || (plane == 0 && numPlanes > 1 && p.CdefUvPriStrength.Span[idx] != 0));
+                any |= filtered[i];
+            }
+
+            if (!any)
+            {
+                for (int i = 0; i < rows; i++)
+                {
+                    source.Row(top + i).CopyTo(destination.Row(top + i));
+                }
+
+                continue;
+            }
 
             // Column x of the plane is at x + 8 of a line, so that the copy can run past both ends.
             int stride = width + 32;
@@ -70,8 +95,29 @@ internal static partial class Cdef
                 }
 
                 line[..8].Fill(Outside);
-                Widen(source.Row(y), line[8..]);
                 line[(8 + width)..].Fill(Outside);
+
+                // Only what the blocks to be filtered read: their columns and the border on each side.
+                int chunkWidth = 16 * unitX;
+                for (int first = 0; first < chunks; first++)
+                {
+                    if (!filtered[first])
+                    {
+                        continue;
+                    }
+
+                    int end = first + 1;
+                    while (end < chunks && filtered[end])
+                    {
+                        end++;
+                    }
+
+                    int from = Math.Max(0, (first * chunkWidth) - Border);
+                    int to = Math.Min(width, (end * chunkWidth) + Border);
+                    Widen(source.Row(y)[from..to], line[(8 + from)..]);
+                    first = end;
+                }
+
                 if (i >= 0 && i < rows)
                 {
                     source.Row(y).CopyTo(destination.Row(y));
@@ -83,7 +129,7 @@ internal static partial class Cdef
                 for (int c = 0; c < miCols; c += 2)
                 {
                     int idx = cdefIdx[((r >> 4) * p.CdefIdxStride) + (c >> 4)];
-                    if (idx == -1)
+                    if (idx == -1 || !filtered[c >> 4])
                     {
                         continue;
                     }
