@@ -156,7 +156,9 @@ internal sealed class Report
 
         ReadOnlySpan<float> window = recorder.Left.AsSpan((int)end - Window, Window);
         double loudness = Dot(window, window);
-        if (loudness / Window < 1e-5 || LongestSilence(window) >= Recorder.Rate * 2 / 1000)
+        // A frame held until sound has played out comes up as it ends, so the gap is looked for a little past the frame.
+        ReadOnlySpan<float> around = recorder.Left.AsSpan((int)end - Window, Math.Min(Window + (Recorder.Rate * 3 / 1000), recorder.Left.Length - (int)end + Window));
+        if (loudness / Window < 1e-5 || LongestSilence(around) >= Recorder.Rate * 2 / 1000)
         {
             return new Heard(frame, true, null, 0);
         }
