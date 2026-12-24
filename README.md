@@ -20,6 +20,10 @@ dotnet build OneVideo.slnx -c Release
 
 The conformance streams the tests can use are not in this repository. `tools/fetch-corpus.py` downloads them from their publishers.
 
+## Android
+
+What an app has to do to play on a phone, and a test player, are in [tools/AndroidPlay](tools/AndroidPlay/README.md).
+
 ## License
 
 Licensed under MIT or Apache-2.0, at your option. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for the parts with other notices.
