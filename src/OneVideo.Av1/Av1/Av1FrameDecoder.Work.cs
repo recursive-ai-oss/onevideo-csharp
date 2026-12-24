@@ -117,6 +117,7 @@ internal sealed partial class Av1FrameDecoder
         }
 
         DescribePicture(job);
+        job.FindMotionSources();
 
         // A frame that is over by the time to skip to may never be needed.
         _deferFrame = _operatingPointIdc == 0 && !OutputAllLayers && IsOver(timestamp, duration);
@@ -918,9 +919,10 @@ internal sealed partial class Av1FrameDecoder
                 return false;
             }
 
-            foreach (RefPicture? reference in job.References)
+            // Of the other references, parsing reads only what their frame headers gave.
+            for (int sources = job.MotionSources, i = 0; sources != 0; sources >>= 1, i++)
             {
-                if (reference is { Parsed: false })
+                if ((sources & 1) != 0 && !job.References[i]!.Parsed)
                 {
                     return false;
                 }

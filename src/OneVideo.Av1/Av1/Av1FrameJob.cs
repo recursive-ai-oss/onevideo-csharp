@@ -214,6 +214,9 @@ internal sealed partial class Av1FrameJob
     /// <summary>The references whose motion vectors the frame keeps, one bit each.</summary>
     public int KeptReferences;
 
+    /// <summary>The references whose motion vectors the frame projects, one bit each by ref_frame - 1.</summary>
+    public int MotionSources;
+
     // The decoded frame and what each filter writes; a stage that does not run shares the frame before it.
     public VideoFrame? Current;
     public VideoFrame? Cdef;
@@ -367,9 +370,11 @@ internal sealed partial class Av1FrameJob
     public void Begin()
     {
         FrameHeader h = Header;
-        foreach (RefPicture? reference in References)
+        // Only the frames that parsing waited for, so that what happens here does not depend on the number of threads. A frame
+        // that predicts from another damaged one is decoded, and dropped on its way out: that one's error comes before it.
+        for (int sources = MotionSources, i = 0; sources != 0; sources >>= 1, i++)
         {
-            if (reference?.Error is not null)
+            if ((sources & 1) != 0 && References[i]!.Error is not null)
             {
                 Fault = RefPicture.ReferenceFailed;
                 return;

@@ -41,6 +41,45 @@ internal sealed partial class Av1FrameJob
         return true;
     }
 
+    // Which references the estimation below may read the saved motion vectors of, all of it known from frame headers. LAST2 is
+    // counted even where three others leave no room for it.
+    public void FindMotionSources()
+    {
+        MotionSources = 0;
+        FrameHeader h = Header;
+        if (!h.UseRefFrameMvs)
+        {
+            return;
+        }
+
+        if (References[0]!.SavedOrderHints[Av1Constants.AltRefFrame] != h.OrderHints[Av1Constants.GoldenFrame])
+        {
+            AddSource(Av1Constants.LastFrame);
+        }
+
+        for (int source = Av1Constants.BwdRefFrame; source <= Av1Constants.AltRefFrame; source++)
+        {
+            if (RelativeDistance(h.OrderHints[source], h.OrderHint) > 0)
+            {
+                AddSource(source);
+            }
+        }
+
+        AddSource(Av1Constants.Last2Frame);
+    }
+
+    private void AddSource(int source)
+    {
+        if (Projects(Reference(source)))
+        {
+            MotionSources |= 1 << (source - Av1Constants.LastFrame);
+        }
+    }
+
+    // Whether a reference's motion vectors can be projected into this frame: same size, and not an intra frame.
+    private bool Projects(RefPicture picture) => picture.MiRows == Header.MiRows && picture.MiCols == Header.MiCols
+        && picture.FrameType != Av1Constants.IntraOnlyFrame && picture.FrameType != Av1Constants.KeyFrame;
+
     private void PrepareMotionField()
     {
         FrameHeader h = Header;
@@ -50,7 +89,6 @@ internal sealed partial class Av1FrameJob
             _fieldMvs = new Mv[count];
             _fieldOffsets = new byte[count];
         }
-
     }
 
     // Of the rows and columns of 8x8 blocks given; the rows start a multiple of 8 down, as a projection stays within its 8.
@@ -94,8 +132,7 @@ internal sealed partial class Av1FrameJob
     {
         FrameHeader h = Header;
         RefPicture picture = Reference(source);
-        if (picture.MiRows != h.MiRows || picture.MiCols != h.MiCols
-            || picture.FrameType == Av1Constants.IntraOnlyFrame || picture.FrameType == Av1Constants.KeyFrame)
+        if (!Projects(picture))
         {
             return false;
         }
