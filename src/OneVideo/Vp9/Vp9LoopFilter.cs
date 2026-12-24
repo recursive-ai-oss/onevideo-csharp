@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using static RecursiveAI.OneVideo.Vp9.Vp9Constants;
 
 namespace RecursiveAI.OneVideo.Vp9;
@@ -21,16 +23,13 @@ internal static class Vp9LoopFilter
         {
             for (int plane = 0; plane < 3; plane++)
             {
-                for (int pass = 0; pass < 2; pass++)
+                if (job.Header.BitDepth == 8)
                 {
-                    if (job.Header.BitDepth == 8)
-                    {
-                        FilterSuperblock<byte>(job, plane, pass, superblockRow * 8, column * 8);
-                    }
-                    else
-                    {
-                        FilterSuperblock<ushort>(job, plane, pass, superblockRow * 8, column * 8);
-                    }
+                    FilterSuperblock<byte>(job, plane, superblockRow * 8, column * 8);
+                }
+                else
+                {
+                    FilterSuperblock<ushort>(job, plane, superblockRow * 8, column * 8);
                 }
             }
         }
@@ -68,95 +67,157 @@ internal static class Vp9LoopFilter
         }
     }
 
+    // What the filtering of an 8x8 block's edges takes from the block. A level of zero: its edges are not filtered.
+    private struct EdgeBlock
+    {
+        public byte Level;
+        public byte TxSize;
+        public byte SkipSize;
+        public bool InsideTransforms;
+    }
+
+    [InlineArray(64)]
+    private struct EdgeBlocks
+    {
+        private EdgeBlock _first;
+    }
+
     // The superblock loop filter process (8.8.2 to 8.8.4), an 8x8 block of the plane at a time: along each of its two edges
-    // in one direction the eight lines share a filter size and strength. Lines of one direction do not depend on each other,
-    // so this order gives the same result as going edge by edge.
-    private static void FilterSuperblock<TPixel>(Vp9FrameJob job, int plane, int pass, int row, int column)
+    // in one direction the eight lines share a filter size and strength. All vertical edges come before all horizontal ones,
+    // and lines that are apart along an edge do not depend on each other. So the edges at one distance across the superblock
+    // are taken together, and two blocks that follow one another along them can be filtered in one go.
+    [SkipLocalsInit]
+    private static void FilterSuperblock<TPixel>(Vp9FrameJob job, int plane, int row, int column)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         Vp9FrameHeader header = job.Header;
         int sub = plane > 0 ? 1 : 0;
-        int cells = 8 >> sub;
         int miRows = job.MiRows;
         int miColumns = job.MiColumns;
-        ref readonly Vp9Plane target = ref job.Planes[plane];
-        Span<TPixel> samples = target.Samples<TPixel>();
-        int stride = target.Stride;
-        int across = pass == 0 ? 1 : stride;
-        int sharpness = header.LoopFilterSharpness;
-        int sharpnessShift = sharpness > 4 ? 2 : sharpness > 0 ? 1 : 0;
 
-        for (int cellRow = 0; cellRow < cells; cellRow++)
+        // The blocks of the plane that are inside the picture.
+        int cellRows = Math.Min(8 >> sub, (miRows - row + sub) >> sub);
+        int cellColumns = Math.Min(8 >> sub, (miColumns - column + sub) >> sub);
+        Unsafe.SkipInit(out EdgeBlocks blocks);
+        for (int cellRow = 0; cellRow < cellRows; cellRow++)
         {
-            int miRow = row + (cellRow << sub);
-            if (miRow >= miRows)
+            for (int cellColumn = 0; cellColumn < cellColumns; cellColumn++)
             {
-                break;
-            }
-
-            for (int cellColumn = 0; cellColumn < cells; cellColumn++)
-            {
-                int miColumn = column + (cellColumn << sub);
-                if (miColumn >= miColumns)
-                {
-                    break;
-                }
-
-                ref readonly Vp9ModeInfo block = ref job.Info[(miRow * miColumns) + miColumn];
+                ref readonly Vp9ModeInfo block = ref job.Info[((row + (cellRow << sub)) * miColumns) + column + (cellColumn << sub)];
+                ref EdgeBlock edges = ref blocks[(cellRow * 8) + cellColumn];
                 if (block.Blank)
                 {
+                    edges.Level = 0;
                     continue;
                 }
 
                 // The adaptive filter strength process (8.8.4).
                 int modeType = block.YMode is NearestMv or NearMv or NewMv ? 1 : 0;
-                int level = job.FilterLevels[(block.SegmentId * EntriesPerSegment) + (Math.Max((int)block.Ref0, IntraFrame) * 2) + modeType];
-                if (level == 0)
-                {
-                    continue;
-                }
-
                 int size = block.Size;
-                int txSize = plane > 0 ? Vp9TileDecoder.UvTxSize(size, block.TxSize) : block.TxSize;
-                int skipSize = sub == 0 ? size : Math.Max(Block16x16, size);
-                bool insideTransforms = block.Ref0 <= IntraFrame || !block.Skip;
-                int limit = sharpness > 0 ? Math.Clamp(level >> sharpnessShift, 1, 9 - sharpness) : Math.Max(1, level >> sharpnessShift);
-                int blimit = (2 * (level + 2)) + limit;
-                int origin = ((miRow * 8) >> sub) * stride + ((miColumn * 8) >> sub);
+                edges.Level = job.FilterLevels[(block.SegmentId * EntriesPerSegment) + (Math.Max((int)block.Ref0, IntraFrame) * 2) + modeType];
+                edges.TxSize = (byte)(plane > 0 ? Vp9TileDecoder.UvTxSize(size, block.TxSize) : block.TxSize);
+                edges.SkipSize = (byte)(sub == 0 ? size : Math.Max(Block16x16, size));
+                edges.InsideTransforms = block.Ref0 <= IntraFrame || !block.Skip;
+            }
+        }
 
-                // The edge at the block's start, then the one four samples in.
+        ref readonly Vp9Plane target = ref job.Planes[plane];
+        Span<TPixel> samples = target.Samples<TPixel>();
+        int stride = target.Stride;
+        int sharpness = header.LoopFilterSharpness;
+        int sharpnessShift = sharpness > 4 ? 2 : sharpness > 0 ? 1 : 0;
+        bool pairs = typeof(TPixel) == typeof(byte) && Vp9LoopFilterKernels.CanPair;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int across = pass == 0 ? 1 : stride;
+            int along = pass == 0 ? stride : 1;
+            int distances = pass == 0 ? cellColumns : cellRows;
+            int length = pass == 0 ? cellRows : cellColumns;
+            for (int distance = 0; distance < distances; distance++)
+            {
+                // The edge at the blocks' start (half 0), then the one four samples in.
                 for (int half = 0; half < 2; half++)
                 {
-                    int edge = (2 * (pass == 0 ? cellColumn : cellRow)) + half;
-                    int miX = miColumn + (pass == 0 ? half * sub : 0);
-                    int miY = miRow + (pass == 1 ? half * sub : 0);
-                    if (miX >= miColumns || miY >= miRows || (half == 0 && (pass == 0 ? miColumn : miRow) == 0))
+                    int miAcross = (pass == 0 ? column : row) + (distance << sub);
+                    if (miAcross + (half * sub) >= (pass == 0 ? miColumns : miRows) || (half == 0 && miAcross == 0))
                     {
                         continue;
                     }
 
-                    bool blockEdge = half == 0
-                        && (pass == 0 ? miColumn % Vp9Tables.Num8x8Wide[skipSize] : miRow % Vp9Tables.Num8x8High[skipSize]) == 0;
+                    int edge = (2 * distance) + half;
 
-                    // The horizontal boundary of a chroma block that crosses the right edge of the picture is left alone.
-                    bool transformEdge = !(pass == 1 && sub == 1 && (miColumns & 1) != 0 && half != 0 && miColumn == miColumns - 1)
-                        && (edge & ((1 << txSize) - 1)) == 0;
-                    if (!blockEdge && !(transformEdge && insideTransforms))
+                    // An edge of eight lines still waiting for the one after it.
+                    Vp9EdgeStrength held = default;
+                    int heldAt = -1;
+                    int heldSize = 0;
+                    for (int step = 0; step < length; step++)
                     {
-                        continue;
+                        int cellRow = pass == 0 ? step : distance;
+                        int cellColumn = pass == 0 ? distance : step;
+                        EdgeBlock block = blocks[(cellRow * 8) + cellColumn];
+                        if (block.Level == 0)
+                        {
+                            continue;
+                        }
+
+                        int miRow = row + (cellRow << sub);
+                        int miColumn = column + (cellColumn << sub);
+                        int txSize = block.TxSize;
+                        bool blockEdge = half == 0
+                            && (pass == 0 ? miColumn % Vp9Tables.Num8x8Wide[block.SkipSize] : miRow % Vp9Tables.Num8x8High[block.SkipSize]) == 0;
+
+                        // The horizontal boundary of a chroma block that crosses the right edge of the picture is left alone.
+                        bool transformEdge = !(pass == 1 && sub == 1 && (miColumns & 1) != 0 && half != 0 && miColumn == miColumns - 1)
+                            && (edge & ((1 << txSize) - 1)) == 0;
+                        if (!blockEdge && !(transformEdge && block.InsideTransforms))
+                        {
+                            continue;
+                        }
+
+                        // The filter size process (8.8.3).
+                        int filterSize = txSize == Tx4x4 && (edge & 7) == 0 ? Tx8x8 : Math.Min(Tx16x16, txSize);
+                        if (filterSize == Tx16x16 && sub == 1 && miAcross + (half * sub) == (pass == 0 ? miColumns : miRows) - 1)
+                        {
+                            filterSize = Tx8x8;
+                        }
+
+                        // A chroma block's last four lines can be outside the picture.
+                        int lines = sub == 1 && (pass == 0 ? miRow + 1 >= miRows : miColumn + 1 >= miColumns) ? 4 : 8;
+                        int level = block.Level;
+                        int limit = sharpness > 0 ? Math.Clamp(level >> sharpnessShift, 1, 9 - sharpness) : Math.Max(1, level >> sharpnessShift);
+                        Vp9EdgeStrength strength = new(limit, (2 * (level + 2)) + limit, level >> 4);
+                        int position = ((miRow * 8) >> sub) * stride + ((miColumn * 8) >> sub) + (half * 4 * across);
+                        if (heldAt >= 0)
+                        {
+                            if (lines == 8 && filterSize == heldSize && position == heldAt + (8 * along))
+                            {
+                                Vp9LoopFilterKernels.FilterPair(
+                                    MemoryMarshal.AsBytes(samples), heldAt, stride, pass == 0, held, strength, filterSize);
+                                heldAt = -1;
+                                continue;
+                            }
+
+                            Vp9LoopFilterKernels.FilterEdge(
+                                samples, heldAt, stride, pass == 0, 8, held.Limit, held.Blimit, held.Thresh, heldSize, header.BitDepth);
+                            heldAt = -1;
+                        }
+
+                        if (pairs && lines == 8)
+                        {
+                            (held, heldAt, heldSize) = (strength, position, filterSize);
+                            continue;
+                        }
+
+                        Vp9LoopFilterKernels.FilterEdge(
+                            samples, position, stride, pass == 0, lines, strength.Limit, strength.Blimit, strength.Thresh, filterSize, header.BitDepth);
                     }
 
-                    // The filter size process (8.8.3).
-                    int filterSize = txSize == Tx4x4 && (edge & 7) == 0 ? Tx8x8 : Math.Min(Tx16x16, txSize);
-                    if (filterSize == Tx16x16 && sub == 1 && (pass == 0 ? miX == miColumns - 1 : miY == miRows - 1))
+                    if (heldAt >= 0)
                     {
-                        filterSize = Tx8x8;
+                        Vp9LoopFilterKernels.FilterEdge(
+                            samples, heldAt, stride, pass == 0, 8, held.Limit, held.Blimit, held.Thresh, heldSize, header.BitDepth);
                     }
-
-                    // A chroma block's last four lines can be outside the picture.
-                    int lines = sub == 1 && (pass == 0 ? miRow + 1 >= miRows : miColumn + 1 >= miColumns) ? 4 : 8;
-                    Vp9LoopFilterKernels.FilterEdge(
-                        samples, origin + (half * 4 * across), stride, pass == 0, lines, limit, blimit, level >> 4, filterSize, header.BitDepth);
                 }
             }
         }

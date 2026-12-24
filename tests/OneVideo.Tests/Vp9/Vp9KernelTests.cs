@@ -483,6 +483,50 @@ public sealed class Vp9KernelTests
         Assert.True(changedFar > 100, $"{changedFar}");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoopFilterPairMatchesScalar(bool vertical)
+    {
+        Assert.SkipUnless(Vp9LoopFilterKernels.CanPair, "No 256-bit vectors.");
+        Random random = new(5);
+        byte[] start = new byte[Stride * 48];
+        int changedFar = 0;
+        for (int iteration = 0; iteration < 40000; iteration++)
+        {
+            int kind = iteration % 4;
+            int level = random.Next(256);
+            int jump = random.Next(-12, 13);
+            for (int i = 0; i < start.Length; i++)
+            {
+                int side = (vertical ? i % Stride : i / Stride) < 16 ? 0 : jump;
+                start[i] = kind switch
+                {
+                    0 => (byte)random.Next(256),
+                    1 => (byte)(random.Next(2) * 255),
+                    _ => (byte)Math.Clamp(level + side + (random.Next(kind == 2 ? 2 : 40) == 0 ? random.Next(-3, 4) : 0), 0, 255),
+                };
+            }
+
+            int filterSize = random.Next(3);
+            Vp9EdgeStrength first = new(random.Next(1, 64), random.Next(5, 194), random.Next(16));
+            Vp9EdgeStrength second = new(random.Next(1, 64), random.Next(5, 194), random.Next(16));
+            int position = (16 * Stride) + 16;
+            byte[] expected = [.. start];
+            byte[] actual = [.. start];
+            int next = 8 * (vertical ? Stride : 1);
+            Vp9LoopFilterKernels.FilterScalar<byte>(expected, position, Stride, vertical, 8, first.Limit, first.Blimit, first.Thresh, filterSize, 8);
+            Vp9LoopFilterKernels.FilterScalar<byte>(expected, position + next, Stride, vertical, 8, second.Limit, second.Blimit, second.Thresh, filterSize, 8);
+            Vp9LoopFilterKernels.FilterPair(actual, position, Stride, vertical, first, second, filterSize);
+            Assert.True(expected.AsSpan().SequenceEqual(actual), $"iteration {iteration}, size {filterSize}");
+            int far = position + next + (6 * (vertical ? 1 : Stride));
+            changedFar += expected[far] != start[far] ? 1 : 0;
+        }
+
+        // The widest filter ran, in the second edge too.
+        Assert.True(changedFar > 100, $"{changedFar}");
+    }
+
     private static void Fill(byte[] samples, Random random, int iteration)
     {
         switch (iteration % 3)
