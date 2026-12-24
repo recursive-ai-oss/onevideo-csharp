@@ -18,6 +18,11 @@ internal static class LoopFilter
         FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, VideoFrame frame, int bits, int firstRow, int endRow)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
+        // The mode info rows and columns that hold samples of the frame.
+        int rows = (header.FrameHeight + 3) >> 2;
+        int cols = (header.FrameWidth + 3) >> 2;
+        endRow = Math.Min(endRow, rows);
+        Span<byte> levels = stackalloc byte[Levels.Size];
         for (int plane = 0; plane < sequence.NumPlanes; plane++)
         {
             if (plane != 0 && header.LoopFilterLevel[1 + plane] == 0)
@@ -31,30 +36,31 @@ internal static class LoopFilter
             int colStep = plane == 0 ? 1 : 1 << sequence.SubsamplingX;
             for (int pass = 0; pass < 2; pass++)
             {
+                levels.Clear();
+                Plane edges = new(header, sequence, blocks, plane, pass, levels);
                 if (bits == 0)
                 {
                     for (int row = firstRow; row < endRow; row += rowStep)
                     {
-                        for (int col = 0; col < header.MiCols; col += colStep)
+                        for (int col = 0; col < cols; col += colStep)
                         {
-                            Edge(header, sequence, blocks, samples, stride, plane, pass, row, col);
+                            Edge(header, in edges, samples, stride, row, col, sequence.BitDepth);
                         }
                     }
                 }
                 else if (pass == 0)
                 {
-                    // Vertical edges: two pieces one below the other, columns left to right. A column inside the transform block
-                    // of both has no edge, so each step goes to where the narrower one ends.
+                    // Vertical edges: two pieces one below the other, columns left to right from the first inside the frame. A
+                    // column inside the transform block of both has no edge, so each step goes to where the narrower one ends.
                     for (int row = firstRow; row < endRow; row += 2 * rowStep)
                     {
-                        LevelCache cache = new();
-                        for (int col = 0; col < header.MiCols;)
+                        for (int col = colStep; col < cols;)
                         {
-                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache, out int size);
+                            Piece first = edges.Describe(row, col, out int size);
                             Piece second = default;
-                            if (row + rowStep < header.MiRows)
+                            if (row + rowStep < rows)
                             {
-                                second = Describe(header, sequence, blocks, plane, pass, row + rowStep, col, ref cache, out int other);
+                                second = edges.Describe(row + rowStep, col, out int other);
                                 size = Math.Min(size, other);
                             }
 
@@ -66,16 +72,15 @@ internal static class LoopFilter
                 else
                 {
                     // Horizontal edges: two pieces side by side, rows top to bottom. Columns do not touch each other.
-                    for (int col = 0; col < header.MiCols; col += 2 * colStep)
+                    for (int col = 0; col < cols; col += 2 * colStep)
                     {
-                        LevelCache cache = new();
-                        for (int row = firstRow; row < endRow;)
+                        for (int row = Math.Max(firstRow, rowStep); row < endRow;)
                         {
-                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache, out int size);
+                            Piece first = edges.Describe(row, col, out int size);
                             Piece second = default;
-                            if (col + colStep < header.MiCols)
+                            if (col + colStep < cols)
                             {
-                                second = Describe(header, sequence, blocks, plane, pass, row, col + colStep, ref cache, out int other);
+                                second = edges.Describe(row, col + colStep, out int other);
                                 size = Math.Min(size, other);
                             }
 
@@ -99,103 +104,139 @@ internal static class LoopFilter
     // One 4-sample piece of an edge: the first sample after it, and how it is filtered. A filter size of 0 is none.
     private readonly record struct Piece(int Start, int FilterSize, int Level);
 
-    // The level of the last block seen: neighbouring pieces mostly share their block.
-    private struct LevelCache
+    // The filter levels of one plane and direction by segment, reference and kind of mode, for blocks without a delta of their
+    // own: each entry is the level and one, or 0 until it is asked for.
+    private static class Levels
     {
-        private int _position;
-        private int _level;
-        private bool _held;
-
-        public int Level(FrameHeader header, FrameBlocks blocks, int position, int plane, int pass)
-        {
-            if (!_held || position != _position)
-            {
-                _held = true;
-                _position = position;
-                _level = LoopFilter.Level(header, ref blocks.Blocks[position], plane, pass);
-            }
-
-            return _level;
-        }
+        public const int Size = 8 * 9 * 2;
     }
 
-    private static Piece Describe(
-        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, int plane, int pass, int row, int col, ref LevelCache cache, out int size)
+    // What describing the edges of one plane in one direction needs.
+    private readonly ref struct Plane
     {
-        // In 4x4 blocks of the plane, along the direction the edges are crossed.
-        size = 1;
-        int subX = plane > 0 ? sequence.SubsamplingX : 0;
-        int subY = plane > 0 ? sequence.SubsamplingY : 0;
-        int dx = pass == 0 ? 1 : 0;
-        int dy = pass == 1 ? 1 : 0;
-        int x = col * 4;
-        int y = row * 4;
-        row |= subY;
-        col |= subX;
-        if (x >= header.FrameWidth || y >= header.FrameHeight || (pass == 0 && x == 0) || (pass == 1 && y == 0))
+        private readonly FrameHeader _header;
+        private readonly ReadOnlySpan<byte> _txSizes;
+        private readonly ReadOnlySpan<int> _grid;
+        private readonly ReadOnlySpan<BlockInfo> _blocks;
+        private readonly ReadOnlySpan<byte> _lengths;
+        private readonly Span<byte> _levels;
+        private readonly int _stride;
+        private readonly int _subX;
+        private readonly int _subY;
+        private readonly int _plane;
+        private readonly int _pass;
+        private readonly int _index;
+        private readonly int _widest;
+
+        public Plane(FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, int plane, int pass, Span<byte> levels)
         {
-            return default;
+            _header = header;
+            _txSizes = blocks.LoopfilterTxSizes[plane];
+            _grid = blocks.Grid;
+            _blocks = blocks.Blocks;
+            _lengths = pass == 0 ? Av1Tables.TxWidth : Av1Tables.TxHeight;
+            _levels = levels;
+            _stride = blocks.Stride;
+            _subX = plane > 0 ? sequence.SubsamplingX : 0;
+            _subY = plane > 0 ? sequence.SubsamplingY : 0;
+            _plane = plane;
+            _pass = pass;
+            _index = plane == 0 ? pass : plane + 1;
+            _widest = plane == 0 ? 16 : 8;
         }
 
-        int xP = x >> subX;
-        int yP = y >> subY;
-        int prevRow = row - (dy << subY);
-        int prevCol = col - (dx << subX);
-        int txSz = blocks.LoopfilterTxSizes[plane][((row >> subY) * blocks.Stride) + (col >> subX)];
-        int length = pass == 0 ? Av1Tables.TxWidth[txSz] : Av1Tables.TxHeight[txSz];
-        size = length >> 2;
-        if ((pass == 0 ? xP : yP) % length != 0)
+        public int Index => _plane;
+
+        public int Pass => _pass;
+
+        // The piece at a mode info position inside the frame, with no edge before the frame's first column or row. `size` is
+        // the transform block's length across the edges, in 4x4 blocks of the plane.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Piece Describe(int row, int col, out int size)
         {
-            return default;
+            int xP = (col * 4) >> _subX;
+            int yP = (row * 4) >> _subY;
+            row |= _subY;
+            col |= _subX;
+            int at = ((row >> _subY) * _stride) + (col >> _subX);
+            int txSz = _txSizes[at];
+            int length = _lengths[txSz];
+            size = length >> 2;
+            int across = _pass == 0 ? xP : yP;
+
+            // Transform blocks are a power of two long.
+            if ((across & (length - 1)) != 0 || across == 0)
+            {
+                return default;
+            }
+
+            int position = _grid[(row * _stride) + col];
+            ref readonly BlockInfo block = ref _blocks[position];
+            if (block.Skip && block.Ref0 > Av1Constants.IntraFrame)
+            {
+                int planeSize = _plane == 0 ? block.MiSize : Av1Tables.SubsampledSize[(block.MiSize * 4) + (_subX * 2) + _subY];
+                int blockLength = 4 * (_pass == 0 ? Av1Tables.Num4x4Wide[planeSize] : Av1Tables.Num4x4High[planeSize]);
+                if ((across & (blockLength - 1)) != 0)
+                {
+                    return default;
+                }
+            }
+
+            int previousLength = _lengths[_txSizes[at - (_pass == 0 ? 1 : _stride)]];
+            int filterSize = Math.Min(_widest, Math.Min(previousLength, length));
+            int level = BlockLevel(in block);
+            if (level == 0)
+            {
+                int previousRow = row - (_pass == 1 ? 1 << _subY : 0);
+                int previousCol = col - (_pass == 0 ? 1 << _subX : 0);
+                level = BlockLevel(in _blocks[_grid[(previousRow * _stride) + previousCol]]);
+                if (level == 0)
+                {
+                    return default;
+                }
+            }
+
+            return new Piece((yP << 16) | xP, filterSize, level);
         }
 
-        int position = blocks.Grid[(row * blocks.Stride) + col];
-        ref BlockInfo block = ref blocks.Blocks[position];
-        ref BlockInfo previous = ref blocks.At(prevRow, prevCol);
-        int planeSize = plane == 0 ? block.MiSize : Av1Tables.SubsampledSize[(block.MiSize * 4) + (subX * 2) + subY];
-        bool isBlockEdge = pass == 0 ? xP % (4 * Av1Tables.Num4x4Wide[planeSize]) == 0 : yP % (4 * Av1Tables.Num4x4High[planeSize]) == 0;
-        if (!isBlockEdge && block.Skip && block.Ref0 > Av1Constants.IntraFrame)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int BlockLevel(in BlockInfo block)
         {
-            return default;
-        }
+            if (block.DeltaLf[_header.DeltaLfMulti ? _index : 0] != 0)
+            {
+                return Level(_header, in block, _plane, _pass);
+            }
 
-        int prevTxSz = blocks.LoopfilterTxSizes[plane][((prevRow >> subY) * blocks.Stride) + (prevCol >> subX)];
-        int baseSize = pass == 0
-            ? Math.Min((int)Av1Tables.TxWidth[prevTxSz], Av1Tables.TxWidth[txSz])
-            : Math.Min((int)Av1Tables.TxHeight[prevTxSz], Av1Tables.TxHeight[txSz]);
-        int filterSize = Math.Min(plane == 0 ? 16 : 8, baseSize);
-        int level = cache.Level(header, blocks, position, plane, pass);
-        if (level == 0)
-        {
-            level = Level(header, ref previous, plane, pass);
-        }
+            int modeType = block.YMode >= Av1Constants.NearestMv && block.YMode != Av1Constants.GlobalMv && block.YMode != Av1Constants.GlobalGlobalMv ? 1 : 0;
+            ref byte held = ref _levels[(((block.SegmentId * 9) + block.Ref0 + 1) * 2) + modeType];
+            if (held == 0)
+            {
+                held = (byte)(Level(_header, in block, _plane, _pass) + 1);
+            }
 
-        if (level == 0)
-        {
-            return default;
+            return held - 1;
         }
-
-        return new Piece((yP << 16) | xP, filterSize, level);
     }
 
     private static void Edge<TPixel>(
-        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, Span<TPixel> samples, int stride, int plane, int pass, int row, int col)
+        FrameHeader header, in Plane edges, Span<TPixel> samples, int stride, int row, int col, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
-        LevelCache cache = new();
-        Piece piece = Describe(header, sequence, blocks, plane, pass, row, col, ref cache, out _);
+        Piece piece = edges.Describe(row, col, out _);
         if (piece.FilterSize == 0)
         {
             return;
         }
 
+        int plane = edges.Index;
+        int pass = edges.Pass;
         Limits(header, piece.Level, out int limit, out int blimit, out int thresh);
         int step = pass == 0 ? 1 : stride;
         int along = pass == 0 ? stride : 1;
         int start = ((piece.Start >> 16) * stride) + (piece.Start & 0xFFFF);
         for (int i = 0; i < 4; i++)
         {
-            Filter(samples, start + (i * along), step, plane, limit, blimit, thresh, piece.FilterSize, sequence.BitDepth);
+            Filter(samples, start + (i * along), step, plane, limit, blimit, thresh, piece.FilterSize, bitDepth);
         }
     }
 
@@ -266,7 +307,7 @@ internal static class LoopFilter
         }
     }
 
-    private static int Level(FrameHeader header, ref BlockInfo block, int plane, int pass)
+    private static int Level(FrameHeader header, in BlockInfo block, int plane, int pass)
     {
         int index = plane == 0 ? pass : plane + 1;
         int deltaLf = block.DeltaLf[header.DeltaLfMulti ? index : 0];
