@@ -16,6 +16,7 @@ public sealed class Av1DecoderTests
     {
         "inter" => (Av1Streams.Inter, Av1Streams.InterChecksums),
         "full" => (Av1Streams.FullChroma, Av1Streams.FullChromaChecksums),
+        "half" => (Av1Streams.HalfWidthChroma, Av1Streams.HalfWidthChromaChecksums),
         "screen" => (Av1Streams.Screen, Av1Streams.ScreenChecksums),
         "filtered" => (Av1Streams.Filtered, Av1Streams.FilteredChecksums),
         "grain" => Vector("av1/av1-1-b8-23-film_grain-50.ivf"),
@@ -40,6 +41,8 @@ public sealed class Av1DecoderTests
     [InlineData("filtered", 8)]
     [InlineData("full", 1)]
     [InlineData("full", 8)]
+    [InlineData("half", 1)]
+    [InlineData("half", 8)]
     public void OutputIsBitExact(string name, int threads)
     {
         (byte[] stream, string[] checksums) = Get(name);
@@ -140,6 +143,7 @@ public sealed class Av1DecoderTests
     [InlineData("filtered")]
     [InlineData("grain")]
     [InlineData("full")]
+    [InlineData("half")]
     public void DamagedStreamsGiveTheSamePicturesAtEveryThreadCount(string name)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
@@ -161,11 +165,12 @@ public sealed class Av1DecoderTests
         }
     }
 
-    private static readonly string[] FuzzStreams = ["inter", "screen", "tenbit", "filtered", "full"];
+    private static readonly string[] FuzzStreams = ["inter", "screen", "tenbit", "filtered", "full", "half"];
 
     private static readonly string[] FuzzSets =
         ["av1", "argon/profile0_core/streams", "argon/profile0_core_special/streams", "argon/profile0_not_annexb/streams", "argon/profile_switching/streams",
-            "argon/profile1_core/streams", "argon/profile1_core_special/streams", "argon/profile1_not_annexb/streams"];
+            "argon/profile1_core/streams", "argon/profile1_core_special/streams", "argon/profile1_not_annexb/streams",
+            "argon/profile2_core/streams", "argon/profile2_core_special/streams", "argon/profile2_not_annexb_special/streams"];
 
     [Fact]
     public void DamagedStreamsOnSeveralThreads()

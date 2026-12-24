@@ -97,6 +97,53 @@ public sealed class Av1StillPictureTests
         Assert.Equal(checksum, Checksum(frame));
     }
 
+    // The same pattern in 4:2:2.
+    private static readonly string Half8 =
+        "EgAKBlgZsMFsCDKLBUSgACJPUFC55XDmD59es2T6jAgTmuOTN2ywIgwGDb21/Mtm546v56MNeHNQQW+VXmsHKLO+I50HzRE7ef7bJyOTdI8l" +
+        "23hSBkoZsHyLuCKzn/aGshVGVKa6mcA1gmWIafGgLrMfV/fWu1xyTyIyv+79uGxEgXz6d2dtHwYJe6zSJI9nHGNEWuQwH2RsdJ7eoRVuzcjV" +
+        "0fmxrzfvZm3nKXdicgIGFh/D5luZPYCFjBXjcuY166xBUUCd26F3BInbESx7z/laXOzkZagTpz6+n+tyYP6n//sHVlfZlHWBzhfEcZI6pbMw" +
+        "zIQGuPW2TjS4dJcDsBAslmIfzhavwrR4wR6gRqcaNvRHU5Xf9L+TTRZNsFCauAVbWzbvs2keKv0aIdKy+f7RimvUQ6TOwiPrI9zpOIbLuZfO" +
+        "eJR/tDLxS3fQTd9gekNCCP4JE7FqQ9zOUJVviCnioVBwjxInu1Y5AEQvgBOuTwNglR1OXE+rsx4C1fpkwh5tPlK1NTr1MQUgtA1iIkancpZw" +
+        "sRTlLCRdOgk+4lGjExgddeSOuwi/AruscyBt9EPJClcZoRuncK18kycXxpH0iYox4RV5F8BSq3ZVdQQ8stiWU8EmbealqUIzcaWGJ+kC7AFG" +
+        "FJkV3zegdYmAE4dBnvA8vfbcZjyl7P2fcqEAfeLs2P+nzIcRH888qNzGWG5b44LJYZ5LD0K147YXTrh5sNRsh0/gfuC5/9uwZxU5EEIXQGFd" +
+        "BdklCk6NKNcPnZoq72SrqiFohTJCP8GyjoaX0QiHZfYKansBk8kdS2WYIvBLQFSegfJYH7klA6WtPj6mwwd51+FeJjrLE3xSKPRhx0ClyyAW" +
+        "JFDY72J0Mwq5/aBUAMjNtA==";
+
+    private static readonly string Half10 =
+        "EgAKBlgZsMFuBDLzBESgAANSXFFb5XDrMsvAJFOE/iBUIix0vEf5iITk7YLzxZLX72G3sGL80xwjqZNKVm4J/nzl4apFkDAStv4zP5vaYDK4" +
+        "4YuFI1E0wO52yv9kGihO/x1OSJewpn79CqvQjA9E8rt2PQPmZ/99fTfWXlTAC+1zXFYxR/VcEkg2ViSmBP+g0LgYApVe5qMlcAeueNgJ9yx1" +
+        "WUjcPaujsyGRSqayi9ZXtzEgPQB1TY26aGcakbNUp52H7n5nS+OuKDLJdSkgc4vlP6Eja1HRMDmcxPOrR9CN/p4OGkg67xD9ovxYjYpz2tKr" +
+        "InjZQiHXY3ej3E68uCxVrnG9T+OYYemkdaWHR3yzAyEmkinczmqvKn5Lkbt6BIQgc13c88p7KMVpZ95lvYLRZp0weqOrJTaHSSVbtqdZcs6w" +
+        "1ommS+hxyPI35khhyspB0dKnNHTYMSQh71/mU/f0YlWSavmrLFlz0FwZZdYRkeyjL2OwgaW6mDeHryDAPcuRdT72B7Mmx+Abyhl1EEkz+hGm" +
+        "Nkf73/XfzqxZx9WWdICpUE6i/IavF+SsRVil8FpCNeAKgFWOnWFTg71wA62jw/qiBfm/24cD6UvCxxuvtQlrLR6LDtsahHJVa9vWM1aNvvtv" +
+        "W7Qa4jLQPqKLd0rG078dnI3g3Pfg4d9FKa9kQU2CEgptKxqvlQ/xT1EVc4OJ0CBu70BvZD3MFJeimiZYsx/dcIPTChO4Cl3mHQbg/ZOrMwvP" +
+        "MehQMyHp3pkuVnX4Vy9mfEoQ7uGwQSfausZtNEO0cOFTDA0hekl3M4kZyBV5hoTl04FNvs+HgHLSQxjAu4B4e7YSReCqYpntRg==";
+
+    [Theory]
+    [InlineData(8, "125c0ca6240ede6eef5c5afd8a903a6a")]
+    [InlineData(10, "38b26a8b933514bf5d762320084037ec")]
+    public void DecodesHalfWidthChromaToItsPlanes(int bitDepth, string checksum)
+    {
+        byte[] data = Convert.FromBase64String(bitDepth == 8 ? Half8 : Half10);
+        AssertReducedStillPictureHeader(data);
+
+        using VideoFrame frame = Decode(data, VideoDecoderOptions.Default with { ThreadCount = 1 });
+
+        Assert.Equal((bitDepth, ChromaSubsampling.Yuv422), (frame.Format.BitDepth, frame.Format.Subsampling));
+        Assert.Equal((49, 66), (frame.GetVisible(VideoPlane.U).Width, frame.GetVisible(VideoPlane.U).Height));
+        Assert.Equal(checksum, Checksum(frame));
+    }
+
+    // high_bitdepth and twelve_bit of the av1C record, in the Professional profile.
+    [Fact]
+    public void TwelveBitsAreRefusedByName()
+    {
+        var configuration = new VideoCodecConfiguration(VideoCodec.Av1) { Data = new byte[] { 0x81, 0x40, 0x68, 0x00 } };
+        UnsupportedVideoException refused = Assert.Throws<UnsupportedVideoException>(
+            () => new Av1DecoderFactory().Create(configuration, VideoDecoderOptions.Default));
+        Assert.Contains("12-bit", refused.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnSrgbPictureConvertsBackToItsPixels()
     {

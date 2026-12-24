@@ -65,9 +65,9 @@ internal sealed class SequenceHeader
         SequenceHeader s = new();
         BitReader r = new(data);
         s.SeqProfile = (int)r.ReadBits(3);
-        if (s.SeqProfile > 1)
+        if (s.SeqProfile > 2)
         {
-            throw new UnsupportedVideoException(s.SeqProfile == 2 ? "AV1 Professional profile (4:2:2 and 12-bit)" : "AV1 reserved profile");
+            throw new UnsupportedVideoException("AV1 reserved profile");
         }
 
         s.StillPicture = r.ReadBit();
@@ -183,6 +183,11 @@ internal sealed class SequenceHeader
 
         // color_config()
         bool highBitDepth = r.ReadBit();
+        if (s.SeqProfile == 2 && highBitDepth && r.ReadBit())
+        {
+            throw new UnsupportedVideoException("AV1 12-bit");
+        }
+
         s.BitDepth = highBitDepth ? 10 : 8;
         s.MonoChrome = s.SeqProfile != 1 && r.ReadBit();
         s.ColorPrimaries = s.TransferCharacteristics = s.MatrixCoefficients = 2;
@@ -193,8 +198,10 @@ internal sealed class SequenceHeader
             s.MatrixCoefficients = (int)r.ReadBits(8);
         }
 
-        // Main profile is 4:2:0 or monochrome, High profile 4:4:4.
-        s.SubsamplingX = s.SubsamplingY = s.SeqProfile == 1 ? 0 : 1;
+        // Main profile is 4:2:0 or monochrome, High profile 4:4:4, and Professional profile at 8 and 10 bits 4:2:2 or
+        // monochrome. Monochrome counts as subsampled both ways.
+        s.SubsamplingX = s.SeqProfile == 1 ? 0 : 1;
+        s.SubsamplingY = s.SeqProfile == 0 || s.MonoChrome ? 1 : 0;
         if (s.MonoChrome)
         {
             s.ColorRange = r.ReadBit();
@@ -206,7 +213,7 @@ internal sealed class SequenceHeader
             {
                 if (s.SeqProfile != 1)
                 {
-                    throw new VideoDataException("AV1 Main profile cannot carry 4:4:4 RGB.");
+                    throw new VideoDataException("Only AV1 High profile can carry 4:4:4 RGB at 8 or 10 bits.");
                 }
 
                 s.ColorRange = true;

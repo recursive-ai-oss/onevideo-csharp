@@ -100,9 +100,14 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
             throw new VideoDataException("Invalid av1C record.");
         }
 
-        if (record[1] >> 5 > 1)
+        if (record[1] >> 5 > 2)
         {
-            throw new UnsupportedVideoException("AV1 Professional profile (4:2:2 and 12-bit)");
+            throw new UnsupportedVideoException("AV1 reserved profile");
+        }
+
+        if (record[1] >> 5 == 2 && (record[2] & 0x20) != 0)
+        {
+            throw new UnsupportedVideoException("AV1 12-bit");
         }
 
         ReadOnlySpan<byte> obus = record[4..];

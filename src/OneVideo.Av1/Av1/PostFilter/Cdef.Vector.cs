@@ -40,14 +40,16 @@ internal static partial class Cdef
 
         for (int plane = 0; plane < numPlanes; plane++)
         {
-            int unit = plane == 0 ? 4 : 4 >> currFrame.Format.ChromaShiftX;
-            int size = 2 * unit;
-            int width = miCols * unit;
-            int height = miRows * unit;
+            int subX = plane == 0 ? 0 : currFrame.Format.ChromaShiftX;
+            int subY = plane == 0 ? 0 : currFrame.Format.ChromaShiftY;
+            int unitX = 4 >> subX, unitY = 4 >> subY;
+            int blockWidth = 2 * unitX, blockHeight = 2 * unitY;
+            int width = miCols * unitX;
+            int height = miRows * unitY;
             PlaneView<T> source = new(currFrame, (VideoPlane)plane, width, height);
             PlaneView<T> destination = new(cdefFrame, (VideoPlane)plane, width, height);
-            int top = row64 * 16 * unit;
-            int rows = Math.Min(16 * unit, height - top);
+            int top = row64 * 16 * unitY;
+            int rows = Math.Min(16 * unitY, height - top);
 
             // Column x of the plane is at x + 8 of a line, so that the copy can run past both ends.
             int stride = width + 32;
@@ -116,7 +118,7 @@ internal static partial class Cdef
                         continue;
                     }
 
-                    int dir = priStr == 0 ? 0 : scratch.Directions[slot];
+                    int dir = priStr == 0 ? 0 : ChromaDirection(scratch.Directions[slot], subX, subY);
                     if (plane == 0)
                     {
                         int varStr = (variance >> 6) != 0 ? Math.Min(BitOperations.Log2((uint)(variance >> 6)), 12) : 0;
@@ -125,11 +127,11 @@ internal static partial class Cdef
 
                     int damping = p.CdefDamping + coeffShift - (plane == 0 ? 0 : 1);
 
-                    int x0 = c * unit;
-                    int y0 = (r * unit) - top;
-                    ref short at = ref lines.Slice(((y0 + Border) * stride) + x0 + 8, ((size - 1) * stride) + size)[0];
-                    ref T to = ref MemoryMarshal.GetReference(destination.Row(top + y0).Slice(x0, size));
-                    Filter(ref at, stride, ref to, destination.Stride, size, priStr, secStr, damping, dir, coeffShift, bits);
+                    int x0 = c * unitX;
+                    int y0 = (r * unitY) - top;
+                    ref short at = ref lines.Slice(((y0 + Border) * stride) + x0 + 8, ((blockHeight - 1) * stride) + blockWidth)[0];
+                    ref T to = ref MemoryMarshal.GetReference(destination.Row(top + y0).Slice(x0, blockWidth));
+                    Filter(ref at, stride, ref to, destination.Stride, blockWidth, blockHeight, priStr, secStr, damping, dir, coeffShift, bits);
                 }
             }
         }
@@ -165,25 +167,25 @@ internal static partial class Cdef
 
     /// <summary>The filter process (section 7.15.3) for one block; <paramref name="source"/> is its first sample among the widened lines.</summary>
     internal static void Filter<T>(
-        ref short source, int sourceStride, ref T destination, int destinationStride, int size, int priStr, int secStr, int damping,
-        int dir, int coeffShift, int bits)
+        ref short source, int sourceStride, ref T destination, int destinationStride, int width, int height, int priStr, int secStr,
+        int damping, int dir, int coeffShift, int bits)
         where T : unmanaged
     {
-        if (size == 8 && bits >= 256)
+        if (width == 8 && bits >= 256)
         {
-            Filter<Av1Lanes256, T>(ref source, sourceStride, ref destination, destinationStride, size, priStr, secStr, damping, dir, coeffShift);
+            Filter<Av1Lanes256, T>(ref source, sourceStride, ref destination, destinationStride, width, height, priStr, secStr, damping, dir, coeffShift);
         }
         else
         {
-            Filter<Av1Lanes128, T>(ref source, sourceStride, ref destination, destinationStride, size, priStr, secStr, damping, dir, coeffShift);
+            Filter<Av1Lanes128, T>(ref source, sourceStride, ref destination, destinationStride, width, height, priStr, secStr, damping, dir, coeffShift);
         }
     }
 
     // Eight lanes hold a row of an 8 wide block or two rows of a 4 wide one; sixteen hold two rows of an 8 wide one.
     [SkipLocalsInit, MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Filter<TLanes, T>(
-        ref short source, int sourceStride, ref T destination, int destinationStride, int size, int priStr, int secStr, int damping,
-        int dir, int coeffShift)
+        ref short source, int sourceStride, ref T destination, int destinationStride, int width, int height, int priStr, int secStr,
+        int damping, int dir, int coeffShift)
         where TLanes : struct, IAv1Lanes<TLanes>
         where T : unmanaged
     {
@@ -196,32 +198,32 @@ internal static partial class Cdef
         int pri0 = LineOffset(dir, 0, sourceStride), pri1 = LineOffset(dir, 1, sourceStride);
         int left0 = LineOffset((dir + 6) & 7, 0, sourceStride), left1 = LineOffset((dir + 6) & 7, 1, sourceStride);
         int right0 = LineOffset((dir + 2) & 7, 0, sourceStride), right1 = LineOffset((dir + 2) & 7, 1, sourceStride);
-        int rowsAtOnce = TLanes.Count / size;
+        int rowsAtOnce = TLanes.Count / width;
         TLanes zero = TLanes.Create(0);
         TLanes outside = TLanes.Create(Outside);
         TLanes eight = TLanes.Create(8);
         Unsafe.SkipInit(out Vector256<short> gathered);
         ref short gather = ref Unsafe.As<Vector256<short>, short>(ref gathered);
-        for (int row = 0; row < size; row += rowsAtOnce)
+        for (int row = 0; row < height; row += rowsAtOnce)
         {
             ref short line = ref Unsafe.Add(ref source, row * sourceStride);
-            TLanes x = Gather<TLanes>(ref line, sourceStride, size);
+            TLanes x = Gather<TLanes>(ref line, sourceStride, width);
             TLanes sum = zero, low = x, high = x;
 
-            Pair<TLanes>(ref line, pri0, sourceStride, size, x, priThreshold, priShift, priTap0, outside, ref sum, ref low, ref high);
-            Pair<TLanes>(ref line, pri1, sourceStride, size, x, priThreshold, priShift, priTap1, outside, ref sum, ref low, ref high);
-            Pair<TLanes>(ref line, left0, sourceStride, size, x, secThreshold, secShift, secTap0, outside, ref sum, ref low, ref high);
-            Pair<TLanes>(ref line, left1, sourceStride, size, x, secThreshold, secShift, secTap1, outside, ref sum, ref low, ref high);
-            Pair<TLanes>(ref line, right0, sourceStride, size, x, secThreshold, secShift, secTap0, outside, ref sum, ref low, ref high);
-            Pair<TLanes>(ref line, right1, sourceStride, size, x, secThreshold, secShift, secTap1, outside, ref sum, ref low, ref high);
+            Pair<TLanes>(ref line, pri0, sourceStride, width, x, priThreshold, priShift, priTap0, outside, ref sum, ref low, ref high);
+            Pair<TLanes>(ref line, pri1, sourceStride, width, x, priThreshold, priShift, priTap1, outside, ref sum, ref low, ref high);
+            Pair<TLanes>(ref line, left0, sourceStride, width, x, secThreshold, secShift, secTap0, outside, ref sum, ref low, ref high);
+            Pair<TLanes>(ref line, left1, sourceStride, width, x, secThreshold, secShift, secTap1, outside, ref sum, ref low, ref high);
+            Pair<TLanes>(ref line, right0, sourceStride, width, x, secThreshold, secShift, secTap0, outside, ref sum, ref low, ref high);
+            Pair<TLanes>(ref line, right1, sourceStride, width, x, secThreshold, secShift, secTap1, outside, ref sum, ref low, ref high);
 
             // (8 + sum - (sum < 0)) >> 4
             sum = TLanes.ShiftRight(TLanes.Add(TLanes.Add(sum, TLanes.ShiftRight(sum, 15)), eight), 4);
             TLanes result = TLanes.Min(TLanes.Max(TLanes.Add(x, sum), low), high);
             TLanes.Store(result, ref gather);
-            for (int i = 0; i < TLanes.Count; i += size)
+            for (int i = 0; i < TLanes.Count; i += width)
             {
-                Put(ref Unsafe.Add(ref gather, i), ref Unsafe.Add(ref destination, (row + (i / size)) * destinationStride), size);
+                Put(ref Unsafe.Add(ref gather, i), ref Unsafe.Add(ref destination, (row + (i / width)) * destinationStride), width);
             }
         }
     }
@@ -229,12 +231,12 @@ internal static partial class Cdef
     // The two samples at plus and minus one offset.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Pair<TLanes>(
-        ref short line, int offset, int stride, int size, TLanes x, TLanes threshold, int shift, TLanes tap,
+        ref short line, int offset, int stride, int width, TLanes x, TLanes threshold, int shift, TLanes tap,
         TLanes outside, ref TLanes sum, ref TLanes low, ref TLanes high)
         where TLanes : struct, IAv1Lanes<TLanes>
     {
-        Tap(Gather<TLanes>(ref Unsafe.Add(ref line, offset), stride, size), x, threshold, shift, tap, outside, ref sum, ref low, ref high);
-        Tap(Gather<TLanes>(ref Unsafe.Subtract(ref line, offset), stride, size), x, threshold, shift, tap, outside, ref sum, ref low, ref high);
+        Tap(Gather<TLanes>(ref Unsafe.Add(ref line, offset), stride, width), x, threshold, shift, tap, outside, ref sum, ref low, ref high);
+        Tap(Gather<TLanes>(ref Unsafe.Subtract(ref line, offset), stride, width), x, threshold, shift, tap, outside, ref sum, ref low, ref high);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -255,27 +257,27 @@ internal static partial class Cdef
 
     // TLanes.Count samples of consecutive rows.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static TLanes Gather<TLanes>(ref short line, int stride, int size)
+    private static TLanes Gather<TLanes>(ref short line, int stride, int width)
         where TLanes : struct, IAv1Lanes<TLanes> =>
-        size < TLanes.Count ? TLanes.Halves(ref line, ref Unsafe.Add(ref line, stride)) : TLanes.Load(ref line);
+        width < TLanes.Count ? TLanes.Halves(ref line, ref Unsafe.Add(ref line, stride)) : TLanes.Load(ref line);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Put<T>(ref short source, ref T destination, int size)
+    private static void Put<T>(ref short source, ref T destination, int width)
         where T : unmanaged
     {
         ref byte to = ref Unsafe.As<T, byte>(ref destination);
         ref byte from = ref Unsafe.As<short, byte>(ref source);
         if (Unsafe.SizeOf<T>() == 2)
         {
-            Unsafe.CopyBlockUnaligned(ref to, ref from, (uint)(2 * size));
+            Unsafe.CopyBlockUnaligned(ref to, ref from, (uint)(2 * width));
             return;
         }
 
-        Vector128<ushort> value = size == 8
+        Vector128<ushort> value = width == 8
             ? Vector128.LoadUnsafe(ref from).AsUInt16()
             : Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref from)).AsUInt16();
         ulong bytes = Vector128.Narrow(value, value).AsUInt64().ToScalar();
-        if (size == 8)
+        if (width == 8)
         {
             Unsafe.WriteUnaligned(ref to, bytes);
         }

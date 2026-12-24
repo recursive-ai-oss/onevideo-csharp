@@ -437,13 +437,14 @@ public sealed class Av1KernelTests
         CdefScratch scratch = new();
         foreach ((int width, int height) in ((int, int)[])[(1, 1), (8, 8), (17, 9), (66, 70), (130, 64), (200, 136)])
         {
-            for (int iteration = 0; iteration < 8; iteration++)
+            for (int iteration = 0; iteration < 10; iteration++)
             {
-                bool mono = iteration == 7;
-                VideoFrame input = frames.Rent(width, height, depth, mono);
+                bool mono = iteration == 9;
+                ChromaSubsampling chroma = TestFrames.Chroma(iteration);
+                VideoFrame input = frames.Rent(width, height, depth, mono, chroma: chroma);
                 TestFrames.Randomize(input, random);
                 CdefParams parameters = TestFrames.Cdef(width, height, random);
-                VideoFrame expected = frames.Rent(width, height, depth, mono);
+                VideoFrame expected = frames.Rent(width, height, depth, mono, chroma: chroma);
                 for (int row = 0; row < Cdef.RowCount(height); row++)
                 {
                     Cdef.ApplyRow(parameters, input, expected, row, scratch, 0);
@@ -451,7 +452,7 @@ public sealed class Av1KernelTests
 
                 foreach (int bits in Widths)
                 {
-                    VideoFrame actual = frames.Rent(width, height, depth, mono);
+                    VideoFrame actual = frames.Rent(width, height, depth, mono, chroma: chroma);
                     for (int row = 0; row < Cdef.RowCount(height); row++)
                     {
                         Cdef.ApplyRow(parameters, input, actual, row, scratch, bits);
