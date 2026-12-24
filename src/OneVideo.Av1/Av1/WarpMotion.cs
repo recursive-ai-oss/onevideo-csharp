@@ -10,7 +10,7 @@ using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>Warped motion: sections 7.11.3.5 to 7.11.3.8.</summary>
-internal static class WarpMotion
+internal static partial class WarpMotion
 {
     private static long Round2Signed(long x, int n) =>
         n == 0 ? x : x >= 0 ? (x + (1L << (n - 1))) >> n : -((-x + (1L << (n - 1))) >> n);
@@ -181,7 +181,12 @@ internal static class WarpMotion
                 bool oneDown = OneFilter(sy, 7 * gamma, 7 * delta);
                 (int a, int b) = oneAcross ? (0, 0) : (alpha, beta);
                 (int g, int d) = oneDown ? (0, 0) : (gamma, delta);
-                if (bits >= 256 && Avx2.IsSupported)
+                if (AdvSimd.Arm64.IsSupported)
+                {
+                    AcrossAdvSimd<TPixel>(ref samples, rowBytes, sx, a, b, ref mid);
+                    DownAdvSimd(ref mid, sy, g, d, round1, bias, ref to, w);
+                }
+                else if (bits >= 256 && Avx2.IsSupported)
                 {
                     Across<TPixel, Av1Lanes256>(ref samples, rowBytes, sx, a, b, ref mid);
                     Down<Av1Lanes256>(ref mid, sy, g, d, round1, bias, ref to, w);
