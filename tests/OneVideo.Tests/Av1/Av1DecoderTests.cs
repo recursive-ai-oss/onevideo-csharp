@@ -172,13 +172,29 @@ public sealed class Av1DecoderTests
             "argon/profile1_core/streams", "argon/profile1_core_special/streams", "argon/profile1_not_annexb/streams",
             "argon/profile2_core/streams", "argon/profile2_core_special/streams", "argon/profile2_not_annexb_special/streams"];
 
+    // Professional profile, 4:2:2 and monochrome at 8 and 10 bits with film grain, as video and as single pictures, made
+    // from a generated pattern by libaom. It writes no Professional monochrome, so those are its Main profile streams with
+    // the profile number changed, which another decoder accepts.
+    private static readonly string[] ProfessionalStreams =
+        [.. from format in (string[])["half8", "half10", "mono8", "mono10"] from kind in (string[])["grain", "still"] select $"{format}-{kind}.ivf"];
+
     [Fact]
-    public void DamagedStreamsOnSeveralThreads()
+    public void DamagedStreamsOnSeveralThreads() => Fuzz(FuzzStreams, FuzzSets);
+
+    // The same for the Professional profile alone, which is a small part of the streams above.
+    [Fact]
+    public void DamagedProfessionalStreamsOnSeveralThreads() => Fuzz(
+        ["half"],
+        ["argon/profile2_core/streams", "argon/profile2_core_special/streams", "argon/profile2_not_annexb_special/streams", "argon/profile2_stress/streams"]);
+
+    private static void Fuzz(string[] names, string[] sets)
     {
-        List<(string, Func<IEnumerable<TestPacket>>)> streams = [.. FuzzStreams
-            .Select(name => (name, (Func<IEnumerable<TestPacket>>)(() => PacketReaders.Ivf(Get(name).Stream))))];
+        List<(string, Func<IEnumerable<TestPacket>>)> streams = [.. names
+            .Select(name => (name, (Func<IEnumerable<TestPacket>>)(() => PacketReaders.Ivf(Get(name).Stream)))),
+            .. ProfessionalStreams.Select(name => (name, (Func<IEnumerable<TestPacket>>)(() =>
+                PacketReaders.Ivf(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Av1", "Data", name))))))];
         string root = Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "";
-        foreach (string set in FuzzSets)
+        foreach (string set in sets)
         {
             string directory = Path.Combine(root, set);
             if (Directory.Exists(directory))

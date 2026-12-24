@@ -13,6 +13,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <None Include="../../samples/PlatformCheck/Clips/*.ivf" Link="Android/Clips/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Av1/Data/*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Playback/Data/*" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Playback/MediaSource/Data/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
