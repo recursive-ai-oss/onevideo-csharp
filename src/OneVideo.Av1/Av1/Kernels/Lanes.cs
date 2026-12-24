@@ -105,6 +105,11 @@ internal readonly partial struct Av1Lanes128(Vector128<short> value) : IAv1Lanes
         {
             bytes = Sse2.PackUnsignedSaturate(v, v);
         }
+        else if (AdvSimd.IsSupported)
+        {
+            Vector64<byte> clipped = AdvSimd.ExtractNarrowingSaturateUnsignedLower(v);
+            bytes = Vector128.Create(clipped, clipped);
+        }
         else
         {
             v = Vector128.Min(Vector128.Max(v, Vector128<short>.Zero), Vector128.Create((short)255));
