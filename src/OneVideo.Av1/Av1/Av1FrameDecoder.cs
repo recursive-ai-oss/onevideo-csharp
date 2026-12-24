@@ -24,6 +24,9 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     // when threads do.
     private const int QueueCapacity = 4;
     private const int MaxDepth = 8;
+
+    // Frames put off while skipping: the pictures the reference slots lead back to, more than a pyramid of 32 keeps.
+    private const int MaxDeferred = 32;
     private const int MaxThreads = 16;
 
     private readonly VideoCodecConfiguration _configuration;
@@ -61,6 +64,8 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     private int _depth;
     private bool _seenFrameHeader;
     private bool _skippingFrame;
+    private bool _deferFrame; // the frame whose tiles are being read may be put off
+    private readonly List<RefPicture> _deferred = new(MaxDeferred + 1); // oldest first
     private bool _needKeyframe = true;
     private int _nextTile;
     private int _operatingPointIdc;
@@ -323,7 +328,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
             }
 
             _seenFrameHeader = true;
-            StartFrame();
+            StartFrame(timestamp, duration);
             if (type == ObuFrame)
             {
                 reader.ByteAlign();

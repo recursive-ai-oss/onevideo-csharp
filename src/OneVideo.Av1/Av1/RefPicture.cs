@@ -32,6 +32,9 @@ internal sealed class RefPicture
     public int MiRows;
     public int BitDepth;
     public bool MonoChrome;
+
+    /// <summary>The job of a frame whose decoding is put off until something wanted needs its picture.</summary>
+    public Av1FrameJob? Deferred;
     public int SubsamplingX;
     public int OrderHint;
     public readonly int[] SavedOrderHints = new int[8];

@@ -30,6 +30,14 @@ public class Av1SkipTests
         (int decoded, int grained) = (decoder.DecodedFrames, decoder.GrainedFrames);
         Assert.Equal(packets.Count, straight.Count);
 
+        if (name == "pyramid")
+        {
+            // Skipping to the end leaves out what the last frames are not decoded from, references included.
+            int before = decoder.DecodedFrames;
+            Decode(decoder, packets, Frame * (packets.Count - 1), Frame);
+            Assert.InRange(decoder.DecodedFrames - before, 1, decoded / 2);
+        }
+
         // On a frame's start, within it, and past the end; with durations and without.
         foreach (TimeSpan duration in (TimeSpan[])[Frame, TimeSpan.Zero])
         {

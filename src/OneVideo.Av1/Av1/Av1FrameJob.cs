@@ -172,9 +172,6 @@ internal sealed class Av1Output
     /// <summary>A key frame: after an error, decoding can go on from here.</summary>
     public bool StartsAfresh;
 
-    /// <summary>The frame's decoding, when it has been put off until the frame is known to be wanted.</summary>
-    public Av1FrameJob? Deferred;
-
     /// <summary>Which packet it came in.</summary>
     public long Packet;
 

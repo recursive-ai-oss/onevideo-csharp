@@ -47,16 +47,12 @@ internal sealed partial class Av1FrameDecoder
     private RefPicture? _primary;
 
     // Takes a job for the frame whose header was just read and settles everything that depends on the reference slots.
-    private void StartFrame()
+    private void StartFrame(TimeSpan timestamp, TimeSpan duration)
     {
         FrameHeader h = Header;
         SequenceHeader s = Sequence;
         AbandonJob();
-        VideoFrameFormat format = new(
-            (h.FrameWidth + 127) & ~127,
-            (h.FrameHeight + 127) & ~127,
-            s.MonoChrome ? ChromaSubsampling.Monochrome : s.SubsamplingX == 0 ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420,
-            s.BitDepth);
+        VideoFrameFormat format = Format(h, s);
 
         if (_threads.Count > 1)
         {
@@ -117,9 +113,21 @@ internal sealed partial class Av1FrameDecoder
             }
         }
 
-        RentFrames(job, format);
         DescribePicture(job);
+
+        // A frame that is over by the time to skip to may never be needed.
+        _deferFrame = _operatingPointIdc == 0 && !OutputAllLayers && IsOver(timestamp, duration);
+        if (!_deferFrame)
+        {
+            AttachFrames(job);
+        }
     }
+
+    private static VideoFrameFormat Format(FrameHeader h, SequenceHeader s) => new(
+        (h.FrameWidth + 127) & ~127,
+        (h.FrameHeight + 127) & ~127,
+        s.MonoChrome ? ChromaSubsampling.Monochrome : s.SubsamplingX == 0 ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420,
+        s.BitDepth);
 
     private static RefPicture? Hold(RefPicture? picture)
     {
@@ -134,12 +142,86 @@ internal sealed partial class Av1FrameDecoder
     // Under the lock.
     private void Unhold(RefPicture? picture)
     {
-        if (picture is not null && --picture.Holders == 0)
+        if (picture is null)
+        {
+            return;
+        }
+
+        if (--picture.Holders == 0)
         {
             picture.Frame?.Dispose();
             picture.Frame = null;
             _freePictures.Push(picture);
         }
+        else
+        {
+            DropIfUnused(picture);
+        }
+    }
+
+    // A frame put off whose picture only its own job still holds: nothing can come to need it. Under the lock.
+    private void DropIfUnused(RefPicture picture)
+    {
+        if (picture.Holders == 1 && picture.Deferred is { } job)
+        {
+            picture.Deferred = null;
+            picture.Job = null;
+            _deferred.Remove(picture);
+            Release(job);
+        }
+    }
+
+    // Puts the decoding of a picture that was put off under way, after that of the pictures it is decoded from.
+    private void Activate(RefPicture? picture)
+    {
+        if (picture?.Deferred is not { } job)
+        {
+            return;
+        }
+
+        // The frames put off are few, which bounds the depth of this.
+        foreach (RefPicture? reference in job.References)
+        {
+            Activate(reference);
+        }
+
+        Activate(job.Primary);
+        if (_threads.Count > 1)
+        {
+            _threads.WaitUntil(this, static decoder => decoder._jobs.Count < 2 * decoder._depth);
+        }
+
+        AttachFrames(job);
+        picture.Deferred = null;
+        _deferred.Remove(picture);
+
+        // Its error comes from TryReceive, in the order the frames are put under way.
+        Av1Output report = NewOutput(picture);
+        report.StartsAfresh = job.Header.FrameType == KeyFrame;
+        _outputs.Enqueue(report);
+        lock (_threads.Sync)
+        {
+            _jobs.Add(job);
+        }
+
+        DecodedFrames++;
+        _threads.Run();
+    }
+
+    // The buffers a job decodes into, and the picture that others see.
+    private void AttachFrames(Av1FrameJob job)
+    {
+        FrameHeader h = job.Header;
+        SequenceHeader s = job.Sequence;
+        RentFrames(job, Format(h, s));
+        VideoFrame frame = job.Restored ?? job.UpscaledCdef!;
+        frame.SetVisible(new VideoRect(0, 0, h.UpscaledWidth, h.FrameHeight));
+        frame.Color = s.ColorDescription.Matrix == MatrixCoefficients.Unspecified && s.ColorDescription.Primaries == ColorPrimaries.Unspecified
+            && _configuration.Color != VideoColorDescription.Unspecified
+            ? _configuration.Color
+            : s.ColorDescription;
+        frame.PixelAspectRatio = _configuration.PixelAspectRatio;
+        job.Picture.Frame = frame.AddRef();
     }
 
     // Rented here so that running out of frame memory is the calling thread's error.
@@ -169,21 +251,12 @@ internal sealed partial class Av1FrameDecoder
         }
     }
 
-    private void DescribePicture(Av1FrameJob job)
+    private static void DescribePicture(Av1FrameJob job)
     {
         FrameHeader h = job.Header;
         SequenceHeader s = job.Sequence;
-        VideoFrame frame = job.Restored ?? job.UpscaledCdef!;
-        frame.SetVisible(new VideoRect(0, 0, h.UpscaledWidth, h.FrameHeight));
-        frame.Color = s.ColorDescription.Matrix == MatrixCoefficients.Unspecified && s.ColorDescription.Primaries == ColorPrimaries.Unspecified
-            && _configuration.Color != VideoColorDescription.Unspecified
-            ? _configuration.Color
-            : s.ColorDescription;
-        frame.PixelAspectRatio = _configuration.PixelAspectRatio;
-
         RefPicture picture = job.Picture;
         picture.Size(h.MiCols, h.MiRows);
-        picture.Frame = frame.AddRef();
         picture.FrameType = h.FrameType;
         picture.ShowableFrame = h.ShowableFrame;
         picture.CurrentFrameId = h.CurrentFrameId;
@@ -213,20 +286,20 @@ internal sealed partial class Av1FrameDecoder
         FrameHeader h = job.Header;
         RefPicture picture = job.Picture;
         bool afresh = h.FrameType == KeyFrame;
+        bool defer = _deferFrame;
         if (h.ShowFrame)
         {
             SettleHeld(timestamp, duration);
+        }
 
-            // Nothing will refer to this frame, so whether to decode it can wait for the next one.
-            if (h.RefreshFrameFlags == 0 && _operatingPointIdc == 0 && !OutputAllLayers && IsOver(timestamp, duration)
-                && (_held is null || timestamp >= _held.Timestamp))
+        if (!defer)
+        {
+            foreach (RefPicture? reference in job.References)
             {
-                Av1Output deferred = NewShown(picture, timestamp, duration, h.FilmGrain);
-                deferred.Deferred = job;
-                deferred.StartsAfresh = afresh;
-                Hold(deferred);
-                return;
+                Activate(reference);
             }
+
+            Activate(job.Primary);
         }
 
         lock (_threads.Sync)
@@ -240,6 +313,32 @@ internal sealed partial class Av1FrameDecoder
                     RefOrderHint[i] = h.OrderHint;
                 }
             }
+        }
+
+        if (defer)
+        {
+            picture.Deferred = job;
+            _deferred.Add(picture);
+            if (h.ShowFrame)
+            {
+                Av1Output over = NewShown(picture, timestamp, duration, h.FilmGrain);
+                over.StartsAfresh = afresh;
+                Show(over);
+            }
+
+            lock (_threads.Sync)
+            {
+                DropIfUnused(picture);
+            }
+
+            // Where each frame needs the one before, putting them off only delays them and holds their storage.
+            long bytes = (long)h.FrameWidth * h.FrameHeight * (job.Sequence.BitDepth > 8 ? 3 : 2) * (job.Sequence.SubsamplingX == 0 ? 2 : 1);
+            while (_deferred.Count > Math.Clamp(_options.MaxFrameMemory / (4 * bytes), 0, MaxDeferred))
+            {
+                Activate(_deferred[0]);
+            }
+
+            return;
         }
 
         if (_threads.Count > 1)
@@ -330,7 +429,8 @@ internal sealed partial class Av1FrameDecoder
     private Av1Output NewShown(RefPicture picture, TimeSpan timestamp, TimeSpan duration, in FilmGrainParams grain)
     {
         Av1Output output = NewOutput(picture);
-        output.Frame = picture.Frame!.ShareBuffer();
+        // A frame put off has no picture yet; it gets one if it is wanted after all.
+        output.Frame = picture.Frame?.ShareBuffer();
         output.Timestamp = timestamp;
         output.Duration = duration;
         output.Grain = grain;
@@ -370,6 +470,12 @@ internal sealed partial class Av1FrameDecoder
 
     private void Queue(Av1Output output)
     {
+        if (output.Frame is null)
+        {
+            Activate(output.Picture);
+            output.Frame = output.Picture.Frame!.ShareBuffer();
+        }
+
         if (output.Grain.ApplyGrain)
         {
             try
@@ -441,36 +547,11 @@ internal sealed partial class Av1FrameDecoder
         }
 
         _held = null;
-        if (held.Deferred is { } job)
-        {
-            held.Deferred = null;
-            Av1Output report = NewOutput(held.Picture);
-            report.StartsAfresh = held.StartsAfresh;
-            _outputs.Enqueue(report);
-            lock (_threads.Sync)
-            {
-                _jobs.Add(job);
-            }
-
-            DecodedFrames++;
-            _threads.Run();
-        }
-
         Queue(held);
     }
 
     private void Release(Av1Output output)
     {
-        if (output.Deferred is { } job)
-        {
-            output.Deferred = null;
-            lock (_threads.Sync)
-            {
-                job.Picture.Job = null;
-                Release(job);
-            }
-        }
-
         ReleaseGrain(output);
         output.Frame?.Dispose();
         output.Frame = null;
