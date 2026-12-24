@@ -175,6 +175,15 @@ internal sealed class Av1Output
     /// <summary>Which packet it came in.</summary>
     public long Packet;
 
+    /// <summary>The order the entries were made in: less than a frame's error entry means made before that frame.</summary>
+    public long Serial;
+
+    /// <summary>
+    /// A frame held back that a later one replaced while frames were still unchecked: given out only if one of them turns out
+    /// to be damaged.
+    /// </summary>
+    public bool Superseded;
+
     public TimeSpan Timestamp;
     public TimeSpan Duration;
     public FilmGrainParams Grain;
@@ -414,22 +423,51 @@ internal sealed partial class Av1FrameJob
 
         if (h.UseRefFrameMvs)
         {
-            EstimateMotionField();
+            PrepareMotionField();
         }
     }
 
-    // What later frames take from this one's parsing (section 7.20).
-    public void End()
+    // Before a superblock row of a tile is parsed: what nothing but the row itself reads, done with it so that the threads
+    // share it and the next frame does not wait for one of them to do it all.
+    public void BeginRow(int tile, int row)
     {
+        RowArea(tile, row, out int top, out int bottom, out int left, out int right);
         FrameHeader h = Header;
-        RefPicture picture = Picture;
-        (h.DisableFrameEndUpdateCdf ? FrameCdfs : SavedCdfs).CopyTo(picture.Cdfs, 0);
-        StoreMotionField(picture);
-        byte[] segments = h.SegmentationEnabled && !h.SegmentationUpdateMap ? Blocks.PrevSegmentIds : Blocks.SegmentIds;
-        int stride = segments == Blocks.SegmentIds ? Blocks.Stride : h.MiCols;
-        for (int row = 0; row < h.MiRows; row++)
+        bool lastRow = bottom >= h.MiRows;
+        bool lastColumn = right >= h.MiCols;
+        Blocks.Clear(top, (lastRow ? Blocks.Rows : bottom) - top, left, (lastColumn ? Blocks.Stride : right) - left);
+        if (h.UseRefFrameMvs)
         {
-            segments.AsSpan(row * stride, h.MiCols).CopyTo(picture.SegmentIds.AsSpan(row * h.MiCols));
+            EstimateMotionField(top >> 1, Math.Min(bottom, h.MiRows) >> 1, left >> 1, Math.Min(right, h.MiCols) >> 1);
         }
     }
+
+    // What later frames take from the row's blocks (section 7.20).
+    public void EndRow(int tile, int row)
+    {
+        RowArea(tile, row, out int top, out int bottom, out int left, out int right);
+        FrameHeader h = Header;
+        bottom = Math.Min(bottom, h.MiRows);
+        right = Math.Min(right, h.MiCols);
+        StoreMotionField(Picture, top, bottom, left, right);
+        byte[] segments = h.SegmentationEnabled && !h.SegmentationUpdateMap ? Blocks.PrevSegmentIds : Blocks.SegmentIds;
+        int stride = segments == Blocks.SegmentIds ? Blocks.Stride : h.MiCols;
+        for (int y = top; y < bottom; y++)
+        {
+            segments.AsSpan((y * stride) + left, right - left).CopyTo(Picture.SegmentIds.AsSpan((y * h.MiCols) + left));
+        }
+    }
+
+    // In 4x4 blocks; the bottom and right may lie past the frame.
+    private void RowArea(int tile, int row, out int top, out int bottom, out int left, out int right)
+    {
+        FrameHeader h = Header;
+        top = h.MiRowStarts[tile / Columns] + (row * SuperblockSize4);
+        bottom = top + SuperblockSize4;
+        left = h.MiColStarts[tile % Columns];
+        right = h.MiColStarts[(tile % Columns) + 1];
+    }
+
+    // The CDFs later frames start from, once every tile is parsed.
+    public void End() => (Header.DisableFrameEndUpdateCdf ? FrameCdfs : SavedCdfs).CopyTo(Picture.Cdfs, 0);
 }

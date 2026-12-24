@@ -13,6 +13,8 @@ namespace RecursiveAI.OneVideo.Av1.Kernels;
 [SkipLocalsInit]
 internal static class Av1LoopFilterKernel
 {
+    private const int NeedsOuter = -1;
+
     /// <summary>A horizontal edge: <paramref name="q0"/> is its first sample below, and the lanes are columns.</summary>
     /// <param name="units">1 or 2 adjacent pieces.</param>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -31,7 +33,7 @@ internal static class Av1LoopFilterKernel
             s[k + 8] = Load(ref Unsafe.Add(ref q0, k * stride), count);
         }
 
-        int changed = Filter(s, plane, filterSize, limit, blimit, thresh, bitDepth);
+        int changed = Filter(s, plane, filterSize, limit, blimit, thresh, bitDepth, outer: true);
         for (int k = -changed; k < changed; k++)
         {
             Store(s[k + 8], ref Unsafe.Add(ref q0, k * stride), count);
@@ -50,38 +52,40 @@ internal static class Av1LoopFilterKernel
         int second = units == 2 ? 4 * stride : 0;
         Unsafe.SkipInit(out Edge edge);
         Span<Vector128<short>> s = edge;
-        if (filterSize == 16)
+
+        // The eight samples around the edge: s[4] to s[11].
+        LoadTransposed(ref Unsafe.Add(ref q0, -4), stride, second, s.Slice(4, 8));
+        int changed = Filter(s, plane, filterSize, limit, blimit, thresh, bitDepth, outer: false);
+        if (changed == NeedsOuter)
         {
+            // A wide filter applies somewhere: take sixteen samples, which the first eight are the middle of, untouched.
             LoadTransposed(ref Unsafe.Add(ref q0, -8), stride, second, s[..8]);
             LoadTransposed(ref q0, stride, second, s[8..]);
-        }
-        else
-        {
-            // The eight samples around the edge: s[4] to s[11].
-            LoadTransposed(ref Unsafe.Add(ref q0, -4), stride, second, s.Slice(4, 8));
+            changed = Filter(s, plane, filterSize, limit, blimit, thresh, bitDepth, outer: true);
         }
 
-        if (Filter(s, plane, filterSize, limit, blimit, thresh, bitDepth) == 0)
+        // Only as many columns are written back as the filter used may have changed.
+        if (changed == 2)
         {
-            return;
+            StoreFourColumns(s.Slice(6, 4), ref Unsafe.Add(ref q0, -2), stride, units);
         }
-
-        if (filterSize == 16)
+        else if (changed == 3)
+        {
+            StoreTransposed(s.Slice(4, 8), ref Unsafe.Add(ref q0, -4), stride, units);
+        }
+        else if (changed == 6)
         {
             StoreTransposed(s[..8], ref Unsafe.Add(ref q0, -8), stride, units);
             StoreTransposed(s[8..], ref q0, stride, units);
         }
-        else
-        {
-            StoreTransposed(s.Slice(4, 8), ref Unsafe.Add(ref q0, -4), stride, units);
-        }
     }
 
-    // s[8 + k] holds the samples k steps from the edge. Returns how many samples on each side may have changed.
+    // s[8 + k] holds the samples k steps from the edge. Returns how many samples on each side may have changed, or
+    // NeedsOuter, with nothing done, where a filter of sixteen needs samples that s does not hold: those past s[4] to s[11].
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static int Filter(
         Span<Vector128<short>> s, int plane, int filterSize, Vector128<short> limit, Vector128<short> blimit,
-        Vector128<short> thresh, int bitDepth)
+        Vector128<short> thresh, int bitDepth, bool outer)
     {
         int scale = bitDepth - 8;
         Vector128<short> p0 = s[7], p1 = s[6], q0 = s[8], q1 = s[9];
@@ -128,6 +132,11 @@ internal static class Av1LoopFilterKernel
 
         if (filterSize == 16 && flat != Vector128<short>.Zero)
         {
+            if (!outer)
+            {
+                return NeedsOuter;
+            }
+
             Vector128<short> spread = Vector128.Max(
                 Vector128.Max(Difference(s[1], p0), Difference(s[14], q0)),
                 Vector128.Max(
@@ -294,6 +303,12 @@ internal static class Av1LoopFilterKernel
     private static void LoadTransposed<TPixel>(ref TPixel source, int stride, int second, Span<Vector128<short>> columns)
         where TPixel : unmanaged
     {
+        if (Unsafe.SizeOf<TPixel>() == 1)
+        {
+            LoadTransposedBytes(ref Unsafe.As<TPixel, byte>(ref source), stride, second, columns);
+            return;
+        }
+
         for (int i = 0; i < 4; i++)
         {
             columns[i] = Load(ref Unsafe.Add(ref source, i * stride), 8);
@@ -301,6 +316,89 @@ internal static class Av1LoopFilterKernel
         }
 
         Transpose(columns);
+    }
+
+    // Bytes are turned as bytes and widened afterwards, which takes half the steps.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void LoadTransposedBytes(ref byte source, int stride, int second, Span<Vector128<short>> columns)
+    {
+        static Vector128<short> Row(ref byte at) =>
+            Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<long>(ref at)).AsInt16();
+
+        static Vector128<short> Pairs(Vector128<short> a, Vector128<short> b) =>
+            ZipBytes(a.AsByte(), b.AsByte()).AsInt16();
+
+        ref byte lower = ref Unsafe.Add(ref source, second);
+        Vector128<short> r01 = Pairs(Row(ref source), Row(ref Unsafe.Add(ref source, stride)));
+        Vector128<short> r23 = Pairs(Row(ref Unsafe.Add(ref source, 2 * stride)), Row(ref Unsafe.Add(ref source, 3 * stride)));
+        Vector128<short> r45 = Pairs(Row(ref lower), Row(ref Unsafe.Add(ref lower, stride)));
+        Vector128<short> r67 = Pairs(Row(ref Unsafe.Add(ref lower, 2 * stride)), Row(ref Unsafe.Add(ref lower, 3 * stride)));
+        Vector128<short> low = Zip(r01, r23, false).AsInt16(), high = Zip(r01, r23, true).AsInt16();
+        Vector128<short> lowerLow = Zip(r45, r67, false).AsInt16(), lowerHigh = Zip(r45, r67, true).AsInt16();
+        for (int i = 0; i < 2; i++)
+        {
+            Vector128<int> a = (i == 0 ? low : high).AsInt32(), b = (i == 0 ? lowerLow : lowerHigh).AsInt32();
+            Vector128<byte> first = Zip(a, b, false).AsByte(), next = Zip(a, b, true).AsByte();
+            columns[4 * i] = Vector128.WidenLower(first).AsInt16();
+            columns[(4 * i) + 1] = Vector128.WidenUpper(first).AsInt16();
+            columns[(4 * i) + 2] = Vector128.WidenLower(next).AsInt16();
+            columns[(4 * i) + 3] = Vector128.WidenUpper(next).AsInt16();
+        }
+    }
+
+    // Four columns of eight samples into rows of four, of which the first `units` times four are written.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreFourColumns<TPixel>(Span<Vector128<short>> columns, ref TPixel destination, int stride, int units)
+        where TPixel : unmanaged
+    {
+        ref byte at = ref Unsafe.As<TPixel, byte>(ref destination);
+        nint row = (nint)stride * Unsafe.SizeOf<TPixel>();
+        if (Unsafe.SizeOf<TPixel>() == 1)
+        {
+            // The samples are bytes, so two columns go into each 16-bit lane.
+            Vector128<short> left = columns[0] | (columns[1] << 8);
+            Vector128<short> right = columns[2] | (columns[3] << 8);
+            for (int half = 0; half < units; half++)
+            {
+                Vector128<uint> rows = Zip(left, right, half != 0).AsUInt32();
+                for (int i = 0; i < 4; i++)
+                {
+                    Unsafe.WriteUnaligned(ref Unsafe.Add(ref at, ((half * 4) + i) * row), rows.GetElement(i));
+                }
+            }
+
+            return;
+        }
+
+        for (int half = 0; half < units; half++)
+        {
+            Vector128<short> left = Zip(columns[0], columns[1], half != 0).AsInt16();
+            Vector128<short> right = Zip(columns[2], columns[3], half != 0).AsInt16();
+            for (int i = 0; i < 2; i++)
+            {
+                Vector128<ulong> rows = Zip(left.AsInt32(), right.AsInt32(), i != 0).AsUInt64();
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref at, ((half * 4) + (i * 2)) * row), rows.GetElement(0));
+                Unsafe.WriteUnaligned(ref Unsafe.Add(ref at, ((half * 4) + (i * 2) + 1) * row), rows.GetElement(1));
+            }
+        }
+    }
+
+    // The bytes of the lower halves, alternating.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> ZipBytes(Vector128<byte> a, Vector128<byte> b)
+    {
+        if (Sse2.IsSupported)
+        {
+            return Sse2.UnpackLow(a, b);
+        }
+
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            return AdvSimd.Arm64.ZipLow(a, b);
+        }
+
+        return Vector128.Create(
+            a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

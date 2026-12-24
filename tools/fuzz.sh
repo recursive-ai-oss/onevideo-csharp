@@ -6,7 +6,7 @@ codec=${part%:*} seconds=${part#*:}
 case $codec in
   h264) sets=; [ -d $C/h264 ] && [ $(ls $C/h264 | wc -l) -gt 150 ] || sets='h264-avcv1 h264-frext h264-professional'; class=H264.FuzzTests;;
   vp9) sets=vp9-profile0; class=Vp9.Vp9FuzzTests;;
-  av1) sets='av1-b8 av1-b10 argon-profile0_core argon-profile0_core_special argon-profile0_not_annexb argon-profile_switching argon-profile1_core argon-profile1_core_special argon-profile1_not_annexb'; class=Av1.Av1DecoderTests;;
+  av1) sets='av1-b8 av1-b10 argon-profile0_core argon-profile0_core_special argon-profile0_not_annexb argon-profile_switching argon-profile1_core argon-profile1_core_special argon-profile1_not_annexb argon-profile2_core argon-profile2_core_special argon-profile2_not_annexb_special'; class=Av1.Av1DecoderTests;;
   vp8) sets=vp8; class=Vp8.Vp8FuzzTests;;
 esac
 mkdir -p .cache

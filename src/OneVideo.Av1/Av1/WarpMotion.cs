@@ -10,7 +10,7 @@ using T = RecursiveAI.OneVideo.Av1.Av1Tables;
 namespace RecursiveAI.OneVideo.Av1;
 
 /// <summary>Warped motion: sections 7.11.3.5 to 7.11.3.8.</summary>
-internal static class WarpMotion
+internal static partial class WarpMotion
 {
     private static long Round2Signed(long x, int n) =>
         n == 0 ? x : x >= 0 ? (x + (1L << (n - 1))) >> n : -((-x + (1L << (n - 1))) >> n);
@@ -175,19 +175,34 @@ internal static class WarpMotion
                 // Where the first output of each pass stands in the filter table, in 1/1024 of a filter.
                 int sx = sx4 - (4 * alpha) - (7 * beta) + 512 + (64 << 10);
                 int sy = sy4 - (4 * gamma) - (4 * delta) + 512 + (64 << 10);
-                if (bits >= 256 && Avx2.IsSupported)
+
+                // A small shear often leaves a whole pass with one filter, which is as good as no shear.
+                bool oneAcross = OneFilter(sx, 7 * alpha, 14 * beta);
+                bool oneDown = OneFilter(sy, 7 * gamma, 7 * delta);
+                (int a, int b) = oneAcross ? (0, 0) : (alpha, beta);
+                (int g, int d) = oneDown ? (0, 0) : (gamma, delta);
+                if (AdvSimd.Arm64.IsSupported)
                 {
-                    Across<TPixel, Av1Lanes256>(ref samples, rowBytes, sx, alpha, beta, ref mid);
-                    Down<Av1Lanes256>(ref mid, sy, gamma, delta, round1, bias, ref to, w);
+                    AcrossAdvSimd<TPixel>(ref samples, rowBytes, sx, a, b, ref mid);
+                    DownAdvSimd(ref mid, sy, g, d, round1, bias, ref to, w);
+                }
+                else if (bits >= 256 && Avx2.IsSupported)
+                {
+                    Across<TPixel, Av1Lanes256>(ref samples, rowBytes, sx, a, b, ref mid);
+                    Down<Av1Lanes256>(ref mid, sy, g, d, round1, bias, ref to, w);
                 }
                 else
                 {
-                    Across<TPixel, Av1Lanes128>(ref samples, rowBytes, sx, alpha, beta, ref mid);
-                    Down<Av1Lanes128>(ref mid, sy, gamma, delta, round1, bias, ref to, w);
+                    Across<TPixel, Av1Lanes128>(ref samples, rowBytes, sx, a, b, ref mid);
+                    Down<Av1Lanes128>(ref mid, sy, g, d, round1, bias, ref to, w);
                 }
             }
         }
     }
+
+    // Whether every position from `first`, as far as `across` and `down` from it, names the same filter.
+    private static bool OneFilter(int first, int across, int down) =>
+        (first + Math.Min(0, across) + Math.Min(0, down)) >> 10 == (first + Math.Max(0, across) + Math.Max(0, down)) >> 10;
 
     private static void Scalar<TPixel>(
         ReadOnlySpan<TPixel> source, int stride, int lastX, int lastY, int ix4, int iy4, int sx4, int sy4,

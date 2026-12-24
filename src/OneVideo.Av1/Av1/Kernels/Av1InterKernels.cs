@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 
 namespace RecursiveAI.OneVideo.Av1.Kernels;
 
@@ -13,7 +14,7 @@ namespace RecursiveAI.OneVideo.Av1.Kernels;
 /// past the width.
 /// </remarks>
 [SkipLocalsInit]
-internal static class Av1InterKernels
+internal static partial class Av1InterKernels
 {
     /// <summary>InterRound0 for 8 and 10 bits.</summary>
     public const int Round0 = 3;
@@ -151,6 +152,12 @@ internal static class Av1InterKernels
         where TLanes : struct, IAv1Lanes<TLanes>
         where TPixel : unmanaged
     {
+        if (AdvSimd.IsSupported && TLanes.Count == 8)
+        {
+            FilterAdvSimd(ref source, sourceStride, step, ref destination, destinationStride, width, height, ref taps, shift, rounding);
+            return;
+        }
+
         TLanes add = TLanes.Create32(rounding);
         TLanes t01 = TLanes.Pair(taps, Unsafe.Add(ref taps, 1));
         TLanes t23 = TLanes.Pair(Unsafe.Add(ref taps, 2), Unsafe.Add(ref taps, 3));
