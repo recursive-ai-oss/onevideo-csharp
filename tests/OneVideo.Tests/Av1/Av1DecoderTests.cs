@@ -139,6 +139,7 @@ public sealed class Av1DecoderTests
     [InlineData("tenbit")]
     [InlineData("filtered")]
     [InlineData("grain")]
+    [InlineData("full")]
     public void DamagedStreamsGiveTheSamePicturesAtEveryThreadCount(string name)
     {
         List<TestPacket> packets = Packets(Get(name).Stream);
@@ -160,10 +161,11 @@ public sealed class Av1DecoderTests
         }
     }
 
-    private static readonly string[] FuzzStreams = ["inter", "screen", "tenbit", "filtered"];
+    private static readonly string[] FuzzStreams = ["inter", "screen", "tenbit", "filtered", "full"];
 
     private static readonly string[] FuzzSets =
-        ["av1", "argon/profile0_core/streams", "argon/profile0_core_special/streams", "argon/profile0_not_annexb/streams", "argon/profile_switching/streams"];
+        ["av1", "argon/profile0_core/streams", "argon/profile0_core_special/streams", "argon/profile0_not_annexb/streams", "argon/profile_switching/streams",
+            "argon/profile1_core/streams", "argon/profile1_core_special/streams", "argon/profile1_not_annexb/streams"];
 
     [Fact]
     public void DamagedStreamsOnSeveralThreads()

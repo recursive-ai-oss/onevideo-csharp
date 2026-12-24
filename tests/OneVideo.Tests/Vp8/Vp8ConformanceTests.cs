@@ -43,7 +43,10 @@ public class Vp8ConformanceTests
     {
         byte[] stream = File.ReadAllBytes(Corpus.Require($"vp8/{name}.ivf"));
         string[] checksums = ConformanceHarness.ParseChecksums(File.ReadAllText(Corpus.Require($"vp8/{name}.ivf.md5")));
-        using IVideoDecoder decoder = new Vp8DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Vp8), VideoDecoderOptions.Default);
+        using IVideoDecoder decoder = new Vp8DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Vp8), new VideoDecoderOptions
+        {
+            ThreadCount = int.TryParse(Environment.GetEnvironmentVariable("ONEVIDEO_THREADS"), out int threads) ? threads : 0,
+        });
         Assert.Null(ConformanceHarness.CompareFrameMd5(PacketReaders.Ivf(stream), decoder, checksums));
     }
 }
