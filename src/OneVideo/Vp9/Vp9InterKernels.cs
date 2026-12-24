@@ -111,6 +111,31 @@ internal static partial class Vp9InterKernels
         }
     }
 
+    /// <summary>Copies a block of 4, 8, or a multiple of 16 samples wide, without a call for each row.</summary>
+    public static void Copy(ref byte source, int sourceStride, ref byte destination, int destinationStride, int width, int height)
+    {
+        for (int y = 0; y < height; y++)
+        {
+            ref byte from = ref Unsafe.Add(ref source, y * sourceStride);
+            ref byte to = ref Unsafe.Add(ref destination, y * destinationStride);
+            if (width >= 16)
+            {
+                for (int x = 0; x < width; x += 16)
+                {
+                    Vector128.LoadUnsafe(ref from, (nuint)x).StoreUnsafe(ref to, (nuint)x);
+                }
+            }
+            else if (width == 8)
+            {
+                Unsafe.WriteUnaligned(ref to, Unsafe.ReadUnaligned<ulong>(ref from));
+            }
+            else
+            {
+                Unsafe.WriteUnaligned(ref to, Unsafe.ReadUnaligned<uint>(ref from));
+            }
+        }
+    }
+
     /// <summary>Replaces each destination sample by the rounded average of it and the source sample.</summary>
     public static void Average(ref byte source, int sourceStride, ref byte destination, int destinationStride, int width, int height)
     {
