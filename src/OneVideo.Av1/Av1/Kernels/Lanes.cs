@@ -78,7 +78,7 @@ internal interface IAv1Lanes<TSelf>
     static abstract TSelf AveragePairs(ref short source);
 }
 
-internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lanes128>
+internal readonly partial struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lanes128>
 {
     private readonly Vector128<short> _value = value;
 
@@ -190,6 +190,12 @@ internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lane
             return new(Sse2.PackSignedSaturate(low._value.AsInt32(), high._value.AsInt32()));
         }
 
+        if (AdvSimd.IsSupported)
+        {
+            return new(AdvSimd.ExtractNarrowingSaturateUpper(
+                AdvSimd.ExtractNarrowingSaturateLower(low._value.AsInt32()), high._value.AsInt32()));
+        }
+
         Vector128<int> min = Vector128.Create((int)short.MinValue), max = Vector128.Create((int)short.MaxValue);
         return new(Vector128.Narrow(
             Vector128.Min(Vector128.Max(low._value.AsInt32(), min), max), Vector128.Min(Vector128.Max(high._value.AsInt32(), min), max)));
@@ -267,7 +273,7 @@ internal readonly struct Av1Lanes128(Vector128<short> value) : IAv1Lanes<Av1Lane
     }
 }
 
-internal readonly struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lanes256>
+internal readonly partial struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lanes256>
 {
     private readonly Vector256<short> _value = value;
 
@@ -409,7 +415,7 @@ internal readonly struct Av1Lanes256(Vector256<short> value) : IAv1Lanes<Av1Lane
 }
 
 // Used only where Vector512 is accelerated, which in .NET means AVX-512BW is there too.
-internal readonly struct Av1Lanes512(Vector512<short> value) : IAv1Lanes<Av1Lanes512>
+internal readonly partial struct Av1Lanes512(Vector512<short> value) : IAv1Lanes<Av1Lanes512>
 {
     private readonly Vector512<short> _value = value;
 

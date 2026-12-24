@@ -83,7 +83,7 @@ internal static class PostFilterFrames
             throw new UnsupportedVideoException($"AV1 {format.BitDepth}-bit post-filtering");
         }
 
-        if (format.Subsampling is not (ChromaSubsampling.Yuv420 or ChromaSubsampling.Yuv444 or ChromaSubsampling.Monochrome))
+        if (format.Subsampling is not (ChromaSubsampling.Yuv420 or ChromaSubsampling.Yuv422 or ChromaSubsampling.Yuv444 or ChromaSubsampling.Monochrome))
         {
             throw new UnsupportedVideoException($"AV1 {format.Subsampling} post-filtering");
         }

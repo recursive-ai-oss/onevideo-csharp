@@ -186,9 +186,11 @@ internal static partial class Cdef
             cdefV = new(cdefFrame, VideoPlane.V, miCols * (4 >> cdefFrame.Format.ChromaShiftX), miRows * (4 >> cdefFrame.Format.ChromaShiftY));
         }
 
-        // Samples of a chroma plane under one 4x4 luma block, and the width of an 8x8 block there.
-        int unit = 4 >> currFrame.Format.ChromaShiftX;
-        int size = 2 * unit;
+        // Samples of a chroma plane under one 4x4 luma block, and the size of an 8x8 block there.
+        int subX = numPlanes > 1 ? currFrame.Format.ChromaShiftX : 0;
+        int subY = numPlanes > 1 ? currFrame.Format.ChromaShiftY : 0;
+        int unitX = 4 >> subX, unitY = 4 >> subY;
+        int width = 2 * unitX, height = 2 * unitY;
         Span<int> block = stackalloc int[BlockStride * BlockStride];
         int rowEnd = Math.Min(miRows, (row64 + 1) * 16);
         for (int r = row64 * 16; r < rowEnd; r += 2)
@@ -197,11 +199,11 @@ internal static partial class Cdef
             {
                 int idx = cdefIdx[((r >> 4) * p.CdefIdxStride) + (c >> 4)];
 
-                CopyBlock(currY, cdefY, c * 4, r * 4, 8);
+                CopyBlock(currY, cdefY, c * 4, r * 4, 8, 8);
                 if (numPlanes > 1)
                 {
-                    CopyBlock(currU, cdefU, c * unit, r * unit, size);
-                    CopyBlock(currV, cdefV, c * unit, r * unit, size);
+                    CopyBlock(currU, cdefU, c * unitX, r * unitY, width, height);
+                    CopyBlock(currV, cdefV, c * unitX, r * unitY, width, height);
                 }
 
                 if (idx == -1)
@@ -228,8 +230,8 @@ internal static partial class Cdef
                 int dir = priStr == 0 ? 0 : yDir;
                 int varStr = (variance >> 6) != 0 ? Math.Min(BitOperations.Log2((uint)(variance >> 6)), 12) : 0;
                 priStr = variance != 0 ? ((priStr * (4 + varStr)) + 8) >> 4 : 0;
-                LoadBlock(currY, block, c * 4, r * 4, 8);
-                FilterBlock(block, cdefY, c * 4, r * 4, 8, priStr, secStr, p.CdefDamping + coeffShift, dir, coeffShift);
+                LoadBlock(currY, block, c * 4, r * 4, 8, 8);
+                FilterBlock(block, cdefY, c * 4, r * 4, 8, 8, priStr, secStr, p.CdefDamping + coeffShift, dir, coeffShift);
 
                 if (numPlanes == 1)
                 {
@@ -238,22 +240,31 @@ internal static partial class Cdef
 
                 priStr = p.CdefUvPriStrength.Span[idx] << coeffShift;
                 secStr = p.CdefUvSecStrength.Span[idx] << coeffShift;
-                dir = priStr == 0 ? 0 : yDir; // Cdef_Uv_Dir is the identity for 4:2:0 and 4:4:4.
+                dir = priStr == 0 ? 0 : ChromaDirection(yDir, subX, subY);
                 int damping = p.CdefDamping + coeffShift - 1;
-                LoadBlock(currU, block, c * unit, r * unit, size);
-                FilterBlock(block, cdefU, c * unit, r * unit, size, priStr, secStr, damping, dir, coeffShift);
-                LoadBlock(currV, block, c * unit, r * unit, size);
-                FilterBlock(block, cdefV, c * unit, r * unit, size, priStr, secStr, damping, dir, coeffShift);
+                LoadBlock(currU, block, c * unitX, r * unitY, width, height);
+                FilterBlock(block, cdefU, c * unitX, r * unitY, width, height, priStr, secStr, damping, dir, coeffShift);
+                LoadBlock(currV, block, c * unitX, r * unitY, width, height);
+                FilterBlock(block, cdefV, c * unitX, r * unitY, width, height, priStr, secStr, damping, dir, coeffShift);
             }
         }
     }
 
-    private static void CopyBlock<T>(PlaneView<T> source, PlaneView<T> destination, int x0, int y0, int size)
+    // Cdef_Uv_Dir (section 7.15): chroma subsampled one way only is stretched, which turns the direction.
+    internal static int ChromaDirection(int yDir, int subX, int subY) => subX == subY ? yDir
+        : subX != 0 ? HalfWidthDirections[yDir]
+        : HalfHeightDirections[yDir];
+
+    private static ReadOnlySpan<byte> HalfWidthDirections => [7, 0, 2, 4, 5, 6, 6, 6];
+
+    private static ReadOnlySpan<byte> HalfHeightDirections => [1, 2, 2, 2, 3, 4, 6, 0];
+
+    private static void CopyBlock<T>(PlaneView<T> source, PlaneView<T> destination, int x0, int y0, int width, int height)
         where T : unmanaged
     {
-        for (int y = y0; y < y0 + size; y++)
+        for (int y = y0; y < y0 + height; y++)
         {
-            source.Row(y).Slice(x0, size).CopyTo(destination.Row(y).Slice(x0, size));
+            source.Row(y).Slice(x0, width).CopyTo(destination.Row(y).Slice(x0, width));
         }
     }
 
@@ -261,12 +272,12 @@ internal static partial class Cdef
     /// The block and two samples around it. The view covers the filter region of is_inside_filter_region, so a sample
     /// outside it is one that is not available.
     /// </summary>
-    private static void LoadBlock<T>(PlaneView<T> source, Span<int> block, int x0, int y0, int size)
+    private static void LoadBlock<T>(PlaneView<T> source, Span<int> block, int x0, int y0, int width, int height)
         where T : unmanaged
     {
-        for (int i = -Border; i < size + Border; i++)
+        for (int i = -Border; i < height + Border; i++)
         {
-            Span<int> line = block.Slice((i + Border) * BlockStride, size + (2 * Border));
+            Span<int> line = block.Slice((i + Border) * BlockStride, width + (2 * Border));
             int y = y0 + i;
             if ((uint)y >= (uint)source.Height)
             {
@@ -275,7 +286,7 @@ internal static partial class Cdef
             }
 
             Span<T> samples = source.Row(y);
-            for (int j = -Border; j < size + Border; j++)
+            for (int j = -Border; j < width + Border; j++)
             {
                 int x = x0 + j;
                 line[j + Border] = (uint)x < (uint)source.Width ? Sample.Load(samples[x]) : Unavailable;
@@ -361,7 +372,8 @@ internal static partial class Cdef
         PlaneView<T> destination,
         int x0,
         int y0,
-        int size,
+        int width,
+        int height,
         int priStr,
         int secStr,
         int damping,
@@ -370,10 +382,10 @@ internal static partial class Cdef
         where T : unmanaged
     {
         int taps = ((priStr >> coeffShift) & 1) * 2;
-        for (int i = 0; i < size; i++)
+        for (int i = 0; i < height; i++)
         {
-            Span<T> output = destination.Row(y0 + i).Slice(x0, size);
-            for (int j = 0; j < size; j++)
+            Span<T> output = destination.Row(y0 + i).Slice(x0, width);
+            for (int j = 0; j < width; j++)
             {
                 int at = ((i + Border) * BlockStride) + j + Border;
                 int sum = 0;
