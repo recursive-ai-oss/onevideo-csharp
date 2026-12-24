@@ -118,16 +118,23 @@ public sealed class Av1KernelTests
         const int Stride = 96;
         TPixel[] plane = new TPixel[Stride * 96];
         int[] model = new int[6];
+        int[] widths = [128, 256];
         int checkedModels = 0;
-        for (int iteration = 0; iteration < 4000; iteration++)
+        for (int iteration = 0; iteration < 40000; iteration++)
         {
-            Samples<TPixel>(plane, random, bitDepth, iteration);
+            if (iteration % 10 == 0)
+            {
+                Samples<TPixel>(plane, random, bitDepth, iteration / 10);
+            }
+
+            // The whole range a valid model has, and models with some of the four shears nothing.
+            int range = iteration % 3 == 0 ? 16000 : 8000;
             model[0] = random.Next(-(200 << 16), 200 << 16);
             model[1] = random.Next(-(200 << 16), 200 << 16);
-            model[2] = (1 << 16) + random.Next(-8000, 8001);
-            model[3] = random.Next(-8000, 8001);
-            model[4] = random.Next(-8000, 8001);
-            model[5] = (1 << 16) + random.Next(-8000, 8001);
+            model[2] = (1 << 16) + ((iteration & 4) == 0 ? random.Next(-range, range + 1) : 0);
+            model[3] = (iteration & 8) == 0 ? random.Next(-range, range + 1) : 0;
+            model[4] = (iteration & 16) == 0 ? random.Next(-range, range + 1) : 0;
+            model[5] = (1 << 16) + ((iteration & 32) == 0 ? random.Next(-range, range + 1) : 0);
             if (!WarpMotion.SetupShear(model, out _, out _, out _, out _))
             {
                 continue;
@@ -139,15 +146,16 @@ public sealed class Av1KernelTests
             int lastY = random.Next(96);
             int x = random.Next(0, 64) & ~7;
             int y = random.Next(0, 64) & ~7;
-            WarpMotion.Predict<TPixel>(plane, Stride, lastX, lastY, model, 0, 0, x, y, 1, 1, 16, 16, round1, scratch, expected, 0);
-            WarpMotion.Predict<TPixel>(plane, Stride, lastX, lastY, model, 0, 0, x, y, 1, 1, 16, 16, round1, scratch, actual, 128);
-            for (int row = 8; row < 16; row++)
+            WarpMotion.Predict<TPixel>(plane, Stride, lastX, lastY, model, 0, 0, x, y, 16, 16, round1, scratch, expected, 0);
+            foreach (int bits in widths)
             {
-                Assert.Equal(expected.AsSpan((row * 16) + 8, 8), actual.AsSpan((row * 16) + 8, 8));
+                actual.AsSpan().Clear();
+                WarpMotion.Predict<TPixel>(plane, Stride, lastX, lastY, model, 0, 0, x, y, 16, 16, round1, scratch, actual, bits);
+                Assert.True(expected.AsSpan(0, 256).SequenceEqual(actual.AsSpan(0, 256)), $"{bits} bits, iteration {iteration}");
             }
         }
 
-        Assert.True(checkedModels > 1000);
+        Assert.True(checkedModels > 10000);
     }
 
     [Theory]

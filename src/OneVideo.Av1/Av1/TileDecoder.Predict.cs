@@ -495,14 +495,8 @@ internal sealed partial class TileDecoder
             if (useWarp != 0)
             {
                 ReadOnlySpan<int> parameters = useWarp == 1 ? _localWarpParams : header.GmParams.AsSpan(refFrame * 6, 6);
-                for (int i8 = 0; i8 <= (h - 1) >> 3; i8++)
-                {
-                    for (int j8 = 0; j8 <= (w - 1) >> 3; j8++)
-                    {
-                        WarpMotion.Predict<TPixel>(
-                            source, stride, lastX, lastY, parameters, subX, subY, x, y, i8, j8, w, h, interRound1, _scratch, preds, bits);
-                    }
-                }
+                WarpMotion.Predict<TPixel>(
+                    source, stride, lastX, lastY, parameters, subX, subY, x, y, w, h, interRound1, _scratch, preds, bits);
             }
             else
             {
