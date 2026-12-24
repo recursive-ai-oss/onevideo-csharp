@@ -192,7 +192,8 @@ public sealed class Av1DecoderTests
         List<(string, Func<IEnumerable<TestPacket>>)> streams = [.. names
             .Select(name => (name, (Func<IEnumerable<TestPacket>>)(() => PacketReaders.Ivf(Get(name).Stream)))),
             .. ProfessionalStreams.Select(name => (name, (Func<IEnumerable<TestPacket>>)(() =>
-                PacketReaders.Ivf(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Av1", "Data", name))))))];
+                PacketReaders.Ivf(File.ReadAllBytes(Data(name)))))),
+            ("hidden-key.ivf", () => PacketReaders.Ivf(File.ReadAllBytes(Data("hidden-key.ivf"))))];
         string root = Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "";
         foreach (string set in sets)
         {
@@ -227,6 +228,88 @@ public sealed class Av1DecoderTests
 
         Assert.Equal(Decode(one, both, bytes), Decode(many, both, bytes));
     }
+
+    // The stream is two groups of four 4:2:2 frames from libaom, with the second key frame made a hidden one that replaces
+    // the last reference slot only; another decoder accepts it. The frames after it also use the other slots, which after
+    // damage before it must be empty at every thread count, not hold the pictures from before the damage.
+    [Fact]
+    public void AHiddenKeyFrameAfterDamageStartsFromEmptySlotsAtEveryThreadCount()
+    {
+        List<TestPacket> sound = [.. PacketReaders.Ivf(File.ReadAllBytes(Data("hidden-key.ivf")))];
+        VideoDecoderOptions options = new() { MaxWidth = 512, MaxHeight = 512, ThreadCount = 1 };
+        using IVideoDecoder one = new Av1DecoderFactory().Create(new VideoCodecConfiguration(VideoCodec.Av1), options);
+        using IVideoDecoder many = new Av1DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.Av1), options with { ThreadCount = 8 });
+        using MemoryStream bytes = new();
+        for (int round = 0; round < 400; round++)
+        {
+            // Noise over the end of a frame before the hidden key frame. In 4:2:2 much of it gives block sizes there are none
+            // of, found only as the tiles are decoded.
+            Random random = new(round);
+            int damaged = round % 4;
+            List<TestPacket> packets = [.. sound];
+            byte[] data = [.. packets[damaged].Data];
+            random.NextBytes(data.AsSpan(random.Next(data.Length / 8, data.Length)));
+            packets[damaged] = packets[damaged] with { Data = data };
+
+            List<string> expected = DecodeReceivingLate(one, packets, bytes);
+            List<string> actual = DecodeReceivingLate(many, packets, bytes);
+
+            Assert.True(expected.SequenceEqual(actual), $"Round {round}: {expected.Count} and {actual.Count} pictures.");
+        }
+    }
+
+    // Receives only when the decoder is full, so that damage is found as late as it can be.
+    private static List<string> DecodeReceivingLate(IVideoDecoder decoder, List<TestPacket> packets, MemoryStream bytes)
+    {
+        List<string> pictures = [];
+        bool Receive()
+        {
+            try
+            {
+                if (!decoder.TryReceive(out VideoFrame? frame))
+                {
+                    return false;
+                }
+
+                using (frame)
+                {
+                    bytes.SetLength(0);
+                    ConformanceHarness.Write(frame, bytes);
+                    pictures.Add($"{frame.Timestamp.Ticks} {Convert.ToHexString(MD5.HashData(bytes.GetBuffer().AsSpan(0, (int)bytes.Length)))}");
+                }
+            }
+            catch (VideoException)
+            {
+            }
+
+            return true;
+        }
+
+        decoder.Flush();
+        for (int i = 0; i < packets.Count; i++)
+        {
+            try
+            {
+                while (!decoder.TrySend(new VideoPacket(packets[i].Data, TimeSpan.FromTicks(i))))
+                {
+                    Receive();
+                }
+            }
+            catch (VideoException)
+            {
+            }
+        }
+
+        decoder.Drain();
+        while (Receive())
+        {
+        }
+
+        return pictures;
+    }
+
+    private static string Data(string name) => Path.Combine(AppContext.BaseDirectory, "Av1", "Data", name);
 
     private static TestPacket Damage(TestPacket packet, Random random)
     {

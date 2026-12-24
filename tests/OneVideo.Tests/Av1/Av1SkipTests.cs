@@ -132,6 +132,92 @@ public class Av1SkipTests
         }
     }
 
+    // The frame held back while skipping is still the one given when damage shows only after later frames were sent: a frame
+    // showing at the time, or, with every layer put out and so decoded, any frame behind it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADamagedFrameLeavesTheFrameHeldBackBeforeIt(bool allLayers)
+    {
+        // 4:2:2, where noise often gives block sizes there are none of: damage found only as the tiles are decoded.
+        List<TestPacket> sound = [.. PacketReaders.Ivf(Av1Streams.HalfWidthChroma)];
+        int left = 0;
+        for (int round = 0; round < 300; round++)
+        {
+            Random random = new(round);
+            int damaged = 1 + (round % 5);
+            List<TestPacket> packets = [.. sound];
+            byte[] data = [.. packets[damaged].Data];
+            random.NextBytes(data.AsSpan(random.Next(data.Length / 8, data.Length)));
+            packets[damaged] = packets[damaged] with { Data = data };
+            TimeSpan target = allLayers ? Frame * sound.Count : Frame * damaged;
+
+            List<(TimeSpan, string)> one = DecodeDamaged(packets, target, 1, allLayers);
+            List<(TimeSpan, string)> many = DecodeDamaged(packets, target, 8, allLayers);
+
+            Assert.True(one.SequenceEqual(many), $"Round {round}: {one.Count} and {many.Count} pictures.");
+            // The frame or the one before it: a seek never ends without a picture.
+            Assert.NotEmpty(one);
+            left += one[0].Item1 == Frame * (damaged - 1) ? 1 : 0;
+        }
+
+        Assert.NotEqual(0, left);
+    }
+
+    // Receives only when the decoder is full, so that damage is found as late as it can be.
+    private static List<(TimeSpan, string)> DecodeDamaged(List<TestPacket> packets, TimeSpan skipTo, int threads, bool allLayers)
+    {
+        using var decoder = (Av1FrameDecoder)new Av1DecoderFactory().Create(
+            new VideoCodecConfiguration(VideoCodec.Av1), VideoDecoderOptions.Default with { ThreadCount = threads });
+        decoder.OutputAllLayers = allLayers;
+        decoder.SkipTo(skipTo);
+        List<(TimeSpan, string)> frames = [];
+        using MemoryStream bytes = new();
+        bool Receive()
+        {
+            try
+            {
+                if (!decoder.TryReceive(out VideoFrame? frame))
+                {
+                    return false;
+                }
+
+                using (frame)
+                {
+                    bytes.SetLength(0);
+                    ConformanceHarness.Write(frame, bytes);
+                    frames.Add((frame.Timestamp, Convert.ToHexString(MD5.HashData(bytes.GetBuffer().AsSpan(0, (int)bytes.Length)))));
+                }
+            }
+            catch (VideoException)
+            {
+            }
+
+            return true;
+        }
+
+        for (int i = 0; i < packets.Count; i++)
+        {
+            try
+            {
+                while (!decoder.TrySend(new VideoPacket(packets[i].Data, Frame * i, Frame)))
+                {
+                    Receive();
+                }
+            }
+            catch (VideoException)
+            {
+            }
+        }
+
+        decoder.Drain();
+        while (Receive())
+        {
+        }
+
+        return frames;
+    }
+
     private static List<(TimeSpan, string)> Decode(
         Av1FrameDecoder decoder, List<TestPacket> packets, TimeSpan? skipTo, TimeSpan duration)
     {

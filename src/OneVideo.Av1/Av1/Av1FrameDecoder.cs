@@ -61,6 +61,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     private Av1Output? _held; // the latest frame over by _skipTo, until the next shows whether it is the one wanted
     private int _queued;
     private long _packet;
+    private long _serial;
     private int _depth;
     private bool _seenFrameHeader;
     private bool _skippingFrame;
@@ -316,6 +317,13 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
             }
 
             _skippingFrame = false;
+
+            // A key frame that is not shown leaves some reference slots as they are.
+            if (_threads.Count > 1 && _outputs.Count > 0 && !Sequence.ReducedStillPictureHeader && (_data[payload] & 0xF0) == 0)
+            {
+                ResetIfDamaged();
+            }
+
             if (_needKeyframe && !Sequence.ReducedStillPictureHeader && (_data[payload] & 0xE0) != 0)
             {
                 // Not a new key frame: its references are gone.
