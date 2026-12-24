@@ -237,6 +237,7 @@ public class MediaPlayerTests
     public void TheFrameOfASeekWaitsForTheSoundFromBeforeToPlayOut(int lag)
     {
         using var rig = new Rig(lagFrames: lag, recordSeconds: 10);
+        rig.Backend.CanDiscard = false;
         rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
         rig.Player.Play();
         rig.Run(1000);
@@ -278,10 +279,35 @@ public class MediaPlayerTests
         Assert.Equal(300, rig.Frame());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASeekThrowsAwayTheQueuedSoundAndShowsItsFrameAtOnce(bool playing)
+    {
+        using var rig = new Rig(lagFrames: 7200);
+        rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
+        rig.Player.Play();
+        rig.Run(1000);
+        if (!playing)
+        {
+            rig.Player.Pause();
+        }
+
+        rig.Events.Clear();
+        rig.Seek(10);
+        var device = rig.Player.AudioOutput!.Counters;
+        Assert.True(device.DiscardedFrames >= 7200);
+        Assert.Equal(device.FramesWritten, device.FramesPlayed); // nothing from before is left to be heard
+        Assert.False(rig.Player.Seeking);
+        Assert.Contains(Event.Seeked, rig.Events);
+        Assert.Equal(300, rig.Frame());
+    }
+
     [Fact]
     public void ASeekDoesNotWaitForEverOnADeviceThatStopsPlaying()
     {
         using var rig = new Rig(lagFrames: 4800);
+        rig.Backend.CanDiscard = false;
         rig.Open(new FakeVideoFeed(600), new FakeAudioFeed(48_000, 20), seconds: 20);
         rig.Player.Play();
         rig.Run(1000);

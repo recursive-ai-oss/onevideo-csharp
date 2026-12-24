@@ -59,6 +59,18 @@ internal sealed class AudioOutput : IDisposable
     }
 
     /// <summary>
+    /// Throws away what the device has queued, if it can, after a seek has made it old. Where it cannot,
+    /// <see cref="SoundQueued"/> stays true until that has played out.
+    /// </summary>
+    public void Discard()
+    {
+        if (Started && !_unusable)
+        {
+            Device.Discard();
+        }
+    }
+
+    /// <summary>
     /// Looks at the device, and returns true when there was one to play on and it is gone, or there never was one. To be
     /// called all the while, lost or not, so that nothing which happens to the device goes unseen.
     /// </summary>
