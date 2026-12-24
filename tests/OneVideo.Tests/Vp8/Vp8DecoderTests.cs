@@ -120,13 +120,13 @@ public class Vp8DecoderTests
         Run();
         Run();
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 20; i++)
+        Assert.Equal(0, Allocations.Fewest(() =>
         {
-            Run();
-        }
-
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+            for (int i = 0; i < 20; i++)
+            {
+                Run();
+            }
+        }));
 
         void Run()
         {

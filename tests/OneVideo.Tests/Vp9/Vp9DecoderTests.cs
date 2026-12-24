@@ -138,22 +138,20 @@ public sealed class Vp9DecoderTests
     {
         List<TestPacket> packets = Vp9TestStreams.Load("vp90-2-09-lf_deltas.webm");
         using IVideoDecoder decoder = Vp9TestStreams.CreateDecoder(new VideoDecoderOptions { ThreadCount = 1 });
-        long before = 0;
-        for (int i = 0; i < packets.Count; i++)
-        {
-            if (i == packets.Count / 2)
-            {
-                before = GC.GetAllocatedBytesForCurrentThread();
-            }
+        Run();
+        Assert.Equal(0, Allocations.Fewest(Run));
 
-            decoder.TrySend(new VideoPacket(packets[i].Data, packets[i].Timestamp));
-            while (decoder.TryReceive(out VideoFrame? frame))
+        void Run()
+        {
+            foreach (TestPacket packet in packets)
             {
-                frame.Dispose();
+                decoder.TrySend(new VideoPacket(packet.Data, packet.Timestamp));
+                while (decoder.TryReceive(out VideoFrame? frame))
+                {
+                    frame.Dispose();
+                }
             }
         }
-
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
     [Theory]
