@@ -167,7 +167,7 @@ internal sealed class Vp9InverseTransform
 
         // The row transforms, each lane a row: turned so that a row's values are a column. The rows after the last nonzero one
         // transform to zero.
-        Vp9Transpose.Transpose(block, turned, size, used);
+        Vp9Transpose.Transpose(block, turned, size, used, size);
         bool adstRows = transformType is not (DctDct or AdstDct);
         for (int first = 0; first < used; first += lanes)
         {
@@ -183,20 +183,21 @@ internal sealed class Vp9InverseTransform
             }
         }
 
-        for (int i = 0; i < size; i++)
-        {
-            turned.Slice((i * size) + used, size - used).Clear();
-        }
-
-        // Turned back, for the column transforms, each lane a column.
-        Vp9Transpose.Transpose(turned, block, size, size);
+        // Turned back, for the column transforms, each lane a column. Only the rows that were transformed: the others are zero,
+        // and are given to the column transforms as that.
+        Vp9Transpose.Transpose(turned, block, size, size, used);
         bool adstColumns = transformType is not (DctDct or DctAdst);
         int shift = Math.Min(6, log2 + 2);
         for (int first = 0; first < size; first += lanes)
         {
-            for (int i = 0; i < size; i++)
+            for (int i = 0; i < used; i++)
             {
                 t[i] = TLanes.Load(ref block[(i * size) + first]);
+            }
+
+            for (int i = used; i < size; i++)
+            {
+                t[i] = TLanes.Create(0);
             }
 
             Transform(t, log2, adstColumns);
@@ -213,7 +214,8 @@ internal sealed class Vp9InverseTransform
             }
         }
 
-        block.Clear();
+        // The coefficients and what was turned back into their place lie in the first rows.
+        block[..(used * size)].Clear();
     }
 
     private static void Transform<TLanes>(Span<TLanes> t, int log2, bool adst)

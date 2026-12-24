@@ -231,7 +231,8 @@ internal static class Vp9Butterflies
     public static void Dct16<T>(Span<T> t)
         where T : struct, ITransformLanes<T>
     {
-        Dct16Buffer<T> buffer = default;
+        // Each slot is written before it is read, so the scratch values need no zeroing.
+        Unsafe.SkipInit(out Dct16Buffer<T> buffer);
         Span<T> s = buffer;
         t[..16].CopyTo(s);
         Dct16Part1(s);
@@ -680,7 +681,8 @@ internal static class Vp9Butterflies
     public static void Dct32<T>(Span<T> t)
         where T : struct, ITransformLanes<T>
     {
-        Dct32Buffer<T> buffer = default;
+        // Each slot is written before it is read, so the scratch values need no zeroing.
+        Unsafe.SkipInit(out Dct32Buffer<T> buffer);
         Span<T> s = buffer;
         t[..32].CopyTo(s);
         Dct32Part1(s);
@@ -986,7 +988,8 @@ internal static class Vp9Butterflies
     public static void Adst16<T>(Span<T> t)
         where T : struct, ITransformLanes<T>
     {
-        Adst16Buffer<T> buffer = default;
+        // Each slot is written before it is read, so the scratch values need no zeroing.
+        Unsafe.SkipInit(out Adst16Buffer<T> buffer);
         Span<T> s = buffer;
         t[..16].CopyTo(s);
         Adst16Part1(s);

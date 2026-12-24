@@ -196,16 +196,16 @@ internal readonly struct TransformLanes16(Vector512<int> value) : ITransformLane
 internal static class Vp9Transpose
 {
     /// <summary>
-    /// Writes the transpose of the first <paramref name="rows"/> rows, a multiple of 4, of a square block into the first columns
-    /// of another.
+    /// Writes the transpose of the first <paramref name="rows"/> rows of a square block, as far as its first
+    /// <paramref name="columns"/> columns, into another. Both counts are multiples of 4.
     /// </summary>
-    public static void Transpose(ReadOnlySpan<int> source, Span<int> destination, int size, int rows)
+    public static void Transpose(ReadOnlySpan<int> source, Span<int> destination, int size, int rows, int columns)
     {
         ref int from = ref MemoryMarshal.GetReference(source[..(size * rows)]);
         ref int to = ref MemoryMarshal.GetReference(destination[..(size * size)]);
         for (int row = 0; row < rows; row += 4)
         {
-            for (int column = 0; column < size; column += 4)
+            for (int column = 0; column < columns; column += 4)
             {
                 ref int block = ref Unsafe.Add(ref from, (row * size) + column);
                 Vector128<int> a = Vector128.LoadUnsafe(ref block);
