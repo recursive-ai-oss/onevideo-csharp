@@ -36,6 +36,7 @@ internal sealed class RefPicture
     /// <summary>The job of a frame whose decoding is put off until something wanted needs its picture.</summary>
     public Av1FrameJob? Deferred;
     public int SubsamplingX;
+    public int SubsamplingY;
     public int OrderHint;
     public readonly int[] SavedOrderHints = new int[8];
     public readonly int[] GmParams = new int[8 * 6];

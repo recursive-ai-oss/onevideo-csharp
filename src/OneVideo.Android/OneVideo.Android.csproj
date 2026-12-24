@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>RecursiveAI.OneVideo.Android</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo.Android</RootNamespace>
+    <PackageId>RecursiveAI.OneVideo.Android</PackageId>
+    <Description>VP9 and AV1 decoding for OneVideo with Android's hardware decoders, through the NDK's media library.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OneVideo.Av1/OneVideo.Av1.csproj" />
+    <!-- The AV1 sequence header parser, compiled in: sharing it would otherwise make it public or tie the two versions. -->
+    <Compile Include="../OneVideo.Av1/Av1/SequenceHeader.cs" Link="SequenceHeader.cs" />
+    <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
+  </ItemGroup>
+
+</Project>

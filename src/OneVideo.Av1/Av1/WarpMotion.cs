@@ -127,42 +127,74 @@ internal static class WarpMotion
     }
 
     /// <summary>
-    /// The block warp process for the 8x8 piece at (i8, j8) of a <paramref name="w"/> wide prediction; w and h are 8 or more.
-    /// Compound predictions are written less <see cref="Av1InterKernels.CompoundBias"/>.
+    /// The block warp process for a <paramref name="w"/> by <paramref name="h"/> prediction, each 8 or more, at (x, y): an
+    /// 8x8 piece at a time. Compound predictions are written less <see cref="Av1InterKernels.CompoundBias"/>.
     /// </summary>
-    /// <param name="bits">0 for the specification's steps one sample at a time.</param>
+    /// <param name="bits">0 for the specification's steps one sample at a time, else the widest vectors to use.</param>
     public static void Predict<TPixel>(
         ReadOnlySpan<TPixel> source, int stride, int lastX, int lastY, ReadOnlySpan<int> warpParams, int subX, int subY,
-        int x, int y, int i8, int j8, int w, int h, int round1, InterScratch scratch, short[] pred, int bits)
+        int x, int y, int w, int h, int round1, InterScratch scratch, short[] pred, int bits)
+        where TPixel : unmanaged, IBinaryInteger<TPixel>
+    {
+        // The shear is the model's, the same for every piece. It also bounds which filters the positions reach.
+        SetupShear(warpParams, out int alpha, out int beta, out int gamma, out int delta);
+        int bias = round1 == Av1InterKernels.CompoundRound1 ? Av1InterKernels.CompoundBias : 0;
+        for (int i8 = 0; i8 <= (h - 1) >> 3; i8++)
+        {
+            for (int j8 = 0; j8 <= (w - 1) >> 3; j8++)
+            {
+                long srcX = (long)(x + (j8 * 8) + 4) << subX;
+                long srcY = (long)(y + (i8 * 8) + 4) << subY;
+                long x4 = ((warpParams[2] * srcX) + (warpParams[3] * srcY) + warpParams[0]) >> subX;
+                long y4 = ((warpParams[4] * srcX) + (warpParams[5] * srcY) + warpParams[1]) >> subY;
+                int ix4 = (int)(x4 >> 16);
+                int sx4 = (int)(x4 & 0xFFFF);
+                int iy4 = (int)(y4 >> 16);
+                int sy4 = (int)(y4 & 0xFFFF);
+                if (bits == 0)
+                {
+                    Scalar(
+                        source, stride, lastX, lastY, ix4, iy4, sx4, sy4, alpha, beta, gamma, delta, round1, bias,
+                        scratch.Intermediate, pred.AsSpan((i8 * 8 * w) + (j8 * 8)), w);
+                    continue;
+                }
+
+                // Past the far edges, every column or row is that edge, so the position can be brought near the plane.
+                int left = Math.Clamp(ix4, -8, lastX + 8) - 7;
+                int top = Math.Clamp(iy4, -8, lastY + 8) - 7;
+
+                // Bytes are loaded sixteen to a row, one more than the fifteen read.
+                int columns = Unsafe.SizeOf<TPixel>() == 1 ? 16 : 15;
+                ReadOnlySpan<TPixel> window = InterPrediction.Window(
+                    source, stride, lastX, lastY, left, top, columns, 15, scratch, out int windowStride);
+                ref byte samples = ref Unsafe.As<TPixel, byte>(ref MemoryMarshal.GetReference(window));
+                nint rowBytes = (nint)windowStride * Unsafe.SizeOf<TPixel>();
+                ref short mid = ref MemoryMarshal.GetArrayDataReference(scratch.Mid);
+                ref short to = ref pred.AsSpan((i8 * 8 * w) + (j8 * 8), (7 * w) + 8)[0];
+
+                // Where the first output of each pass stands in the filter table, in 1/1024 of a filter.
+                int sx = sx4 - (4 * alpha) - (7 * beta) + 512 + (64 << 10);
+                int sy = sy4 - (4 * gamma) - (4 * delta) + 512 + (64 << 10);
+                if (bits >= 256 && Avx2.IsSupported)
+                {
+                    Across<TPixel, Av1Lanes256>(ref samples, rowBytes, sx, alpha, beta, ref mid);
+                    Down<Av1Lanes256>(ref mid, sy, gamma, delta, round1, bias, ref to, w);
+                }
+                else
+                {
+                    Across<TPixel, Av1Lanes128>(ref samples, rowBytes, sx, alpha, beta, ref mid);
+                    Down<Av1Lanes128>(ref mid, sy, gamma, delta, round1, bias, ref to, w);
+                }
+            }
+        }
+    }
+
+    private static void Scalar<TPixel>(
+        ReadOnlySpan<TPixel> source, int stride, int lastX, int lastY, int ix4, int iy4, int sx4, int sy4,
+        int alpha, int beta, int gamma, int delta, int round1, int bias, int[] intermediate, Span<short> pred, int predStride)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         const int round0 = Av1InterKernels.Round0;
-        int bias = round1 == Av1InterKernels.CompoundRound1 ? Av1InterKernels.CompoundBias : 0;
-        long srcX = (long)(x + (j8 * 8) + 4) << subX;
-        long srcY = (long)(y + (i8 * 8) + 4) << subY;
-        long dstX = (warpParams[2] * srcX) + (warpParams[3] * srcY) + warpParams[0];
-        long dstY = (warpParams[4] * srcX) + (warpParams[5] * srcY) + warpParams[1];
-        SetupShear(warpParams, out int alpha, out int beta, out int gamma, out int delta);
-        long x4 = dstX >> subX;
-        long y4 = dstY >> subY;
-        int ix4 = (int)(x4 >> 16);
-        int sx4 = (int)(x4 & 0xFFFF);
-        int iy4 = (int)(y4 >> 16);
-        int sy4 = (int)(y4 & 0xFFFF);
-        if (bits != 0)
-        {
-            // Past the far edges, every column or row is that edge, so the position can be brought near the plane.
-            int left = Math.Clamp(ix4, -8, lastX + 8) - 7;
-            int top = Math.Clamp(iy4, -8, lastY + 8) - 7;
-            ReadOnlySpan<TPixel> window = InterPrediction.Window(source, stride, lastX, lastY, left, top, 15, 15, scratch, out int windowStride);
-            Vectors(
-                ref MemoryMarshal.GetReference(window), windowStride, sx4, sy4, alpha, beta, gamma, delta, round1, bias,
-                ref MemoryMarshal.GetArrayDataReference(scratch.Mid),
-                ref pred.AsSpan((i8 * 8 * w) + (j8 * 8), (7 * w) + 8)[0], w);
-            return;
-        }
-
-        int[] intermediate = scratch.Intermediate;
         ReadOnlySpan<short> filters = T.WarpedFilters;
         for (int i1 = -7; i1 < 8; i1++)
         {
@@ -181,9 +213,9 @@ internal static class WarpMotion
             }
         }
 
-        for (int i1 = -4; i1 < Math.Min(4, h - (i8 * 8) - 4); i1++)
+        for (int i1 = -4; i1 < 4; i1++)
         {
-            for (int i2 = -4; i2 < Math.Min(4, w - (j8 * 8) - 4); i2++)
+            for (int i2 = -4; i2 < 4; i2++)
             {
                 int sy = sy4 + (gamma * i2) + (delta * i1);
                 int offs = ((sy + 512) >> 10) + 64;
@@ -193,82 +225,243 @@ internal static class WarpMotion
                     s += filters[(offs * 8) + i3] * intermediate[((i1 + i3 + 4) * 8) + i2 + 4];
                 }
 
-                pred[(((i8 * 8) + i1 + 4) * w) + (j8 * 8) + i2 + 4] = (short)(((s + (1 << (round1 - 1))) >> round1) - bias);
+                pred[((i1 + 4) * predStride) + i2 + 4] = (short)(((s + (1 << (round1 - 1))) >> round1) - bias);
             }
         }
     }
 
-    // The same two passes, eight outputs at a time. The first pass's results are laid out by column, so that the second reads
-    // eight in a row too. The warp filters' numbers span the WarpedFilters table for every position a valid model reaches.
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void Vectors<TPixel>(
-        ref TPixel window, int windowStride, int sx4, int sy4, int alpha, int beta, int gamma, int delta, int round1, int bias,
-        ref short mid, ref short pred, int predStride)
+    // The warp filters for bytes, their taps in the order 0, 3, 1, 2, 4, 7, 5, 6 and 16 bytes to a filter. No two taps of
+    // such a pair add up to more than 127, so a pair's products with bytes fit 16 bits.
+    private static readonly byte[] PairedFilters = PairFilters();
+
+    // Shuffles of 16 bytes each. 0 to 3 pick the samples under each pair of PairedFilters for eight outputs. 4 to 7 repeat one
+    // 16-bit pair of taps, and 8 to 11 one 32-bit pair, over the whole vector.
+    private static ReadOnlySpan<byte> Shuffles =>
+    [
+        0, 3, 1, 4, 2, 5, 3, 6, 4, 7, 5, 8, 6, 9, 7, 10,
+        1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9,
+        4, 7, 5, 8, 6, 9, 7, 10, 8, 11, 9, 12, 10, 13, 11, 14,
+        5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+        0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+        2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3,
+        4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5, 4, 5,
+        6, 7, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7, 6, 7,
+        0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3,
+        4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7,
+        8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11,
+        12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15,
+    ];
+
+    private static byte[] PairFilters()
+    {
+        ReadOnlySpan<short> filters = T.WarpedFilters;
+        ReadOnlySpan<byte> order = [0, 3, 1, 2, 4, 7, 5, 6];
+        byte[] paired = new byte[filters.Length * 2];
+        for (int filter = 0; filter < filters.Length / 8; filter++)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                paired[(filter * 16) + i] = (byte)filters[(filter * 8) + order[i]];
+            }
+        }
+
+        return paired;
+    }
+
+    // Four pairs of taps for eight outputs, in each 128 bits of the lanes.
+    private readonly struct Taps<TLanes>(TLanes a, TLanes b, TLanes c, TLanes d)
+    {
+        public readonly TLanes A = a;
+        public readonly TLanes B = b;
+        public readonly TLanes C = c;
+        public readonly TLanes D = d;
+    }
+
+    // The same two passes, eight outputs at a time in each 128 bits, each 128 bits a row. Rather than add up the products of
+    // one output's filter across a vector, the eight filters of a row are turned so that each vector holds one pair of taps
+    // of all eight.
+    //
+    // The passes are kept as two methods on purpose: inlined into one, the second ran up to ten times slower on an AVX2 Zen 4
+    // processor. Measure before merging them.
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void Across<TPixel, TLanes>(ref byte window, nint rowBytes, int sx, int alpha, int beta, ref short mid)
         where TPixel : unmanaged
+        where TLanes : struct, IAv1WarpLanes<TLanes>
     {
         const int round0 = Av1InterKernels.Round0;
-        ReadOnlySpan<short> filters = T.WarpedFilters;
-        for (int row = 0; row < 15; row++)
+        int rows = TLanes.Count / 8;
+        ref byte shuffles = ref MemoryMarshal.GetReference(Shuffles);
+        if (Unsafe.SizeOf<TPixel>() == 1)
         {
-            ref TPixel line = ref Unsafe.Add(ref window, row * windowStride);
-            int sx = sx4 + (beta * (row - 7)) - (4 * alpha) + 512 + (64 << 10);
-            Vector128<int> low = Sum4(ref line, 1, 0, sx, alpha, filters);
-            Vector128<int> high = Sum4(ref line, 1, 4, sx + (4 * alpha), alpha, filters);
-            Vector128<int> add = Vector128.Create(1 << (round0 - 1));
-            low = (low + add) >> round0;
-            high = (high + add) >> round0;
-            for (int i = 0; i < 4; i++)
+            ref byte pairs = ref MemoryMarshal.GetArrayDataReference(PairedFilters);
+            TLanes first = TLanes.Blocks(ref shuffles, 0);
+            TLanes second = TLanes.Blocks(ref Unsafe.Add(ref shuffles, 16), 0);
+            TLanes third = TLanes.Blocks(ref Unsafe.Add(ref shuffles, 32), 0);
+            TLanes fourth = TLanes.Blocks(ref Unsafe.Add(ref shuffles, 48), 0);
+
+            // A sum can pass 16 bits signed but spans less than 65536, so with an offset it is exact as unsigned.
+            TLanes offset = TLanes.Create((short)((1 << 14) + (1 << (round0 - 1))));
+            TLanes back = TLanes.Create((short)(1 << (14 - round0)));
+            Taps<TLanes> taps = beta == 0 ? ByteTaps<TLanes>(ref pairs, ref shuffles, sx, alpha, 0) : default;
+            for (int done = 0; done < 15; done += rows)
             {
-                Unsafe.Add(ref mid, (i * 16) + row) = (short)low.GetElement(i);
-                Unsafe.Add(ref mid, ((i + 4) * 16) + row) = (short)high.GetElement(i);
+                // The last step goes over a row again where 15 is not a whole number of steps.
+                int row = Math.Min(done, 15 - rows);
+                if (beta != 0)
+                {
+                    taps = ByteTaps<TLanes>(ref pairs, ref shuffles, sx + (row * beta), alpha, beta);
+                }
+
+                TLanes samples = TLanes.Blocks(ref Unsafe.Add(ref window, row * rowBytes), rowBytes);
+                TLanes sum = TLanes.Add(
+                    TLanes.Add(
+                        TLanes.MaddBytes(TLanes.ShuffleBytes(samples, first), taps.A),
+                        TLanes.MaddBytes(TLanes.ShuffleBytes(samples, second), taps.B)),
+                    TLanes.Add(
+                        TLanes.MaddBytes(TLanes.ShuffleBytes(samples, third), taps.C),
+                        TLanes.MaddBytes(TLanes.ShuffleBytes(samples, fourth), taps.D)));
+                sum = TLanes.Subtract(TLanes.ShiftRightLogical(TLanes.Add(sum, offset), round0), back);
+                TLanes.Store(sum, ref Unsafe.Add(ref mid, row * 8));
             }
         }
-
-        for (int row = 0; row < 8; row++)
+        else
         {
-            ref short line = ref Unsafe.Add(ref mid, row);
-            int sy = sy4 + (delta * (row - 4)) - (4 * gamma) + 512 + (64 << 10);
-            Vector128<int> low = Sum4(ref line, 16, 0, sy, gamma, filters);
-            Vector128<int> high = Sum4(ref line, 16, 4, sy + (4 * gamma), gamma, filters);
-            Vector128<int> add = Vector128.Create((1 << (round1 - 1)) - (bias << round1));
-            low = (low + add) >> round1;
-            high = (high + add) >> round1;
-            Vector128<short> result = Av1Lanes128.Pack(new(low.AsInt16()), new(high.AsInt16())).Value;
-            result.StoreUnsafe(ref Unsafe.Add(ref pred, row * predStride));
+            TLanes add = TLanes.Create32(1 << (round0 - 1));
+            ref byte words = ref Unsafe.As<short, byte>(ref MemoryMarshal.GetReference(T.WarpedFilters));
+            Taps<TLanes> low = default;
+            Taps<TLanes> high = default;
+            if (beta == 0)
+            {
+                WordTaps(ref words, ref shuffles, sx, alpha, 0, out low, out high);
+            }
+
+            for (int done = 0; done < 15; done += rows)
+            {
+                int row = Math.Min(done, 15 - rows);
+                if (beta != 0)
+                {
+                    WordTaps(ref words, ref shuffles, sx + (row * beta), alpha, beta, out low, out high);
+                }
+
+                TLanes result = Dot(ref Unsafe.Add(ref window, row * rowBytes), sizeof(short), rowBytes, in low, in high, add, round0);
+                TLanes.Store(result, ref Unsafe.Add(ref mid, row * 8));
+            }
         }
     }
 
-    // Outputs first to first + 3: each the eight samples from `advance` times its number on, under the filter of its position.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<int> Sum4<TPixel>(ref TPixel samples, int advance, int first, int position, int step, ReadOnlySpan<short> filters)
-        where TPixel : unmanaged
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
+    private static void Down<TLanes>(ref short mid, int sy, int gamma, int delta, int round1, int bias, ref short pred, int predStride)
+        where TLanes : struct, IAv1WarpLanes<TLanes>
     {
-        Vector128<int> a = Products(ref Unsafe.Add(ref samples, first * advance), position >> 10, filters);
-        Vector128<int> b = Products(ref Unsafe.Add(ref samples, (first + 1) * advance), (position + step) >> 10, filters);
-        Vector128<int> c = Products(ref Unsafe.Add(ref samples, (first + 2) * advance), (position + (2 * step)) >> 10, filters);
-        Vector128<int> d = Products(ref Unsafe.Add(ref samples, (first + 3) * advance), (position + (3 * step)) >> 10, filters);
-        if (Ssse3.IsSupported)
+        int rows = TLanes.Count / 8;
+        ref byte shuffles = ref MemoryMarshal.GetReference(Shuffles);
+        ref byte words = ref Unsafe.As<short, byte>(ref MemoryMarshal.GetReference(T.WarpedFilters));
+        ref byte middle = ref Unsafe.As<short, byte>(ref mid);
+        TLanes add = TLanes.Create32((1 << (round1 - 1)) - (bias << round1));
+        Taps<TLanes> low = default;
+        Taps<TLanes> high = default;
+        if (delta == 0)
         {
-            return Ssse3.HorizontalAdd(Ssse3.HorizontalAdd(a, b), Ssse3.HorizontalAdd(c, d));
+            WordTaps(ref words, ref shuffles, sy, gamma, 0, out low, out high);
         }
 
-        if (AdvSimd.Arm64.IsSupported)
+        for (int row = 0; row < 8; row += rows)
         {
-            return AdvSimd.Arm64.AddPairwise(AdvSimd.Arm64.AddPairwise(a, b), AdvSimd.Arm64.AddPairwise(c, d));
-        }
+            if (delta != 0)
+            {
+                WordTaps(ref words, ref shuffles, sy + (row * delta), gamma, delta, out low, out high);
+            }
 
-        return Vector128.Create(Vector128.Sum(a), Vector128.Sum(b), Vector128.Sum(c), Vector128.Sum(d));
+            TLanes result = Dot(ref Unsafe.Add(ref middle, row * 16), 16, 16, in low, in high, add, round1);
+            TLanes.StoreBlocks(result, ref Unsafe.As<short, byte>(ref Unsafe.Add(ref pred, row * predStride)), (nint)predStride * sizeof(short));
+        }
     }
 
-    // The products of eight samples and the filter's taps, added in pairs.
+    // Eight outputs, each the sum over n of the taps of n times the sample n * tapBytes on, rounded, shifted and packed.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<int> Products<TPixel>(ref TPixel samples, int filter, ReadOnlySpan<short> filters)
-        where TPixel : unmanaged
+    private static TLanes Dot<TLanes>(
+        ref byte first, nint tapBytes, nint rowBytes, in Taps<TLanes> low, in Taps<TLanes> high, TLanes add, int shift)
+        where TLanes : struct, IAv1WarpLanes<TLanes>
     {
-        Av1Lanes128 values = Unsafe.SizeOf<TPixel>() == 1
-            ? Av1Lanes128.Widen(ref Unsafe.As<TPixel, byte>(ref samples))
-            : Av1Lanes128.Load(ref Unsafe.As<TPixel, short>(ref samples));
-        Vector128<short> taps = Vector128.Create(filters.Slice(filter * 8, 8));
-        return Av1Lanes128.Madd(values, new(taps)).Value.AsInt32();
+        TLanes a = TLanes.Blocks(ref first, rowBytes);
+        TLanes b = TLanes.Blocks(ref Unsafe.Add(ref first, tapBytes), rowBytes);
+        TLanes c = TLanes.Blocks(ref Unsafe.Add(ref first, 2 * tapBytes), rowBytes);
+        TLanes d = TLanes.Blocks(ref Unsafe.Add(ref first, 3 * tapBytes), rowBytes);
+        TLanes e = TLanes.Blocks(ref Unsafe.Add(ref first, 4 * tapBytes), rowBytes);
+        TLanes f = TLanes.Blocks(ref Unsafe.Add(ref first, 5 * tapBytes), rowBytes);
+        TLanes g = TLanes.Blocks(ref Unsafe.Add(ref first, 6 * tapBytes), rowBytes);
+        TLanes k = TLanes.Blocks(ref Unsafe.Add(ref first, 7 * tapBytes), rowBytes);
+        TLanes left = TLanes.Add32(
+            TLanes.Add32(TLanes.Madd(TLanes.UnpackLow(a, b), low.A), TLanes.Madd(TLanes.UnpackLow(c, d), low.B)),
+            TLanes.Add32(TLanes.Madd(TLanes.UnpackLow(e, f), low.C), TLanes.Madd(TLanes.UnpackLow(g, k), low.D)));
+        TLanes right = TLanes.Add32(
+            TLanes.Add32(TLanes.Madd(TLanes.UnpackHigh(a, b), high.A), TLanes.Madd(TLanes.UnpackHigh(c, d), high.B)),
+            TLanes.Add32(TLanes.Madd(TLanes.UnpackHigh(e, f), high.C), TLanes.Madd(TLanes.UnpackHigh(g, k), high.D)));
+        return TLanes.Pack(TLanes.Shift32(TLanes.Add32(left, add), shift), TLanes.Shift32(TLanes.Add32(right, add), shift));
+    }
+
+    // The taps of PairedFilters for the eight outputs of a row, whose positions start at `position` and are `step` apart; the
+    // next 128 bits are the row whose positions are `rowStep` further on.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Taps<TLanes> ByteTaps<TLanes>(ref byte filters, ref byte shuffles, int position, int step, int rowStep)
+        where TLanes : struct, IAv1WarpLanes<TLanes>
+    {
+        TLanes f0 = TLanes.Filters(ref filters, position, rowStep);
+        if (step == 0)
+        {
+            return new(
+                TLanes.ShuffleBytes(f0, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 4 * 16), 0)),
+                TLanes.ShuffleBytes(f0, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 5 * 16), 0)),
+                TLanes.ShuffleBytes(f0, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 6 * 16), 0)),
+                TLanes.ShuffleBytes(f0, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 7 * 16), 0)));
+        }
+
+        TLanes a = TLanes.UnpackLow(f0, TLanes.Filters(ref filters, position + step, rowStep));
+        TLanes b = TLanes.UnpackLow(TLanes.Filters(ref filters, position + (2 * step), rowStep), TLanes.Filters(ref filters, position + (3 * step), rowStep));
+        TLanes c = TLanes.UnpackLow(TLanes.Filters(ref filters, position + (4 * step), rowStep), TLanes.Filters(ref filters, position + (5 * step), rowStep));
+        TLanes d = TLanes.UnpackLow(TLanes.Filters(ref filters, position + (6 * step), rowStep), TLanes.Filters(ref filters, position + (7 * step), rowStep));
+        TLanes e = TLanes.UnpackLow32(a, b);
+        TLanes f = TLanes.UnpackHigh32(a, b);
+        TLanes g = TLanes.UnpackLow32(c, d);
+        TLanes k = TLanes.UnpackHigh32(c, d);
+        return new(TLanes.UnpackLow64(e, g), TLanes.UnpackHigh64(e, g), TLanes.UnpackLow64(f, k), TLanes.UnpackHigh64(f, k));
+    }
+
+    // The same for the 16-bit filters: the pairs of taps of the first four outputs, and of the last four.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WordTaps<TLanes>(
+        ref byte filters, ref byte shuffles, int position, int step, int rowStep, out Taps<TLanes> low, out Taps<TLanes> high)
+        where TLanes : struct, IAv1WarpLanes<TLanes>
+    {
+        if (step == 0)
+        {
+            TLanes f = TLanes.Filters(ref filters, position, rowStep);
+            low = new(
+                TLanes.ShuffleBytes(f, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 8 * 16), 0)),
+                TLanes.ShuffleBytes(f, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 9 * 16), 0)),
+                TLanes.ShuffleBytes(f, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 10 * 16), 0)),
+                TLanes.ShuffleBytes(f, TLanes.Blocks(ref Unsafe.Add(ref shuffles, 11 * 16), 0)));
+            high = low;
+            return;
+        }
+
+        low = FourFilters<TLanes>(ref filters, position, step, rowStep);
+        high = FourFilters<TLanes>(ref filters, position + (4 * step), step, rowStep);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Taps<TLanes> FourFilters<TLanes>(ref byte filters, int position, int step, int rowStep)
+        where TLanes : struct, IAv1WarpLanes<TLanes>
+    {
+        TLanes a = TLanes.Filters(ref filters, position, rowStep);
+        TLanes b = TLanes.Filters(ref filters, position + step, rowStep);
+        TLanes c = TLanes.Filters(ref filters, position + (2 * step), rowStep);
+        TLanes d = TLanes.Filters(ref filters, position + (3 * step), rowStep);
+        TLanes ab = TLanes.UnpackLow32(a, b);
+        TLanes cd = TLanes.UnpackLow32(c, d);
+        TLanes abHigh = TLanes.UnpackHigh32(a, b);
+        TLanes cdHigh = TLanes.UnpackHigh32(c, d);
+        return new(
+            TLanes.UnpackLow64(ab, cd), TLanes.UnpackHigh64(ab, cd), TLanes.UnpackLow64(abHigh, cdHigh), TLanes.UnpackHigh64(abHigh, cdHigh));
     }
 }

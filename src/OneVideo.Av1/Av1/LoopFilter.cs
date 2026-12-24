@@ -43,38 +43,57 @@ internal static class LoopFilter
                 }
                 else if (pass == 0)
                 {
-                    // Vertical edges: two pieces one below the other, columns left to right.
+                    // Vertical edges: two pieces one below the other, columns left to right. A column inside the transform block
+                    // of both has no edge, so each step goes to where the narrower one ends.
                     for (int row = firstRow; row < endRow; row += 2 * rowStep)
                     {
                         LevelCache cache = new();
-                        for (int col = 0; col < header.MiCols; col += colStep)
+                        for (int col = 0; col < header.MiCols;)
                         {
-                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache);
-                            Piece second = row + rowStep < header.MiRows
-                                ? Describe(header, sequence, blocks, plane, pass, row + rowStep, col, ref cache)
-                                : default;
+                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache, out int size);
+                            Piece second = default;
+                            if (row + rowStep < header.MiRows)
+                            {
+                                second = Describe(header, sequence, blocks, plane, pass, row + rowStep, col, ref cache, out int other);
+                                size = Math.Min(size, other);
+                            }
+
                             Pair(header, first, second, samples, stride, plane, pass, sequence.BitDepth);
+                            col = Next(col, size, colStep);
                         }
                     }
                 }
                 else
                 {
-                    // Horizontal edges: two pieces side by side.
-                    for (int row = firstRow; row < endRow; row += rowStep)
+                    // Horizontal edges: two pieces side by side, rows top to bottom. Columns do not touch each other.
+                    for (int col = 0; col < header.MiCols; col += 2 * colStep)
                     {
                         LevelCache cache = new();
-                        for (int col = 0; col < header.MiCols; col += 2 * colStep)
+                        for (int row = firstRow; row < endRow;)
                         {
-                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache);
-                            Piece second = col + colStep < header.MiCols
-                                ? Describe(header, sequence, blocks, plane, pass, row, col + colStep, ref cache)
-                                : default;
+                            Piece first = Describe(header, sequence, blocks, plane, pass, row, col, ref cache, out int size);
+                            Piece second = default;
+                            if (col + colStep < header.MiCols)
+                            {
+                                second = Describe(header, sequence, blocks, plane, pass, row, col + colStep, ref cache, out int other);
+                                size = Math.Min(size, other);
+                            }
+
                             Pair(header, first, second, samples, stride, plane, pass, sequence.BitDepth);
+                            row = Next(row, size, rowStep);
                         }
                     }
                 }
             }
         }
+    }
+
+    // The mode info position where the transform block at `position`, `size` 4x4 blocks of its plane long, ends. `step` is
+    // the mode info positions to one 4x4 block of the plane, 1 or 2; transform blocks are aligned to their size.
+    private static int Next(int position, int size, int step)
+    {
+        int shift = step >> 1;
+        return (((position >> shift) | (size - 1)) + 1) << shift;
     }
 
     // One 4-sample piece of an edge: the first sample after it, and how it is filtered. A filter size of 0 is none.
@@ -101,8 +120,10 @@ internal static class LoopFilter
     }
 
     private static Piece Describe(
-        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, int plane, int pass, int row, int col, ref LevelCache cache)
+        FrameHeader header, SequenceHeader sequence, FrameBlocks blocks, int plane, int pass, int row, int col, ref LevelCache cache, out int size)
     {
+        // In 4x4 blocks of the plane, along the direction the edges are crossed.
+        size = 1;
         int subX = plane > 0 ? sequence.SubsamplingX : 0;
         int subY = plane > 0 ? sequence.SubsamplingY : 0;
         int dx = pass == 0 ? 1 : 0;
@@ -121,7 +142,9 @@ internal static class LoopFilter
         int prevRow = row - (dy << subY);
         int prevCol = col - (dx << subX);
         int txSz = blocks.LoopfilterTxSizes[plane][((row >> subY) * blocks.Stride) + (col >> subX)];
-        if (pass == 0 ? xP % Av1Tables.TxWidth[txSz] != 0 : yP % Av1Tables.TxHeight[txSz] != 0)
+        int length = pass == 0 ? Av1Tables.TxWidth[txSz] : Av1Tables.TxHeight[txSz];
+        size = length >> 2;
+        if ((pass == 0 ? xP : yP) % length != 0)
         {
             return default;
         }
@@ -160,7 +183,7 @@ internal static class LoopFilter
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
         LevelCache cache = new();
-        Piece piece = Describe(header, sequence, blocks, plane, pass, row, col, ref cache);
+        Piece piece = Describe(header, sequence, blocks, plane, pass, row, col, ref cache, out _);
         if (piece.FilterSize == 0)
         {
             return;

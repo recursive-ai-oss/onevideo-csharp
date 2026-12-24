@@ -31,9 +31,9 @@ internal sealed partial class FilmGrain
     private ReadOnlySpan<short> NoiseRow<TLanes>(FilmGrainScratch scratch, int plane, int lumaNum, int i, int stripeStride, int width)
         where TLanes : struct, IAv1Lanes<TLanes>
     {
-        int sub = plane > 0 ? _chromaShift : 0;
+        int subY = plane > 0 ? _chromaShiftY : 0;
         ReadOnlySpan<short> current = scratch.Current[plane].AsSpan(i * stripeStride, width);
-        if (!_params.OverlapFlag || lumaNum == 0 || i >= (sub != 0 ? 1 : 2))
+        if (!_params.OverlapFlag || lumaNum == 0 || i >= (subY != 0 ? 1 : 2))
         {
             return current;
         }
@@ -41,9 +41,9 @@ internal sealed partial class FilmGrain
         int grainCenter = 128 << (_bitDepth - 8);
         int grainMin = -grainCenter;
         int grainMax = (256 << (_bitDepth - 8)) - 1 - grainCenter;
-        ReadOnlySpan<short> above = scratch.Previous[plane].AsSpan((i + (32 >> sub)) * stripeStride, width);
-        int oldWeight = sub != 0 ? 23 : (i == 0 ? 27 : 17);
-        int newWeight = sub != 0 ? 22 : (i == 0 ? 17 : 27);
+        ReadOnlySpan<short> above = scratch.Previous[plane].AsSpan((i + (32 >> subY)) * stripeStride, width);
+        int oldWeight = subY != 0 ? 23 : (i == 0 ? 27 : 17);
+        int newWeight = subY != 0 ? 22 : (i == 0 ? 17 : 27);
         Span<short> row = scratch.Blend.AsSpan(0, width);
         int x = 0;
         if (width >= TLanes.Count)

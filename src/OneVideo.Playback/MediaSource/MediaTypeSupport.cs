@@ -95,6 +95,7 @@ public sealed class MediaTypeSupport
 
         bool supported = true;
         bool smooth = true;
+        bool efficient = false;
         if (video is not null)
         {
             if (!(video.Framerate > 0 && double.IsFinite(video.Framerate)))
@@ -106,7 +107,9 @@ public sealed class MediaTypeSupport
             if (Parse(container, codec) is { IsAudio: false } kind)
             {
                 VideoFormatQuery query = kind.Video with { Width = video.Width, Height = video.Height };
-                supported = _decoders.IsSupported(query);
+                IVideoDecoderFactory? factory = _decoders.Find(query);
+                supported = factory is not null;
+                efficient = factory?.IsPowerEfficient(query) == true;
                 double rate = MeasuredPixelRate?.Invoke(query) is double measured and > 0 ? measured : AssumedPixelRate;
                 smooth = (double)video.Width * video.Height * video.Framerate <= rate;
             }
@@ -123,7 +126,7 @@ public sealed class MediaTypeSupport
                 && !(codec.StartsWith("mp4a", StringComparison.Ordinal) && audio.Channels > 2);
         }
 
-        return new MediaDecodingInfo(supported, supported && smooth, false);
+        return new MediaDecodingInfo(supported, supported && smooth, supported && efficient);
     }
 
     /// <summary>Whether a track of an initialization segment can be decoded.</summary>
@@ -379,8 +382,14 @@ public sealed class MediaTypeSupport
         }
 
         int profile = parts[1][0] - '0';
-        // Left out, the chroma is the one the profile implies.
-        ChromaSubsampling subsampling = profile == 1 ? ChromaSubsampling.Yuv444 : ChromaSubsampling.Yuv420;
+        // Left out, the chroma is the one the profile implies; the Professional one is taken for 4:2:2, its only colour
+        // format at 8 and 10 bits.
+        ChromaSubsampling subsampling = profile switch
+        {
+            1 => ChromaSubsampling.Yuv444,
+            2 => ChromaSubsampling.Yuv422,
+            _ => ChromaSubsampling.Yuv420,
+        };
         if (parts.Length == 10)
         {
             if (parts[4] is not ("0" or "1") || parts[5].Length != 3 || !Number(parts[5], out _)

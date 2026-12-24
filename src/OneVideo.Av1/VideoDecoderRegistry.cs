@@ -28,6 +28,9 @@ public interface IVideoDecoderFactory
 
     bool Supports(in VideoFormatQuery query);
 
+    /// <summary>Whether decoding what <see cref="Supports"/> accepts spares the battery, as dedicated hardware does.</summary>
+    bool IsPowerEfficient(in VideoFormatQuery query) => false;
+
     /// <exception cref="UnsupportedVideoException">The configuration needs something the decoder lacks.</exception>
     IVideoDecoder Create(VideoCodecConfiguration configuration, VideoDecoderOptions options);
 }
