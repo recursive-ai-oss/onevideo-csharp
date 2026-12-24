@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Run on a device or emulator from adb's shell. run.sh builds it and says how. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/OneVideo.Android/OneVideo.Android.csproj" />
+    <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
+  </ItemGroup>
+
+</Project>
