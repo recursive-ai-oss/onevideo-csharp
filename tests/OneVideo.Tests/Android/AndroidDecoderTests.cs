@@ -31,7 +31,7 @@ public sealed class AndroidDecoderTests
 
     private static IVideoDecoderFactory Managed(VideoCodec codec) => codec == VideoCodec.Av1 ? new Av1DecoderFactory() : new Vp9DecoderFactory();
 
-    private static (IVideoDecoder Decoder, FakeCodec.Faults Faults) Android(string clip, FakeCodec.Faults? faults = null, bool fallback = true, int keptBytes = 32 << 20)
+    private static (IVideoDecoder Decoder, FakeCodec.Faults Faults) Android(string clip, FakeCodec.Faults? faults = null, bool fallback = true, int keptBytes = 32 << 20, int threads = 1)
     {
         faults ??= new FakeCodec.Faults();
         VideoCodec video = CodecOf(clip);
@@ -41,7 +41,7 @@ public sealed class AndroidDecoderTests
             StallTimeout = TimeSpan.FromMilliseconds(200),
             MaxKeptBytes = keptBytes,
         };
-        return (factory.Create(new VideoCodecConfiguration(video), new VideoDecoderOptions { ThreadCount = 1 }), faults);
+        return (factory.Create(new VideoCodecConfiguration(video), new VideoDecoderOptions { ThreadCount = threads }), faults);
     }
 
     // Sends the packets from the first one given, drains, and describes every frame given out.
@@ -152,6 +152,24 @@ public sealed class AndroidDecoderTests
         {
             Assert.Equal(Reference(clip, packets), Decode(decoder, packets));
             Assert.True(((AndroidVideoDecoder)decoder).IsSoftware);
+        }
+    }
+
+    // A managed decoder on several threads holds pictures, and may have none ready just when it has caught up.
+    [Theory]
+    [InlineData("av1", 2)]
+    [InlineData("av1", 8)]
+    [InlineData("vp9", 4)]
+    public void AFailureLosesNoFrameWithAThreadedDecoder(string clip, int threads)
+    {
+        List<byte[]> packets = Packets(clip)[..20];
+        for (int at = 2; at < 20; at += 3)
+        {
+            (IVideoDecoder decoder, _) = Android(clip, new FakeCodec.Faults { FailAtInput = at }, threads: threads);
+            using (decoder)
+            {
+                Assert.Equal(Reference(clip, packets), Decode(decoder, packets));
+            }
         }
     }
 

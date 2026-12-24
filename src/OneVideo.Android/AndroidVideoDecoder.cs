@@ -689,6 +689,9 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
     private bool ReceiveFromSoftware([NotNullWhen(true)] out VideoFrame? frame)
     {
         long start = Stopwatch.GetTimestamp();
+
+        // Whether this call did some of the catching up: a false return then says nothing about the decoder being full.
+        bool worked = _replayNext >= 0;
         while (true)
         {
             FeedSoftware();
@@ -710,9 +713,11 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
 
                 frame.Dispose();
                 frame = null;
+                worked = true;
             }
             else if (_replayNext < 0)
             {
+                IsCatchingUp = worked;
                 return false;
             }
 
