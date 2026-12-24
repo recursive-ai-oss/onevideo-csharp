@@ -11,9 +11,11 @@ public sealed class AndroidDecoderTests
 {
     private static readonly TimeSpan Frame = TimeSpan.FromMilliseconds(40);
 
-    private static List<byte[]> Packets(string clip)
+    internal static List<byte[]> Packets(string clip) => Read(Path.Combine(AppContext.BaseDirectory, "Android", "Clips", clip + ".ivf"));
+
+    private static List<byte[]> Read(string path)
     {
-        byte[] file = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Android", "Clips", clip + ".ivf"));
+        byte[] file = File.ReadAllBytes(path);
         List<byte[]> packets = [];
         for (int at = 32; at < file.Length;)
         {
@@ -29,13 +31,15 @@ public sealed class AndroidDecoderTests
 
     private static IVideoDecoderFactory Managed(VideoCodec codec) => codec == VideoCodec.Av1 ? new Av1DecoderFactory() : new Vp9DecoderFactory();
 
-    private static (IVideoDecoder Decoder, FakeCodec.Faults Faults) Android(string clip, FakeCodec.Faults? faults = null, bool fallback = true)
+    private static (IVideoDecoder Decoder, FakeCodec.Faults Faults) Android(string clip, FakeCodec.Faults? faults = null, bool fallback = true, int keptBytes = 32 << 20)
     {
         faults ??= new FakeCodec.Faults();
         VideoCodec video = CodecOf(clip);
         AndroidVideoDecoderFactory factory = new(_ => new FakeCodec(Managed(video), video, faults), fallback ? [Managed(video)] : [])
         {
             CodecTimeout = TimeSpan.FromMilliseconds(500),
+            StallTimeout = TimeSpan.FromMilliseconds(200),
+            MaxKeptBytes = keptBytes,
         };
         return (factory.Create(new VideoCodecConfiguration(video), new VideoDecoderOptions { ThreadCount = 1 }), faults);
     }
@@ -53,14 +57,14 @@ public sealed class AndroidDecoderTests
         {
             while (!decoder.TrySend(new VideoPacket(packets[i], i * Frame, Frame)))
             {
-                Assert.True(Receive());
+                Assert.True(Receive() || decoder.IsCatchingUp);
             }
 
             Receive();
         }
 
         decoder.Drain();
-        while (Receive())
+        while (Receive() || decoder.IsCatchingUp)
         {
         }
 
@@ -132,23 +136,92 @@ public sealed class AndroidDecoderTests
         }
     }
 
-    [Fact]
-    public void ALaterFailureGoesOnFromTheNextKeyframeAndASeekTriesTheCodecAgain()
+    // The clips have keyframes at packets 0 and 20: the first twenty are a stream with one keyframe.
+    [Theory]
+    [InlineData("vp9", 1, -1, 0)]
+    [InlineData("vp9", 7, -1, 0)]
+    [InlineData("vp9", 7, -1, 3)]
+    [InlineData("av1", -1, 5, 2)]
+    [InlineData("vp9-10", -1, 6, 3)]
+    [InlineData("av1-10", -1, 17, 4)] // among the last, when draining
+    public void AFailureAfterFramesLosesNoneAndGivesNoneTwice(string clip, int input, int output, int lag)
     {
-        List<byte[]> once = Packets("vp9");
-        List<byte[]> twice = [.. once, .. once];
-        (IVideoDecoder decoder, FakeCodec.Faults faults) = Android("vp9", new FakeCodec.Faults { FailAtInput = 5 });
+        List<byte[]> packets = Packets(clip)[..20];
+        (IVideoDecoder decoder, _) = Android(clip, new FakeCodec.Faults { FailAtInput = input, FailAtOutput = output, Lag = lag });
         using (decoder)
         {
-            List<string> frames = Decode(decoder, twice);
-            List<string> expected = Reference("vp9", twice);
-            Assert.Equal(expected[^once.Count..], frames[^once.Count..]);
-            Assert.True(frames.Count < twice.Count, "frames before the next keyframe are lost");
+            Assert.Equal(Reference(clip, packets), Decode(decoder, packets));
+            Assert.True(((AndroidVideoDecoder)decoder).IsSoftware);
+        }
+    }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AFailureAfterALaterKeyframeReplaysFromWhatTheCodecStillHeld(int past)
+    {
+        List<byte[]> once = Packets("vp9")[..20];
+        List<byte[]> twice = [.. once, .. once];
+        (IVideoDecoder decoder, FakeCodec.Faults faults) = Android("vp9", new FakeCodec.Faults { FailAtInput = once.Count + past, Lag = 3 });
+        using (decoder)
+        {
+            List<string> expected = Reference("vp9", twice);
+            Assert.Equal(expected, Decode(decoder, twice));
+
+            // A seek tries the codec again.
             decoder.Flush();
             Assert.Equal(expected, Decode(decoder, twice));
             Assert.False(((AndroidVideoDecoder)decoder).IsSoftware);
             Assert.Equal(2, faults.Opened);
+        }
+    }
+
+    [Theory]
+    [InlineData(3, 2)]
+    [InlineData(8, 0)]
+    public void AFailureAfterASkipStillGivesTheFrameShowingAndAllAfter(int output, int lag)
+    {
+        List<byte[]> packets = Packets("vp9");
+        (IVideoDecoder decoder, _) = Android("vp9", new FakeCodec.Faults { FailAtOutput = output + 2, Lag = lag });
+        using (decoder)
+        {
+            // The managed VP9 decoder gives every frame, so those the codec left out must not come back. The one it held, not
+            // yet given or let go, may.
+            List<string> expected = Reference("vp9", packets);
+            List<string> frames = Decode(decoder, packets, 5 * Frame);
+            Assert.Equal(expected[5..], frames[^(expected.Count - 5)..]);
+            Assert.InRange(frames.Count - (expected.Count - 5), 0, 1);
+            Assert.True(((AndroidVideoDecoder)decoder).IsSoftware);
+        }
+    }
+
+    [Fact]
+    public void PastTheBoundDecodingGoesOnAtTheNextKeyframe()
+    {
+        List<byte[]> once = Packets("vp9")[..20];
+        List<byte[]> twice = [.. once, .. once];
+        (IVideoDecoder decoder, _) = Android("vp9", new FakeCodec.Faults { FailAtInput = 8 }, keptBytes: once[0].Length);
+        using (decoder)
+        {
+            List<string> frames = Decode(decoder, twice);
+            Assert.Equal(Reference("vp9", twice)[^once.Count..], frames[^once.Count..]);
+            Assert.Equal(8 + once.Count, frames.Count);
+        }
+    }
+
+    // A stream that changes size on frames that are not keyframes, as a codec that cannot follow sees it.
+    [Fact]
+    public void ACodecThatFailsAtAResizeLosesNoFrame()
+    {
+        string path = Path.Combine(Environment.GetEnvironmentVariable("ONEVIDEO_CORPUS") ?? "", "vp9", "vp90-2-05-resize.ivf");
+        Assert.SkipUnless(File.Exists(path), "Set ONEVIDEO_CORPUS to run.");
+        List<byte[]> packets = Read(path);
+        (IVideoDecoder decoder, _) = Android("vp9", new FakeCodec.Faults { FailAtInput = 3 });
+        using (decoder)
+        {
+            List<string> expected = Reference("vp9", packets);
+            Assert.Equal(10, expected.Count);
+            Assert.Equal(expected, Decode(decoder, packets));
         }
     }
 

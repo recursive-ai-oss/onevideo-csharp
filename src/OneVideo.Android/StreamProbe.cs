@@ -2,8 +2,11 @@ using RecursiveAI.OneVideo.Av1;
 
 namespace RecursiveAI.OneVideo.Android;
 
-/// <summary>What a keyframe says of its stream. <see cref="Unsupported"/> names why a codec is not to be given it.</summary>
-internal readonly record struct StreamInfo(int Width, int Height, int BitDepth, VideoColorDescription Color, string? Unsupported);
+/// <summary>
+/// What a keyframe says of its stream. <see cref="Unsupported"/> names why a codec is not to be given it;
+/// <see cref="Restartable"/>, whether a new decoder can start at the packet.
+/// </summary>
+internal readonly record struct StreamInfo(int Width, int Height, int BitDepth, VideoColorDescription Color, string? Unsupported, bool Restartable);
 
 /// <summary>
 /// Reads the start of a packet: whether it is a keyframe, and if so what the stream is. The colour description is put
@@ -86,12 +89,13 @@ internal struct StreamProbe(VideoCodecConfiguration configuration)
             fullRange,
             container.ChromaLocation);
         string? unsupported = (profile & 1) != 0 ? "a chroma layout other than 4:2:0" : bitDepth > 10 ? "12-bit samples" : null;
-        return new StreamInfo(width, height, bitDepth, color, unsupported);
+        return new StreamInfo(width, height, bitDepth, color, unsupported, true);
     }
 
     // AV1 specification, sections 5.3 (OBUs) and 5.9.2 (the start of uncompressed_header()).
     private StreamInfo? ReadAv1(ReadOnlySpan<byte> packet)
     {
+        bool sequenceHere = false;
         while (!packet.IsEmpty)
         {
             int header = packet[0];
@@ -126,6 +130,7 @@ internal struct StreamProbe(VideoCodecConfiguration configuration)
             if (type == 1)
             {
                 _sequence = SequenceHeader.Parse(payload);
+                sequenceHere = true;
             }
             else if (type is 3 or 6)
             {
@@ -141,7 +146,7 @@ internal struct StreamProbe(VideoCodecConfiguration configuration)
                     ? configuration.Color
                     : s.ColorDescription;
                 string? unsupported = s.MonoChrome ? "monochrome" : s.SubsamplingX == 0 ? "a chroma layout other than 4:2:0" : null;
-                return new StreamInfo(s.MaxFrameWidth, s.MaxFrameHeight, s.BitDepth, color, unsupported);
+                return new StreamInfo(s.MaxFrameWidth, s.MaxFrameHeight, s.BitDepth, color, unsupported, sequenceHere && (s.ReducedStillPictureHeader || (payload[0] & 0x10) != 0));
             }
 
             packet = packet[(at + (int)size)..];

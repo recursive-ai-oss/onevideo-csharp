@@ -12,6 +12,7 @@ internal sealed unsafe class FakeCodec(IVideoDecoderFactory inner, VideoCodec vi
         public int FailAtOutput = -1;
         public int HangAtInput = -1;
         public bool EightBitOnly;
+        public int Lag; // pictures held back until the end of the stream, as a pipeline does
         public bool Silent; // takes packets and gives nothing
         public int Inputs;
         public int Outputs;
@@ -39,7 +40,7 @@ internal sealed unsafe class FakeCodec(IVideoDecoderFactory inner, VideoCodec vi
     {
     }
 
-    public int DequeueInput(long timeoutUs) => _out.Count < 4 && !_end ? 0 : -1;
+    public int DequeueInput(long timeoutUs) => _out.Count < 4 + faults.Lag && !_end ? 0 : -1;
 
     public nint GetInput(int index, out int capacity)
     {
@@ -86,7 +87,7 @@ internal sealed unsafe class FakeCodec(IVideoDecoderFactory inner, VideoCodec vi
     public bool DequeueOutput(long timeoutUs, out CodecOutput output)
     {
         output = default;
-        if (_out.TryDequeue(out var next))
+        if ((_out.Count > faults.Lag || _end) && _out.TryDequeue(out var next))
         {
             if (faults.Outputs++ == faults.FailAtOutput)
             {

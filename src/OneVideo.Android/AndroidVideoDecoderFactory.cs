@@ -38,8 +38,20 @@ public sealed class AndroidVideoDecoderFactory : IVideoDecoderFactory
     /// </summary>
     public bool UseSoftwareCodecs { get; init; }
 
-    /// <summary>Longest a call into a codec, or a wait for one to make progress, may take.</summary>
+    /// <summary>Longest a call into a codec may take, and a wait for its first frame.</summary>
     public TimeSpan CodecTimeout { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Longest a codec that has given frames may then make no progress when one is needed. Shorter than
+    /// <see cref="CodecTimeout"/>: giving up on a codec that was only slow loses no frame.
+    /// </summary>
+    public TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Told which decoder is in use and why, for a host's log. Called on decoding threads.</summary>
+    public Action<string>? Log { get; init; }
+
+    // Most compressed data each decoder keeps to replay: 50 s of video at 5 Mbit/s.
+    internal int MaxKeptBytes { get; init; } = 32 << 20;
 
     public bool Supports(in VideoFormatQuery query) =>
         Mime(query.Codec) is { } mime
@@ -120,8 +132,9 @@ public sealed class AndroidVideoDecoderFactory : IVideoDecoderFactory
                     using ICodec codec = OpenCodec(mime);
                     name = codec.Name;
                 }
-                catch (CodecException)
+                catch (CodecException e)
                 {
+                    Log?.Invoke($"{mime}: managed decoder: {e.Message}");
                 }
 
                 _names[mime] = name;

@@ -9,20 +9,21 @@ using RecursiveAI.OneVideo.Vp9;
 namespace AndroidCodecSmoke;
 
 // check <file.ivf>...: each file through the device's codec and through the managed decoder, frames compared, then a seek,
-// a disposal mid-stream and damaged packets. time <file.ivf>...: how fast each decodes. Exits 1 on a difference.
+// a disposal mid-stream and damaged packets. kill <file.ivf>...: decodes slowly, so that the codec can be killed from outside
+// meanwhile, and compares. time <file.ivf>...: how fast each decodes. Exits 1 on a difference.
 internal static class Smoke
 {
     public static int Main(string[] args)
     {
-        if (args.Length < 2 || args[0] is not ("check" or "time"))
+        if (args.Length < 2 || args[0] is not ("check" or "time" or "kill"))
         {
-            Console.WriteLine("usage: AndroidCodecSmoke check|time <file.ivf>...");
+            Console.WriteLine("usage: AndroidCodecSmoke check|time|kill <file.ivf>...");
             return 2;
         }
 
         bool failed = false;
         TimeSpan frameTime = TimeSpan.FromMilliseconds(40);
-        AndroidVideoDecoderFactory android = new(new Vp9DecoderFactory(), new Av1DecoderFactory()) { UseSoftwareCodecs = true };
+        AndroidVideoDecoderFactory android = new(new Vp9DecoderFactory(), new Av1DecoderFactory()) { UseSoftwareCodecs = true, Log = Console.WriteLine };
         foreach (string path in args[1..])
         {
             byte[] file = File.ReadAllBytes(path);
@@ -38,6 +39,22 @@ internal static class Smoke
             VideoCodecConfiguration configuration = new(codec);
             IVideoDecoderFactory managed = codec == VideoCodec.Av1 ? new Av1DecoderFactory() : new Vp9DecoderFactory();
             string name = Path.GetFileName(path);
+            if (args[0] == "kill")
+            {
+                List<string> whole = [];
+                using (IVideoDecoder reference = managed.Create(configuration, VideoDecoderOptions.Default))
+                {
+                    Run(reference, packets, null, whole);
+                }
+
+                using AndroidVideoDecoder killed = (AndroidVideoDecoder)android.Create(configuration, VideoDecoderOptions.Default);
+                Console.WriteLine($"{name} DECODING");
+                List<string> given = [];
+                Run(killed, packets, null, given, pause: 40);
+                Report("killed", given, whole, killed);
+                continue;
+            }
+
             if (args[0] == "time")
             {
                 foreach ((string label, IVideoDecoderFactory factory) in ((string, IVideoDecoderFactory)[])[("codec", android), ("managed", managed)])
@@ -164,7 +181,7 @@ internal static class Smoke
             return data;
         }
 
-        int Run(IVideoDecoder decoder, List<byte[]> packets, TimeSpan? skipTo, List<string>? frames, Action? dataError = null)
+        int Run(IVideoDecoder decoder, List<byte[]> packets, TimeSpan? skipTo, List<string>? frames, Action? dataError = null, int pause = 0)
         {
             int count = 0;
             if (skipTo is { } time)
@@ -178,13 +195,14 @@ internal static class Smoke
                 {
                     while (!decoder.TrySend(new VideoPacket(packets[i], i * frameTime, frameTime)))
                     {
-                        if (!Receive())
+                        if (!Receive() && !decoder.IsCatchingUp)
                         {
                             throw new InvalidOperationException("full, and no frame");
                         }
                     }
 
                     Receive();
+                    Thread.Sleep(pause);
                 }
                 catch (VideoDataException) when (dataError is not null)
                 {
@@ -197,7 +215,7 @@ internal static class Smoke
             {
                 try
                 {
-                    if (!Receive())
+                    if (!Receive() && !decoder.IsCatchingUp)
                     {
                         return count;
                     }

@@ -3,32 +3,33 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace RecursiveAI.OneVideo.Android;
 
-/// <summary>
-/// A decoder on one of Android's codecs, copying each picture into a frame, that goes on with a managed decoder where the
-/// codec cannot.
-/// </summary>
+/// <summary>A decoder on one of Android's codecs, copying each picture into a frame, that goes on with a managed decoder where the codec cannot.</summary>
 /// <remarks>
 /// <para>
-/// A stream the device cannot decode (another chroma layout or bit depth, no codec, a codec that will not start or fails
-/// before its first frame) is decoded by the managed decoder from its first packet, and nothing is lost.
+/// A stream the device cannot decode (another chroma layout or bit depth, alpha, no codec, a codec that will not start) is
+/// decoded by the managed decoder from its first packet.
 /// </para>
 /// <para>
-/// A codec that fails later (taken by another application, or crashed) loses the frames inside it; decoding goes on with
-/// the managed decoder from the next keyframe. After <see cref="Flush"/> the codec is tried again, up to three failures.
+/// The packets since the last keyframe are kept. When the codec fails (taken by another application, crashed or stalled), the
+/// managed decoder decodes them again and leaves out the frames already given, so none is lost or given twice. While it
+/// catches up <see cref="IsCatchingUp"/> is true. Where the packets since the keyframe outgrew the bound, decoding goes on at
+/// the next keyframe instead. After <see cref="Flush"/> the codec is tried again, up to three failures.
 /// </para>
 /// <para>Like every decoder it is for one thread at a time, but <see cref="Dispose"/> may come from any.</para>
 /// </remarks>
 public sealed class AndroidVideoDecoder : IVideoDecoder
 {
     private const int MaxFailures = 3;
-    private const int MaxReplayPackets = 64;
-    private const int MaxReplayBytes = 16 << 20;
+    private const int MaxKeptPackets = 36_000; // ten minutes at 60 frames a second
+
+    // Longest one call spends on frames already given before it returns.
+    private static readonly TimeSpan CatchUpSlice = TimeSpan.FromMilliseconds(20);
     private const long WaitSliceUs = 5_000;
 
     // What a packet sent to the codec says of the frame that comes of it.
     private readonly record struct Stamp(long Id, TimeSpan Timestamp, TimeSpan Duration, int BitDepth, VideoColorDescription Color);
 
-    private sealed record Kept(byte[] Data, byte[] Alpha, TimeSpan Timestamp, TimeSpan Duration, bool IsKeyframe);
+    private readonly record struct Kept(int Offset, int Length, long Id, TimeSpan Timestamp, TimeSpan Duration, bool IsKeyframe);
 
     private readonly Lock _lock = new();
     private readonly AndroidVideoDecoderFactory _factory;
@@ -39,8 +40,17 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
     private readonly Queue<VideoFrame> _ready = new(2);
     private readonly Stamp[] _stamps = new Stamp[256];
 
-    // Packets sent to a codec that has not yet given a frame, for the managed decoder should it never give one.
-    private readonly List<Kept> _replay = [];
+    // The packets sent to the codec since the last keyframe it has not got past, their bytes one after another in _arena.
+    private readonly List<Kept> _kept = [];
+    private byte[] _arena = [];
+    private int _used;
+    private long _keyId;
+    private bool _lost = true; // nothing to replay until the next keyframe
+
+    // The newest packet whose frame the codec has been done with, and while replaying, the times of frames not to give again.
+    private long _settled;
+    private readonly Dictionary<TimeSpan, int> _given = [];
+    private int _replayNext = -1;
     private StreamProbe _probe;
     private StreamInfo _stream;
     private ICodec? _codec;
@@ -50,7 +60,6 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
     private bool _softwareNeedsKeyframe;
     private bool _softwareDrained;
     private bool _produced;
-    private bool _replayLost;
     private bool _keptCurrent;
     private bool _draining;
     private bool _endQueued;
@@ -58,7 +67,6 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
     private bool _disposed;
     private bool _cancel;
     private int _failures;
-    private int _replayBytes;
     private long _sent;
     private TimeSpan? _skipTo;
     private int _held = -1;
@@ -80,6 +88,8 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
     /// <summary>Whether the managed decoder is in use.</summary>
     public bool IsSoftware => _software is not null;
 
+    public bool IsCatchingUp { get; private set; }
+
     /// <summary>Why the managed decoder was last turned to, or null.</summary>
     public string? FallbackReason { get; private set; }
 
@@ -98,6 +108,12 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
                 return SendToSoftware(packet);
             }
 
+            if (_configuration.HasAlpha)
+            {
+                HandOver("the stream has alpha", forever: true);
+                return SendToSoftware(packet);
+            }
+
             StreamInfo? key = _probe.Read(packet.Data);
             if (key is { } stream)
             {
@@ -105,7 +121,7 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
                 _stream = stream;
                 if (stream.Unsupported is { } feature)
                 {
-                    UseSoftware($"the stream has {feature}", forever: true, needsKeyframe: false);
+                    HandOver($"the stream has {feature}", forever: true);
                     return SendToSoftware(packet);
                 }
             }
@@ -131,7 +147,7 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             _keptCurrent = false;
             try
             {
-                return SendToCodec(packet);
+                return SendToCodec(packet, key?.Restartable == true);
             }
             catch (CodecException e)
             {
@@ -147,6 +163,7 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
         lock (_lock)
         {
             CheckUsable();
+            IsCatchingUp = false;
             if (_ready.TryDequeue(out frame))
             {
                 return true;
@@ -176,13 +193,7 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
                 }
             }
 
-            if (_software is null)
-            {
-                return false;
-            }
-
-            FeedSoftware();
-            return _software.TryReceive(out frame);
+            return _software is not null && ReceiveFromSoftware(out frame);
         }
     }
 
@@ -216,8 +227,8 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             ObjectDisposedException.ThrowIf(_disposed, this);
             _broken = null;
             DropReady();
-            ForgetReplay();
-            _draining = _endQueued = _ended = _softwareDrained = _softwareNeedsKeyframe = false;
+            Forget();
+            _draining = _endQueued = _ended = _softwareDrained = _softwareNeedsKeyframe = IsCatchingUp = false;
             _skipTo = null;
             _held = -1;
             if (_software is not null)
@@ -270,7 +281,7 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             _software?.Dispose();
             _software = null;
             DropReady();
-            ForgetReplay();
+            Forget();
             _pool.Dispose();
         }
     }
@@ -302,10 +313,13 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
         }
 
         _codec = codec;
-        _produced = _replayLost = _endQueued = _ended = false;
+        _produced = _endQueued = _ended = false;
+        Forget();
+        _settled = _sent;
+        _factory.Log?.Invoke($"{_mime} {_stream.Width}x{_stream.Height} {_stream.BitDepth}-bit: codec {codec.Name}");
     }
 
-    private unsafe bool SendToCodec(in VideoPacket packet)
+    private unsafe bool SendToCodec(in VideoPacket packet, bool restartable)
     {
         long waiting = 0;
         int index;
@@ -333,13 +347,9 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
         }
 
         // Kept before it is queued, so that a failure to queue it finds it here.
-        if (!_produced)
-        {
-            Keep(packet);
-        }
-
-        packet.Data.CopyTo(new Span<byte>((void*)buffer, capacity));
         long id = ++_sent;
+        Keep(packet, id, restartable);
+        packet.Data.CopyTo(new Span<byte>((void*)buffer, capacity));
         _stamps[id % _stamps.Length] = new Stamp(id, packet.Timestamp, packet.Duration, _stream.BitDepth, _stream.Color);
         // The codec only carries the time along. A count, spaced like frames, is unique whatever the timestamps are.
         _codec.QueueInput(index, packet.Data.Length, id * 33_333, endOfStream: false);
@@ -395,6 +405,7 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             {
                 _codec!.ReleaseOutput(_held);
                 _held = -1;
+                Settle(_heldStamp.Id);
             }
             else
             {
@@ -444,8 +455,13 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
         frame.PixelAspectRatio = _configuration.PixelAspectRatio;
         _ready.Enqueue(frame);
         _codec.ReleaseOutput(index);
+        if (!_produced)
+        {
+            _factory.Log?.Invoke($"first frame from {_codec.Name}: {layout}");
+        }
+
         _produced = true;
-        ForgetReplay();
+        Settle(stamp.Id);
     }
 
     /// <summary>Time spent copying pictures out of the codec's buffers, and how many.</summary>
@@ -482,37 +498,98 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             return Stopwatch.GetTimestamp();
         }
 
-        if (Stopwatch.GetElapsedTime(since) > _factory.CodecTimeout)
+        TimeSpan limit = _produced ? _factory.StallTimeout : _factory.CodecTimeout;
+        if (Stopwatch.GetElapsedTime(since) > limit)
         {
-            throw new CodecException($"The codec did not {what} in {_factory.CodecTimeout.TotalSeconds} s.");
+            throw new CodecException($"The codec did not {what} in {limit.TotalSeconds} s.");
         }
 
         return since;
     }
 
-    private void Keep(in VideoPacket packet)
+    private void Keep(in VideoPacket packet, long id, bool restartable)
     {
-        if (_replayLost)
+        if (restartable)
+        {
+            if (_lost)
+            {
+                Forget();
+                _lost = false;
+            }
+
+            _keyId = id;
+        }
+
+        if (_lost)
         {
             return;
         }
 
-        if (_replay.Count == MaxReplayPackets || _replayBytes + packet.Data.Length > MaxReplayBytes)
+        int length = packet.Data.Length;
+        if (!Fits(length))
         {
-            ForgetReplay();
-            _replayLost = true;
-            return;
+            Trim();
+            if (!Fits(length))
+            {
+                Forget();
+                return;
+            }
         }
 
-        _replay.Add(new Kept(packet.Data.ToArray(), packet.AlphaData.ToArray(), packet.Timestamp, packet.Duration, packet.IsKeyframe));
-        _replayBytes += packet.Data.Length;
+        if (_arena.Length - _used < length)
+        {
+            Array.Resize(ref _arena, (int)Math.Max(_used + length, Math.Min(2L * _arena.Length, _factory.MaxKeptBytes)));
+        }
+
+        packet.Data.CopyTo(_arena.AsSpan(_used));
+        _kept.Add(new Kept(_used, length, id, packet.Timestamp, packet.Duration, packet.IsKeyframe));
+        _used += length;
         _keptCurrent = true;
+
+        bool Fits(int more) => _kept.Count < MaxKeptPackets && (long)_used + more <= _factory.MaxKeptBytes;
     }
 
-    private void ForgetReplay()
+    // Lets go of what came before the newest keyframe.
+    private void Trim()
     {
-        _replay.Clear();
-        _replayBytes = 0;
+        int count = 0;
+        while (count < _kept.Count && _kept[count].Id < _keyId)
+        {
+            count++;
+        }
+
+        if (count == 0)
+        {
+            return;
+        }
+
+        int start = count < _kept.Count ? _kept[count].Offset : _used;
+        _arena.AsSpan(start, _used - start).CopyTo(_arena);
+        _used -= start;
+        _kept.RemoveRange(0, count);
+        for (int i = 0; i < _kept.Count; i++)
+        {
+            _kept[i] = _kept[i] with { Offset = _kept[i].Offset - start };
+        }
+    }
+
+    // The codec gives frames in packet order: past a keyframe's, it needs nothing from before it.
+    private void Settle(long id)
+    {
+        _settled = Math.Max(_settled, id);
+        if (_settled >= _keyId && _kept.Count > 0 && _kept[0].Id < _keyId)
+        {
+            Trim();
+        }
+    }
+
+    private void Forget()
+    {
+        _kept.Clear();
+        _given.Clear();
+        _used = 0;
+        _lost = true;
+        _replayNext = -1;
     }
 
     private void Fail(CodecException error)
@@ -522,25 +599,37 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             _factory.ReportHung();
         }
 
-        bool whole = !_produced && !_replayLost;
         _failures++;
-        CloseCodec();
         // A codec that never gave a frame is unlikely to after a seek.
-        UseSoftware(error.Message, forever: whole, needsKeyframe: !whole);
-        if (!whole)
-        {
-            ForgetReplay();
-        }
-
-        FeedSoftware();
+        HandOver(error.Message, forever: !_produced);
     }
 
-    private void UseSoftware(string reason, bool forever, bool needsKeyframe)
+    // Turns to the managed decoder, which decodes the kept packets again, or waits for a keyframe when they are not all there.
+    private void HandOver(string reason, bool forever)
     {
+        bool replay = !_lost;
         CloseCodec();
         FallbackReason = reason;
+        _factory.Log?.Invoke($"{_mime}: managed decoder after {_sent} packets to a codec: {reason}; "
+            + (replay ? $"replaying {_kept.Count}" : "from a keyframe"));
+        if (replay)
+        {
+            _replayNext = 0;
+            foreach (Kept kept in _kept)
+            {
+                if (kept.Id <= _settled)
+                {
+                    _given[kept.Timestamp] = _given.GetValueOrDefault(kept.Timestamp) + 1;
+                }
+            }
+        }
+        else
+        {
+            Forget();
+        }
+
         _softwareForever |= forever;
-        _softwareNeedsKeyframe = needsKeyframe;
+        _softwareNeedsKeyframe = !replay;
         _softwareDrained = false;
         _software = _factory.CreateFallback(_configuration, _options);
         if (_software is null)
@@ -553,15 +642,17 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
         {
             _software.SkipTo(time);
         }
+
+        FeedSoftware();
     }
 
     // Gives the managed decoder the packets kept for it, as far as it takes them, and then the drain.
     private void FeedSoftware()
     {
-        while (_replay.Count > 0)
+        while (_replayNext >= 0 && _replayNext < _kept.Count)
         {
-            Kept kept = _replay[0];
-            VideoPacket packet = new(kept.Data, kept.Timestamp, kept.Duration, kept.IsKeyframe, kept.Alpha);
+            Kept kept = _kept[_replayNext];
+            VideoPacket packet = new(_arena.AsSpan(kept.Offset, kept.Length), kept.Timestamp, kept.Duration, kept.IsKeyframe);
             bool taken = true;
             try
             {
@@ -569,10 +660,8 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             }
             finally
             {
-                if (taken)
-                {
-                    _replay.RemoveAt(0);
-                }
+                // A packet that ends in an error counts as taken.
+                _replayNext += taken ? 1 : 0;
             }
 
             if (!taken)
@@ -581,7 +670,15 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
             }
         }
 
-        _replayBytes = 0;
+        if (_replayNext >= 0)
+        {
+            _replayNext = -1;
+            _kept.Clear();
+            _arena = [];
+            _used = 0;
+            _lost = true;
+        }
+
         if (_draining && !_softwareDrained)
         {
             _software!.Drain();
@@ -589,10 +686,49 @@ public sealed class AndroidVideoDecoder : IVideoDecoder
         }
     }
 
+    private bool ReceiveFromSoftware([NotNullWhen(true)] out VideoFrame? frame)
+    {
+        long start = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            FeedSoftware();
+            if (_software!.TryReceive(out frame))
+            {
+                if (!_given.TryGetValue(frame.Timestamp, out int times))
+                {
+                    return true;
+                }
+
+                if (times == 1)
+                {
+                    _given.Remove(frame.Timestamp);
+                }
+                else
+                {
+                    _given[frame.Timestamp] = times - 1;
+                }
+
+                frame.Dispose();
+                frame = null;
+            }
+            else if (_replayNext < 0)
+            {
+                return false;
+            }
+
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _cancel), this);
+            if (Stopwatch.GetElapsedTime(start) >= CatchUpSlice)
+            {
+                IsCatchingUp = true;
+                return false;
+            }
+        }
+    }
+
     private bool SendToSoftware(in VideoPacket packet)
     {
         FeedSoftware();
-        if (_replay.Count > 0)
+        if (_replayNext >= 0)
         {
             return false;
         }
