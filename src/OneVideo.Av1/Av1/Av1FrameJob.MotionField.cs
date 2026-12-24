@@ -106,6 +106,10 @@ internal sealed partial class Av1FrameJob
             offsets[srcRef] = distance is > 0 and <= 31 ? distance : 0;
         }
 
+        // Neighbouring blocks mostly move alike: the last vector projected and where it went.
+        Mv held = default;
+        int heldOffset = 0;
+        Mv projected = default;
         for (int y8 = 0; y8 < h8; y8++)
         {
             int row = (((2 * y8) + 1) * h.MiCols) + 1;
@@ -125,7 +129,13 @@ internal sealed partial class Av1FrameJob
                 }
 
                 Mv mv = picture.MfMvs[at];
-                Mv projected = Project(mv, refToCur * dstSign, refOffset);
+                if (refOffset != heldOffset || mv.Row != held.Row || mv.Col != held.Col)
+                {
+                    held = mv;
+                    heldOffset = refOffset;
+                    projected = Project(mv, refToCur * dstSign, refOffset);
+                }
+
                 int posY8 = y8;
                 int posX8 = x8;
                 if (ProjectPosition(ref posY8, projected.Row, dstSign, h8, 0) && ProjectPosition(ref posX8, projected.Col, dstSign, w8, 8))

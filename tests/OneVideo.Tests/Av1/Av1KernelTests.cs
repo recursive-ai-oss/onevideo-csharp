@@ -128,7 +128,7 @@ public sealed class Av1KernelTests
             }
 
             // The whole range a valid model has, and models with some of the four shears nothing.
-            int range = iteration % 3 == 0 ? 16000 : 8000;
+            int range = iteration % 3 == 0 ? 16000 : iteration % 3 == 1 ? 8000 : 200;
             model[0] = random.Next(-(200 << 16), 200 << 16);
             model[1] = random.Next(-(200 << 16), 200 << 16);
             model[2] = (1 << 16) + ((iteration & 4) == 0 ? random.Next(-range, range + 1) : 0);
