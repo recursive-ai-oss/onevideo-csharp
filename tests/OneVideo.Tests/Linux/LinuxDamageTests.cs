@@ -8,7 +8,7 @@ namespace RecursiveAI.OneVideo.Tests.Linux;
 /// </summary>
 public class LinuxDamageTests
 {
-    private static readonly string[] Kinds =
+    internal static readonly string[] Kinds =
         ["bits", "bytes", "header", "parameters", "truncate", "drop", "repeat", "swap", "middle", "splice", "record", "mixed"];
 
     [Fact]
@@ -33,8 +33,8 @@ public class LinuxDamageTests
         }
     }
 
-    private static string Run(
-        LinuxVideoDecoderFactory factory, VideoCodecConfiguration configuration, List<(byte[] Data, bool Key)> packets,
+    internal static string Run(
+        IVideoDecoderFactory factory, VideoCodecConfiguration configuration, List<(byte[] Data, bool Key)> packets,
         List<(byte[] Data, bool Key)> other, string kind, Random random)
     {
         List<(byte[] Data, bool Key)> damaged = [.. packets.Take(120).Select(p => (p.Data.ToArray(), p.Key))];

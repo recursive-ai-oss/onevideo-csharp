@@ -49,13 +49,19 @@ public sealed class RecordedSessionTests
     [InlineData("av1mp4", "aac", true)]
     [InlineData("av1webm", "opus", true)]
     [InlineData("h264", "aac", true, true)]
-    public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec, bool realDecoder, bool system = false)
+    [InlineData("h264", "aac", true, false, true)]
+    public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec, bool realDecoder, bool system = false, bool windows = false)
     {
         VideoDecoderRegistry decoders = Decoders(realDecoder);
         if (system)
         {
             // The graphics card's decoder, preferred over the managed one by being registered last.
             decoders.Register(Linux.LinuxNvdecTests.Factory());
+        }
+
+        if (windows)
+        {
+            decoders.Register(Windows.WindowsSystemTests.Factory());
         }
 
         int Number(VideoFrame picture) => realDecoder

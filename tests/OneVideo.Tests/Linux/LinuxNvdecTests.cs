@@ -20,6 +20,7 @@ public class LinuxNvdecTests
     /// <summary>The factory, switched on and ready; the test is skipped where there is nothing to run it on.</summary>
     internal static LinuxVideoDecoderFactory Factory()
     {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "This is about Linux.");
         Assert.SkipWhen(string.IsNullOrEmpty(Media), "ONEVIDEO_H264_MEDIA is not set; see Linux/make-media.sh.");
         var factory = new LinuxVideoDecoderFactory { H264 = true, Log = TestContext.Current.TestOutputHelper!.WriteLine };
         SpinWait.SpinUntil(() => factory.Prepare().IsCompleted);
@@ -282,7 +283,7 @@ public class LinuxNvdecTests
     }
 
     // The times are the packets' places: the comparison is of pictures, in the order they come out.
-    private static List<string> Decode(IVideoDecoder decoder, List<(byte[] Data, bool Key)> packets, bool hash = true)
+    internal static List<string> Decode(IVideoDecoder decoder, List<(byte[] Data, bool Key)> packets, bool hash = true)
     {
         var frames = new List<string>();
         void Receive()
@@ -318,7 +319,7 @@ public class LinuxNvdecTests
         return frames;
     }
 
-    private static void First(IVideoDecoder decoder, List<(byte[] Data, bool Key)> packets)
+    internal static void First(IVideoDecoder decoder, List<(byte[] Data, bool Key)> packets)
     {
         for (int i = 0; i < packets.Count; i++)
         {
@@ -333,10 +334,10 @@ public class LinuxNvdecTests
         Assert.Fail("no frame");
     }
 
-    private static List<string> Sums(string name) =>
+    internal static List<string> Sums(string name) =>
         [.. File.ReadLines(Path.Combine(Media!, name + ".framemd5")).Where(l => !l.StartsWith('#')).Select(l => l.Split(',')[^1].Trim())];
 
-    private static string Hash(VideoFrame frame)
+    internal static string Hash(VideoFrame frame)
     {
         using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         for (VideoPlane plane = VideoPlane.Y; plane <= VideoPlane.V; plane++)

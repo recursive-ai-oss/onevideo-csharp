@@ -14,6 +14,7 @@
     <Project Path="src/OneVideo/OneVideo.csproj" />
     <Project Path="src/OneVideo.H264/OneVideo.H264.csproj" />
     <Project Path="src/OneVideo.Linux/OneVideo.Linux.csproj" />
+    <Project Path="src/OneVideo.Windows/OneVideo.Windows.csproj" />
     <Project Path="src/OneVideo.Playback/OneVideo.Playback.csproj" />
   </Folder>
   <Folder Name="/tests/">
