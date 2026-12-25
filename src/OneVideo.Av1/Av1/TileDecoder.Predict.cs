@@ -352,6 +352,7 @@ internal sealed partial class TileDecoder
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void PredictChromaFromLuma<TPixel>(int plane, int startX, int startY, int txSz)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {

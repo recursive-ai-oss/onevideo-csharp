@@ -44,6 +44,7 @@ internal struct SymbolDecoder
     }
 
     /// <summary>read_symbol(): <paramref name="cdf"/> holds N increasing values ending in 32768, then the adaptation counter.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public int ReadSymbol(Span<ushort> cdf)
     {
         int n = cdf.Length - 1;

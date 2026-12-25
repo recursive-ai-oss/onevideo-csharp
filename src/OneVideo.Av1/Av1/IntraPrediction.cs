@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Numerics;
 using RecursiveAI.OneVideo.Av1.Kernels;
 using T = RecursiveAI.OneVideo.Av1.Av1Tables;
@@ -13,6 +14,7 @@ internal static partial class IntraPrediction
 {
     private const int Edge = 16;
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Paeth<TPixel>(Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int corner, int w, int h, int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
@@ -48,6 +50,7 @@ internal static partial class IntraPrediction
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Recursive<TPixel>(Span<TPixel> dst, int stride, int[] aboveRow, int[] leftCol, int w, int h, int mode, int bitDepth, int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
@@ -116,6 +119,7 @@ internal static partial class IntraPrediction
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Dc<TPixel>(
         Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, bool haveLeft, bool haveAbove, int w, int h, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
@@ -159,6 +163,7 @@ internal static partial class IntraPrediction
         _ => T.SmWeights64,
     };
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Smooth<TPixel>(Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int mode, int log2W, int log2H, int vectorBits)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {
@@ -209,6 +214,7 @@ internal static partial class IntraPrediction
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Directional<TPixel>(
         Span<TPixel> dst,
         int stride,
@@ -455,6 +461,7 @@ internal static partial class IntraPrediction
         return d > 0 && d < 40 && w + h <= (filterType == 0 ? 16 : 8);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Upsample(int[] buf, int count, int bitDepth)
     {
         Span<int> dup = stackalloc int[count + 3];
@@ -475,6 +482,7 @@ internal static partial class IntraPrediction
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Filter(int[] buf, int size, int strength)
     {
         if (strength == 0)

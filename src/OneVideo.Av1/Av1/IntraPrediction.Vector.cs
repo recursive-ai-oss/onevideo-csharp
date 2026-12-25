@@ -48,6 +48,7 @@ internal static partial class IntraPrediction
         return columns;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void PaethVector<TLanes, TPixel>(
         Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int corner, int w, int h)
         where TLanes : struct, IAv1IntLanes<TLanes>
@@ -74,6 +75,7 @@ internal static partial class IntraPrediction
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void SmoothVector<TLanes, TPixel>(
         Span<TPixel> dst, int stride, ReadOnlySpan<int> above, ReadOnlySpan<int> left, int mode, int w, int h)
         where TLanes : struct, IAv1IntLanes<TLanes>
@@ -119,6 +121,7 @@ internal static partial class IntraPrediction
     /// destination[ j ] = Round2( source[ j ] * ( 32 - shift ) + source[ j + 1 ] * shift, 5 ), the interpolation of the
     /// directional process along an edge that is not upsampled.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Interpolate<TLanes, TPixel>(ReadOnlySpan<int> source, int shift, Span<TPixel> destination)
         where TLanes : struct, IAv1IntLanes<TLanes>
         where TPixel : unmanaged
@@ -150,6 +153,7 @@ internal static partial class IntraPrediction
     }
 
     // The angles below 90, which read the row above only.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void DirectionalAbove<TLanes, TPixel>(Span<TPixel> dst, int stride, int[] aboveRow, int w, int h, int dx)
         where TLanes : struct, IAv1IntLanes<TLanes>
         where TPixel : unmanaged
@@ -172,6 +176,7 @@ internal static partial class IntraPrediction
     }
 
     // The angles between 90 and 180: each row reads the column to the left up to some position and the row above from there.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void DirectionalBoth<TLanes, TPixel>(
         Span<TPixel> dst, int stride, int[] aboveRow, int[] leftCol, int w, int h, int dx, int dy, int upsampleLeft)
         where TLanes : struct, IAv1IntLanes<TLanes>
@@ -202,6 +207,7 @@ internal static partial class IntraPrediction
 
     // The angles above 180 read the left column only. Each column of the block is a run along it, so the block is predicted
     // turned on its side and then turned back.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void DirectionalLeft<TLanes, TPixel>(Span<TPixel> dst, int stride, int[] leftCol, int w, int h, int dy)
         where TLanes : struct, IAv1IntLanes<TLanes>
         where TPixel : unmanaged
@@ -225,6 +231,7 @@ internal static partial class IntraPrediction
     }
 
     /// <summary>The 8 outputs of one 4x2 piece of recursive prediction, from its 7 neighbours.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void FilterPiece<TLanes, TPixel>(Span<TPixel> top, Span<TPixel> bottom, ReadOnlySpan<int> p, int mode, int max)
         where TLanes : struct, IAv1IntLanes<TLanes>
         where TPixel : unmanaged
