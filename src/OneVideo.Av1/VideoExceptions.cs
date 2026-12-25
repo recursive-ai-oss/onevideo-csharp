@@ -44,3 +44,15 @@ public sealed class VideoLimitExceededException : VideoException
     {
     }
 }
+
+/// <summary>
+/// A decoder that could decode the stream cannot be had now: the system or the graphics card has no more of them, or no more
+/// memory for one. It is not about the format. Freeing a decoder (a paused player's, say) and trying again can succeed.
+/// </summary>
+public sealed class VideoDecoderBusyException : VideoException
+{
+    public VideoDecoderBusyException(string message)
+        : base(message)
+    {
+    }
+}

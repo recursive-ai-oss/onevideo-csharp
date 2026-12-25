@@ -27,6 +27,7 @@
     <ProjectReference Include="../../src/OneVideo/OneVideo.csproj" />
     <ProjectReference Include="../../src/OneVideo.Android/OneVideo.Android.csproj" />
     <ProjectReference Include="../../src/OneVideo.H264/OneVideo.H264.csproj" />
+    <ProjectReference Include="../../src/OneVideo.Linux/OneVideo.Linux.csproj" />
     <ProjectReference Include="../../src/OneVideo.Playback/OneVideo.Playback.csproj" />
   </ItemGroup>
 

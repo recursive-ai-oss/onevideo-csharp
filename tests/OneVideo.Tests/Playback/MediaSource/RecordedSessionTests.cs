@@ -48,9 +48,16 @@ public sealed class RecordedSessionTests
     [InlineData("av1webm", "opus", false)]
     [InlineData("av1mp4", "aac", true)]
     [InlineData("av1webm", "opus", true)]
-    public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec, bool realDecoder)
+    [InlineData("h264", "aac", true, true)]
+    public void PlaysThroughQualitySwitchesAndSeeksWithEveryFrame(string videoCodec, string audioCodec, bool realDecoder, bool system = false)
     {
         VideoDecoderRegistry decoders = Decoders(realDecoder);
+        if (system)
+        {
+            // The graphics card's decoder, preferred over the managed one by being registered last.
+            decoders.Register(Linux.LinuxNvdecTests.Factory());
+        }
+
         int Number(VideoFrame picture) => realDecoder
             ? (int)Math.Round(picture.Timestamp.TotalSeconds * 30)
             : (int)TestPatternDecoderFactory.ReadFrameNumber(picture);
