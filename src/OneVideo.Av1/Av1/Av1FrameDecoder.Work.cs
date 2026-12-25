@@ -204,7 +204,6 @@ internal sealed partial class Av1FrameDecoder
 
         // Its error comes from TryReceive, in the order the frames are put under way.
         Av1Output report = NewOutput(picture);
-        report.StartsAfresh = job.Header.FrameType == KeyFrame;
         _outputs.Enqueue(report);
         lock (_threads.Sync)
         {
@@ -294,6 +293,11 @@ internal sealed partial class Av1FrameDecoder
         FrameHeader h = job.Header;
         RefPicture picture = job.Picture;
         bool afresh = h.FrameType == KeyFrame;
+        if (afresh)
+        {
+            _keyPacket = _packet;
+        }
+
         bool defer = _deferFrame;
         if (h.ShowFrame)
         {
@@ -330,7 +334,6 @@ internal sealed partial class Av1FrameDecoder
             if (h.ShowFrame)
             {
                 Av1Output over = NewShown(picture, timestamp, duration, h.FilmGrain);
-                over.StartsAfresh = afresh;
                 Show(over);
             }
 
@@ -352,7 +355,6 @@ internal sealed partial class Av1FrameDecoder
         if (_threads.Count > 1)
         {
             Av1Output report = NewOutput(picture);
-            report.StartsAfresh = afresh;
             _outputs.Enqueue(report);
         }
 
@@ -361,7 +363,6 @@ internal sealed partial class Av1FrameDecoder
         if (h.ShowFrame)
         {
             shown = NewShown(picture, timestamp, duration, h.FilmGrain);
-            shown.StartsAfresh = afresh;
         }
 
         lock (_threads.Sync)
@@ -427,6 +428,7 @@ internal sealed partial class Av1FrameDecoder
         Av1Output output = _freeOutputs.Count > 0 ? _freeOutputs.Pop() : new Av1Output();
         output.Packet = _packet;
         output.Serial = ++_serial;
+        output.KeyPacket = _keyPacket;
         lock (_threads.Sync)
         {
             output.Picture = Hold(picture)!;
@@ -592,7 +594,6 @@ internal sealed partial class Av1FrameDecoder
         }
 
         output.Picture = null!;
-        output.StartsAfresh = false;
         output.Superseded = false;
         _freeOutputs.Push(output);
     }
@@ -670,7 +671,6 @@ internal sealed partial class Av1FrameDecoder
     private void SkipDamaged(long damagedPacket, long damaged)
     {
         Av1Output? wanted = null; // the latest frame from before the damage that was replaced or is still held back
-        long keyFrame = long.MaxValue;
         bool queuedBefore = false;
         int kept = 0;
         for (int left = _outputs.Count; left > 0; left--)
@@ -686,25 +686,17 @@ internal sealed partial class Av1FrameDecoder
 
                 queuedBefore = true;
             }
-            else
+            else if (next.KeyPacket <= damagedPacket)
             {
-                if (keyFrame == long.MaxValue && next.StartsAfresh && next.Packet != damagedPacket)
-                {
-                    keyFrame = next.Serial;
-                }
-
-                if (keyFrame == long.MaxValue || (next.Superseded && next.Serial < keyFrame))
-                {
-                    Drop(next);
-                    continue;
-                }
+                Drop(next);
+                continue;
             }
 
             _outputs.Enqueue(next);
             kept++;
         }
 
-        if (_held is { } held && held.Serial < keyFrame)
+        if (_held is { } held && (held.Serial < damaged || held.KeyPacket <= damagedPacket))
         {
             _held = null;
             if (held.Serial < damaged)
@@ -717,7 +709,8 @@ internal sealed partial class Av1FrameDecoder
             }
         }
 
-        if (keyFrame == long.MaxValue)
+        // A key frame put off or held back has no entry in the queue, so it is not looked for there.
+        if (_keyPacket <= damagedPacket)
         {
             AbandonFrame();
             ResetReferences();
@@ -768,6 +761,25 @@ internal sealed partial class Av1FrameDecoder
         Release(output);
     }
 
+    // Whether a frame already read from this packet turns out to be damaged, waiting for it to be decoded. Its error still
+    // comes from TryReceive, which then drops what followed it.
+    private bool FailedInThisPacket()
+    {
+        foreach (Av1Output output in _outputs)
+        {
+            if (output.Frame is null && !output.Superseded && output.Packet == _packet)
+            {
+                _threads.WaitUntil(this, static decoder => decoder._jobs.Count == 0);
+                if (output.Picture.Error is { } error && error != RefPicture.ReferenceFailed)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     // With threads, the frames before may still be on their way when a key frame comes that is not shown. It does not replace
     // every reference, so whether they were sound has to be known first: one thread would have dropped all the references.
     private void ResetIfDamaged()
@@ -782,13 +794,9 @@ internal sealed partial class Av1FrameDecoder
                 failed = true;
                 damagedPacket = output.Packet;
             }
-            else if (output.StartsAfresh && output.Packet != damagedPacket)
-            {
-                failed = false;
-            }
         }
 
-        if (!failed)
+        if (!failed || _keyPacket > damagedPacket)
         {
             return;
         }

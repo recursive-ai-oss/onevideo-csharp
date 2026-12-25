@@ -169,14 +169,14 @@ internal sealed class Av1Output
     /// <summary>Null for the entry that reports a decoded frame's error.</summary>
     public VideoFrame? Frame;
 
-    /// <summary>A key frame: after an error, decoding can go on from here.</summary>
-    public bool StartsAfresh;
-
     /// <summary>Which packet it came in.</summary>
     public long Packet;
 
     /// <summary>The order the entries were made in: less than a frame's error entry means made before that frame.</summary>
     public long Serial;
+
+    /// <summary>The packet of the last key frame decoded when the entry was made.</summary>
+    public long KeyPacket;
 
     /// <summary>
     /// A frame held back that a later one replaced while frames were still unchecked: given out only if one of them turns out
