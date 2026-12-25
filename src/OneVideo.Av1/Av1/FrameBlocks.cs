@@ -95,9 +95,20 @@ internal sealed class FrameBlocks
             CdefIdx = new sbyte[cdef];
         }
 
-        Array.Fill(Grid, -1, 0, count);
-        Array.Clear(SegmentIds, 0, count);
         Array.Fill(CdefIdx, (sbyte)-1, 0, cdef);
+    }
+
+    /// <summary>
+    /// Marks a region as not yet decoded. Each superblock row of a tile does so before it is parsed, the last of a row or
+    /// column taking in what lies beyond the frame.
+    /// </summary>
+    public void Clear(int row, int rows, int col, int cols)
+    {
+        for (int y = row; y < row + rows; y++)
+        {
+            Grid.AsSpan((y * Stride) + col, cols).Fill(-1);
+            SegmentIds.AsSpan((y * Stride) + col, cols).Clear();
+        }
     }
 
     public ref BlockInfo At(int row, int col) => ref Blocks[Grid[(row * Stride) + col]];

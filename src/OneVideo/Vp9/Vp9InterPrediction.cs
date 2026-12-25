@@ -184,10 +184,7 @@ internal sealed class Vp9InterPrediction
                 return;
             }
 
-            for (int r = 0; r < height; r++)
-            {
-                Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref target, r * destinationStride), ref Unsafe.Add(ref at, r * stride), (uint)width);
-            }
+            Vp9InterKernels.Copy(ref at, stride, ref target, destinationStride, width, height);
         }
         else if (fractionY == 0)
         {
