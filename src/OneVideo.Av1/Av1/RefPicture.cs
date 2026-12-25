@@ -13,9 +13,12 @@ internal sealed class RefPicture
     public int Holders;
 
     // The frame's progress, guarded by the decoder's lock: its job until it is done, whether what later frames' parsing needs
-    // is there, the luma rows from the top that will not change again, and why it failed.
+    // is there, whether its error is settled, the luma rows from the top that will not change again, and why it failed.
     public Av1FrameJob? Job;
     public bool Parsed;
+
+    /// <summary>Its references have been looked at for errors, so <see cref="Error"/> says whether it could be decoded.</summary>
+    public bool Checked;
     public int FinalRows;
     public Exception? Error;
     public VideoFrame? Frame;

@@ -171,6 +171,7 @@ internal static partial class InverseTransform
 
     // destination[c * destinationStride + r] = source[r * sourceStride + c], for r below rows and c below columns, both
     // multiples of 4.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Transpose(ref int source, int sourceStride, ref int destination, int destinationStride, int rows, int columns)
     {
         for (int r = 0; r < rows; r += 4)
@@ -232,6 +233,7 @@ internal static partial class InverseTransform
 
     // The row transforms. turned[j * used + i] is column j of row i; lane i of t[j] is that.
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Rows<TLanes>(
         ref int turned, int used, int log2W, int log2H, int rowShift, int kind, bool flipLr, int bitDepth)
         where TLanes : struct, IAv1TransformLanes<TLanes>
@@ -275,6 +277,7 @@ internal static partial class InverseTransform
 
     // The column transforms, added to the samples. block[i * w + j] is row i of column j; rows from `used` on are zero.
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Columns<TLanes, TPixel>(
         ref int block, int used, int w, int log2H, int kind, ref TPixel destination, int stride, int bitDepth)
         where TLanes : struct, IAv1TransformLanes<TLanes>
@@ -314,6 +317,7 @@ internal static partial class InverseTransform
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void OneDimension<TLanes>(Span<TLanes> t, int kind, int n, TLanes low, TLanes high)
         where TLanes : struct, IAv1TransformLanes<TLanes>
     {
@@ -364,6 +368,7 @@ internal static partial class InverseTransform
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Adst4<TLanes>(Span<TLanes> t)
         where TLanes : struct, IAv1TransformLanes<TLanes>
     {

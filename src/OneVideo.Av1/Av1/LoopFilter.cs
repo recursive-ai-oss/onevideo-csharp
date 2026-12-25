@@ -271,6 +271,7 @@ internal static class LoopFilter
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Run<TPixel>(
         FrameHeader header, Piece first, Piece second, int units, Span<TPixel> samples, int stride, int plane, int pass, int bitDepth)
         where TPixel : unmanaged

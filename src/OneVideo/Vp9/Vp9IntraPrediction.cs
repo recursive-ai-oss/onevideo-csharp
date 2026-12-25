@@ -11,6 +11,7 @@ internal static class Vp9IntraPrediction
     /// <param name="maxX">The last column of the decoded area of the plane, which may be right of the visible one.</param>
     // Each buffer is written as far as it is read, so zeroing them first would be wasted: they are large for small blocks.
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Predict<TPixel>(
         Span<TPixel> plane,
         int stride,

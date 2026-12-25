@@ -171,6 +171,7 @@ internal static partial class Vp9LoopFilterKernels
         Vector256.Min(Vector256.Max(value, low), high);
 
     // A low pass over n + 1 samples on each side, as a running sum.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Wide(ReadOnlySpan<Vector256<short>> s, Span<Vector256<short>> result, Vector256<short> lanes, int log2)
     {
         int n = (1 << (log2 - 1)) - 1;

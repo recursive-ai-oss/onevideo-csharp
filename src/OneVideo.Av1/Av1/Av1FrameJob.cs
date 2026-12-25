@@ -169,14 +169,14 @@ internal sealed class Av1Output
     /// <summary>Null for the entry that reports a decoded frame's error.</summary>
     public VideoFrame? Frame;
 
-    /// <summary>A key frame: after an error, decoding can go on from here.</summary>
-    public bool StartsAfresh;
-
     /// <summary>Which packet it came in.</summary>
     public long Packet;
 
     /// <summary>The order the entries were made in: less than a frame's error entry means made before that frame.</summary>
     public long Serial;
+
+    /// <summary>The packet of the last key frame decoded when the entry was made.</summary>
+    public long KeyPacket;
 
     /// <summary>
     /// A frame held back that a later one replaced while frames were still unchecked: given out only if one of them turns out
@@ -213,6 +213,9 @@ internal sealed partial class Av1FrameJob
 
     /// <summary>The references whose motion vectors the frame keeps, one bit each.</summary>
     public int KeptReferences;
+
+    /// <summary>The references whose motion vectors the frame projects, one bit each by ref_frame - 1.</summary>
+    public int MotionSources;
 
     // The decoded frame and what each filter writes; a stage that does not run shares the frame before it.
     public VideoFrame? Current;
@@ -367,9 +370,11 @@ internal sealed partial class Av1FrameJob
     public void Begin()
     {
         FrameHeader h = Header;
-        foreach (RefPicture? reference in References)
+        // Only of the frames that parsing waited for, which spares the work. The frame's error is settled for all of its
+        // references once it is parsed.
+        for (int sources = MotionSources, i = 0; sources != 0; sources >>= 1, i++)
         {
-            if (reference?.Error is not null)
+            if ((sources & 1) != 0 && References[i]!.Error is not null)
             {
                 Fault = RefPicture.ReferenceFailed;
                 return;

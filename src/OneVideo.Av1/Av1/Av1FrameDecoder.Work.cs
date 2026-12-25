@@ -88,7 +88,7 @@ internal sealed partial class Av1FrameDecoder
             RefPicture picture = _freePictures.Count > 0 ? _freePictures.Pop() : new RefPicture();
             picture.Holders = 1;
             picture.Job = job;
-            picture.Parsed = false;
+            picture.Parsed = picture.Checked = false;
             picture.FinalRows = 0;
             picture.Error = null;
             job.Picture = picture;
@@ -117,6 +117,7 @@ internal sealed partial class Av1FrameDecoder
         }
 
         DescribePicture(job);
+        job.FindMotionSources();
 
         // A frame that is over by the time to skip to may never be needed.
         _deferFrame = _operatingPointIdc == 0 && !OutputAllLayers && IsOver(timestamp, duration);
@@ -203,7 +204,6 @@ internal sealed partial class Av1FrameDecoder
 
         // Its error comes from TryReceive, in the order the frames are put under way.
         Av1Output report = NewOutput(picture);
-        report.StartsAfresh = job.Header.FrameType == KeyFrame;
         _outputs.Enqueue(report);
         lock (_threads.Sync)
         {
@@ -293,6 +293,11 @@ internal sealed partial class Av1FrameDecoder
         FrameHeader h = job.Header;
         RefPicture picture = job.Picture;
         bool afresh = h.FrameType == KeyFrame;
+        if (afresh)
+        {
+            _keyPacket = _packet;
+        }
+
         bool defer = _deferFrame;
         if (h.ShowFrame)
         {
@@ -329,7 +334,6 @@ internal sealed partial class Av1FrameDecoder
             if (h.ShowFrame)
             {
                 Av1Output over = NewShown(picture, timestamp, duration, h.FilmGrain);
-                over.StartsAfresh = afresh;
                 Show(over);
             }
 
@@ -351,7 +355,6 @@ internal sealed partial class Av1FrameDecoder
         if (_threads.Count > 1)
         {
             Av1Output report = NewOutput(picture);
-            report.StartsAfresh = afresh;
             _outputs.Enqueue(report);
         }
 
@@ -360,7 +363,6 @@ internal sealed partial class Av1FrameDecoder
         if (h.ShowFrame)
         {
             shown = NewShown(picture, timestamp, duration, h.FilmGrain);
-            shown.StartsAfresh = afresh;
         }
 
         lock (_threads.Sync)
@@ -426,6 +428,7 @@ internal sealed partial class Av1FrameDecoder
         Av1Output output = _freeOutputs.Count > 0 ? _freeOutputs.Pop() : new Av1Output();
         output.Packet = _packet;
         output.Serial = ++_serial;
+        output.KeyPacket = _keyPacket;
         lock (_threads.Sync)
         {
             output.Picture = Hold(picture)!;
@@ -591,7 +594,6 @@ internal sealed partial class Av1FrameDecoder
         }
 
         output.Picture = null!;
-        output.StartsAfresh = false;
         output.Superseded = false;
         _freeOutputs.Push(output);
     }
@@ -669,7 +671,6 @@ internal sealed partial class Av1FrameDecoder
     private void SkipDamaged(long damagedPacket, long damaged)
     {
         Av1Output? wanted = null; // the latest frame from before the damage that was replaced or is still held back
-        long keyFrame = long.MaxValue;
         bool queuedBefore = false;
         int kept = 0;
         for (int left = _outputs.Count; left > 0; left--)
@@ -685,25 +686,17 @@ internal sealed partial class Av1FrameDecoder
 
                 queuedBefore = true;
             }
-            else
+            else if (next.KeyPacket <= damagedPacket)
             {
-                if (keyFrame == long.MaxValue && next.StartsAfresh && next.Packet != damagedPacket)
-                {
-                    keyFrame = next.Serial;
-                }
-
-                if (keyFrame == long.MaxValue || (next.Superseded && next.Serial < keyFrame))
-                {
-                    Drop(next);
-                    continue;
-                }
+                Drop(next);
+                continue;
             }
 
             _outputs.Enqueue(next);
             kept++;
         }
 
-        if (_held is { } held && held.Serial < keyFrame)
+        if (_held is { } held && (held.Serial < damaged || held.KeyPacket <= damagedPacket))
         {
             _held = null;
             if (held.Serial < damaged)
@@ -716,7 +709,8 @@ internal sealed partial class Av1FrameDecoder
             }
         }
 
-        if (keyFrame == long.MaxValue)
+        // A key frame put off or held back has no entry in the queue, so it is not looked for there.
+        if (_keyPacket <= damagedPacket)
         {
             AbandonFrame();
             ResetReferences();
@@ -767,6 +761,25 @@ internal sealed partial class Av1FrameDecoder
         Release(output);
     }
 
+    // Whether a frame already read from this packet turns out to be damaged, waiting for it to be decoded. Its error still
+    // comes from TryReceive, which then drops what followed it.
+    private bool FailedInThisPacket()
+    {
+        foreach (Av1Output output in _outputs)
+        {
+            if (output.Frame is null && !output.Superseded && output.Packet == _packet)
+            {
+                _threads.WaitUntil(this, static decoder => decoder._jobs.Count == 0);
+                if (output.Picture.Error is { } error && error != RefPicture.ReferenceFailed)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     // With threads, the frames before may still be on their way when a key frame comes that is not shown. It does not replace
     // every reference, so whether they were sound has to be known first: one thread would have dropped all the references.
     private void ResetIfDamaged()
@@ -781,13 +794,9 @@ internal sealed partial class Av1FrameDecoder
                 failed = true;
                 damagedPacket = output.Packet;
             }
-            else if (output.StartsAfresh && output.Packet != damagedPacket)
-            {
-                failed = false;
-            }
         }
 
-        if (!failed)
+        if (!failed || _keyPacket > damagedPacket)
         {
             return;
         }
@@ -918,9 +927,10 @@ internal sealed partial class Av1FrameDecoder
                 return false;
             }
 
-            foreach (RefPicture? reference in job.References)
+            // Of the other references, parsing reads only what their frame headers gave.
+            for (int sources = job.MotionSources, i = 0; sources != 0; sources >>= 1, i++)
             {
-                if (reference is { Parsed: false })
+                if ((sources & 1) != 0 && !job.References[i]!.Parsed)
                 {
                     return false;
                 }
@@ -1147,7 +1157,9 @@ internal sealed partial class Av1FrameDecoder
             case Av1Stage.End:
                 job.Picture.Error = job.Fault;
                 job.Picture.Parsed = true;
-                break;
+                job.Running--;
+                CheckReferences();
+                return;
             case Av1Stage.Reconstruct:
                 job.ReconstructBusy[tile] = false;
                 job.ReconstructedRows[tile]++;
@@ -1186,8 +1198,56 @@ internal sealed partial class Av1FrameDecoder
         }
 
         job.Running--;
+        if (!TryFinish(job))
+        {
+            Publish(job);
+        }
+    }
+
+    // Parsing does not wait for every reference, so a frame may be parsed before it is known that one of them failed. Each
+    // frame's error is settled here, after those of the frames it predicts from, which come before it in the list. Under the lock.
+    private void CheckReferences()
+    {
+        for (int i = 0; i < _jobs.Count; i++)
+        {
+            Av1FrameJob job = _jobs[i];
+            RefPicture picture = job.Picture;
+            if (!picture.Parsed || picture.Checked)
+            {
+                continue;
+            }
+
+            bool known = job.Primary?.Checked ?? true;
+            bool failed = job.Primary?.Error is not null;
+            foreach (RefPicture? reference in job.References)
+            {
+                known &= reference?.Checked ?? true;
+                failed |= reference?.Error is not null;
+            }
+
+            if (!known)
+            {
+                continue;
+            }
+
+            if (failed)
+            {
+                job.Fault = picture.Error = RefPicture.ReferenceFailed;
+            }
+
+            picture.Checked = true;
+            if (TryFinish(job))
+            {
+                i--;
+            }
+        }
+    }
+
+    // Lets go of a job whose last stage is done and whose error is settled. Under the lock.
+    private bool TryFinish(Av1FrameJob job)
+    {
         RefPicture picture = job.Picture;
-        if (job.Running == 0 && picture.Parsed && job.ReconstructedBands == job.Bands
+        if (job.Running == 0 && picture.Checked && job.ReconstructedBands == job.Bands
             && (!job.UseDeblock || job.DeblockedBands == job.Bands)
             && (!job.UseEnhance || job.EnhancedBands == job.Bands)
             && (!job.UseRestoration || job.RestoredStripes == job.Stripes))
@@ -1197,8 +1257,15 @@ internal sealed partial class Av1FrameDecoder
             picture.Job = null;
             _jobs.Remove(job);
             Release(job);
-            return;
+            return true;
         }
+
+        return false;
+    }
+
+    private static void Publish(Av1FrameJob job)
+    {
+        RefPicture picture = job.Picture;
 
         // The luma rows from the top that the last stage has finished with.
         picture.FinalRows = Math.Max(
@@ -1225,13 +1292,17 @@ internal sealed partial class Av1FrameDecoder
             _held = null;
         }
 
+        DropPending();
+        _seenFrameHeader = false;
+    }
+
+    private void DropPending()
+    {
         if (_pending is not null)
         {
             Release(_pending);
             _pending = null;
         }
-
-        _seenFrameHeader = false;
     }
 
     private void ResetReferences()

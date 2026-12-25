@@ -412,6 +412,7 @@ internal static class Av1LoopFilterKernel
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Transpose(Span<Vector128<short>> m)
     {
         Vector128<int> a0 = Zip(m[0], m[1], false), a1 = Zip(m[0], m[1], true);

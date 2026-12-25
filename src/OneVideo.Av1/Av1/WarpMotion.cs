@@ -131,6 +131,7 @@ internal static partial class WarpMotion
     /// 8x8 piece at a time. Compound predictions are written less <see cref="Av1InterKernels.CompoundBias"/>.
     /// </summary>
     /// <param name="bits">0 for the specification's steps one sample at a time, else the widest vectors to use.</param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Predict<TPixel>(
         ReadOnlySpan<TPixel> source, int stride, int lastX, int lastY, ReadOnlySpan<int> warpParams, int subX, int subY,
         int x, int y, int w, int h, int round1, InterScratch scratch, short[] pred, int bits)

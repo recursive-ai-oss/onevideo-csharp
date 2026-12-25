@@ -71,6 +71,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
     private int _nextTile;
     private int _operatingPointIdc;
     private bool _draining;
+    private long _keyPacket; // the packet of the last key frame decoded, whether or not it has an entry in the queue
     private bool _disposed;
 
     public Av1FrameDecoder(VideoCodecConfiguration configuration, VideoDecoderOptions options)
@@ -263,6 +264,14 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
             position = payload + size;
             if (type == ObuSequenceHeader)
             {
+                // It outlasts a reset: one thread would not have read it after a damaged frame.
+                if (_threads.Count > 1 && FailedInThisPacket())
+                {
+                    // Nor would it have kept a shown frame still waiting for the end of the packet.
+                    DropPending();
+                    return;
+                }
+
                 SetSequence(_data.AsSpan(payload, size));
                 continue;
             }
