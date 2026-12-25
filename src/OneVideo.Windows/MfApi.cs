@@ -48,7 +48,7 @@ internal sealed unsafe partial class MfApi : IMfApi
             throw new MfException("this is not Windows");
         }
 
-        var device = new Device();
+        var device = new Device(this);
         try
         {
             device.Open(width, height, hardware);
@@ -65,6 +65,55 @@ internal sealed unsafe partial class MfApi : IMfApi
             }
 
             throw;
+        }
+    }
+
+    private readonly Lock _graphics = new();
+    private nint _sharedDevice;
+    private nint _sharedManager;
+
+    // One Direct3D device for all decoders, since making one can take some 200 ms. It is kept while the process runs and
+    // replaced once it is lost. The caller gets a reference to each object.
+    private (nint Device, nint Manager) GraphicsDevice()
+    {
+        lock (_graphics)
+        {
+            if (_sharedDevice != 0 && ((delegate* unmanaged<nint, int>)Slot(_sharedDevice, 39))(_sharedDevice) < 0)
+            {
+                Release(ref _sharedManager);
+                Release(ref _sharedDevice);
+                _ = MFShutdown();
+            }
+
+            if (_sharedDevice == 0)
+            {
+                nint device = 0;
+                nint context = 0;
+                nint manager = 0;
+                try
+                {
+                    // A hardware adapter only: the software one of Direct3D decodes no video.
+                    Check(D3D11CreateDevice(0, 1, 0, 0x800 /* video support */, 0, 0, 7, out device, out _, out context), "D3D11CreateDevice");
+                    Check(Query(device, Guids.Multithread, out nint multithread), "ID3D10Multithread");
+                    ((delegate* unmanaged<nint, int, int>)Slot(multithread, 5))(multithread, 1);
+                    Release(ref multithread);
+                    Check(MFCreateDXGIDeviceManager(out uint token, out manager), "MFCreateDXGIDeviceManager");
+                    Check(((delegate* unmanaged<nint, nint, uint, int>)Slot(manager, 7))(manager, device, token), "IMFDXGIDeviceManager::ResetDevice");
+                    Check(MFStartup(0x0002_0070, 1), "MFStartup"); // for as long as the manager lives
+                    (_sharedDevice, _sharedManager) = (device, manager);
+                    (device, manager) = (0, 0);
+                }
+                finally
+                {
+                    Release(ref context);
+                    Release(ref manager);
+                    Release(ref device);
+                }
+            }
+
+            ((delegate* unmanaged<nint, uint>)Slot(_sharedDevice, 1))(_sharedDevice);
+            ((delegate* unmanaged<nint, uint>)Slot(_sharedManager, 1))(_sharedManager);
+            return (_sharedDevice, _sharedManager);
         }
     }
 
@@ -248,13 +297,13 @@ internal sealed unsafe partial class MfApi : IMfApi
         }
     }
 
-    private sealed class Device : IMfDevice
+    private sealed class Device(MfApi api) : IMfDevice
     {
+        private readonly MfApi _api = api;
         private bool _com;
         private bool _platform;
         private nint _transform;
         private nint _d3d;
-        private nint _context;
         private nint _manager;
         private nint _spare; // an output sample of ours, when the transform does not bring its own
         private nint _held; // the sample of the picture last given
@@ -303,19 +352,13 @@ internal sealed unsafe partial class MfApi : IMfApi
                 return;
             }
 
-            // A hardware adapter only: the software one of Direct3D decodes no video.
-            Check(D3D11CreateDevice(0, 1, 0, 0x800 /* video support */, 0, 0, 7, out _d3d, out _, out _context), "D3D11CreateDevice");
-            Check(Query(_d3d, Guids.Multithread, out nint multithread), "ID3D10Multithread");
-            ((delegate* unmanaged<nint, int, int>)Slot(multithread, 5))(multithread, 1);
-            Release(ref multithread);
+            (_d3d, _manager) = _api.GraphicsDevice();
             if (!DecodesInHardware(64, 64))
             {
                 DropHardware();
                 return;
             }
 
-            Check(MFCreateDXGIDeviceManager(out uint token, out _manager), "MFCreateDXGIDeviceManager");
-            Check(((delegate* unmanaged<nint, nint, uint, int>)Slot(_manager, 7))(_manager, _d3d, token), "IMFDXGIDeviceManager::ResetDevice");
             Check(ProcessMessage(SetD3DManager, _manager), "giving the decoder the graphics device");
         }
 
@@ -327,7 +370,6 @@ internal sealed unsafe partial class MfApi : IMfApi
             }
 
             Release(ref _manager);
-            Release(ref _context);
             Release(ref _d3d);
         }
 
@@ -753,7 +795,6 @@ internal sealed unsafe partial class MfApi : IMfApi
             }
 
             Release(ref _manager);
-            Release(ref _context);
             Release(ref _d3d);
             if (_platform)
             {

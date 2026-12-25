@@ -31,8 +31,8 @@ card decodes the size.
   no; it gives the right answer afterwards. Call `Prepare()` at startup, and await it if the first question must be right.
 - **Pictures** are in main memory (planar 4:2:0), in presentation order with their packets' timestamps. An interlaced frame
   holds both fields, and `FieldOrder` says which comes first; nothing is deinterlaced.
-- **Many videos.** Each decoder holds its own system decoder (and Direct3D device) from its first keyframe until it is
-  disposed. In software that is about 60 MB and several threads for 1280x720, so dispose the decoders of players that are
+- **Many videos.** Each decoder holds its own system decoder from its first keyframe until it is disposed. All share one
+  Direct3D device, which is kept while the process runs. In software that is about 60 MB and several threads for 1280x720, so dispose the decoders of players that are
   gone.
 - **Seeking** keeps the decoder. For an exact seek the pictures before the wanted time are decoded but not copied.
 - **A lost graphics device** (standby, driver update, remote session) is replaced: a new decoder is given the packets since
@@ -46,9 +46,12 @@ card decodes the size.
 
 ## Speed
 
-Indicative, the software decoder on a virtual machine with 4 cores (Windows build 26300), medians of 10 and of 30:
+Indicative, High profile with B-frames at 30 frames a second, medians of 10 openings and 30 seeks. Decoding is flat out,
+with the copy to main memory.
 
-| Clip (High, B-frames) | Open to first picture | Seek to first picture | Decoding, with the copy |
-|---|---:|---:|---:|
-| 1280x720 | 55 ms | 48 ms | 190 frames/s |
-| 1920x1080 | 100 ms | 98 ms | 150 frames/s |
+| Machine, decoder | Clip | Open to first picture | Seek to first picture | Decoding |
+|---|---|---:|---:|---:|
+| Intel Iris Xe laptop, graphics card | 1280x720 | 85 ms | 15 ms | 120 frames/s |
+| | 1920x1080 | 105 ms | 25 ms | 120 frames/s |
+| Virtual machine, 4 cores, software (Windows build 26300) | 1280x720 | 65 ms | 55 ms | 200 frames/s |
+| | 1920x1080 | 80 ms | 90 ms | 150 frames/s |
