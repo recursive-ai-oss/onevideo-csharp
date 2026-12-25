@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>RecursiveAI.OneVideo.Windows</AssemblyName>
+    <RootNamespace>RecursiveAI.OneVideo.Windows</RootNamespace>
+    <PackageId>RecursiveAI.OneVideo.Windows</PackageId>
+    <Description>H.264 decoding for OneVideo with the Windows system's own decoder (Media Foundation), off unless the host turns it on.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OneVideo.Av1/OneVideo.Av1.csproj" />
+    <Compile Include="../Shared/AvcStream.cs" Link="AvcStream.cs" />
+    <Compile Include="../Shared/KeptPackets.cs" Link="KeptPackets.cs" />
+    <InternalsVisibleTo Include="RecursiveAI.OneVideo.Tests" />
+  </ItemGroup>
+
+</Project>

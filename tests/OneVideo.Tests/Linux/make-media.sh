@@ -32,7 +32,7 @@ sums "$out/sizes.h264" "$out/sizes"
 rm "$out"/*.h264
 
 for name in BA1_Sony_D BANM_MW_D BA1_FT_C CAMA1_Sony_C CABI3_Sony_B MR1_BT_A MR1_MW_A MR3_TANDBERG_B CVFI1_Sony_D \
-    FRExt1_Panasonic_D alphaconformanceG CAFI1_SVA_C CAMP_MOT_MBAFF_L30 CAMANL3_Sand_E; do
+    FRExt1_Panasonic_D alphaconformanceG CAFI1_SVA_C CAMP_MOT_MBAFF_L30 CAMANL3_Sand_E CVFC1_Sony_C; do
     stream=$(find -L "$corpus" -path "*$name*" -type f \( -name '*.264' -o -name '*.26l' -o -name '*.jsv' -o -name '*.jvt' \
         -o -name '*.avc' -o -name '*.h264' \) | head -1)
     if [ -n "$stream" ]; then
