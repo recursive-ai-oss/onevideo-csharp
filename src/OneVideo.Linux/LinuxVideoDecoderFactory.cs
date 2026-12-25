@@ -42,6 +42,9 @@ public sealed class LinuxVideoDecoderFactory : IVideoDecoderFactory
     // Longest a question waits for the driver to be looked at.
     internal TimeSpan ProbeWait { get; init; } = TimeSpan.FromMilliseconds(40);
 
+    // Longest one call spends on packets being decoded again before it returns.
+    internal TimeSpan CatchUpSlice { get; init; } = TimeSpan.FromMilliseconds(20);
+
     // Most compressed data each decoder keeps to replay: 50 s of video at 5 Mbit/s.
     internal int MaxKeptBytes { get; init; } = 32 << 20;
 

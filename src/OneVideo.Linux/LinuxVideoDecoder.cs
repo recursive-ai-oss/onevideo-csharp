@@ -26,9 +26,6 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
     private const int MaxFailures = 3;
     private const int ReadyLimit = 2;
 
-    // Longest one call spends on packets being decoded again before it returns.
-    private static readonly TimeSpan CatchUpSlice = TimeSpan.FromMilliseconds(20);
-
     // What a packet given to the parser says of the picture that comes of it.
     private record struct Stamp(long Id, TimeSpan Timestamp, TimeSpan Duration, VideoColorDescription Color, PixelAspectRatio Aspect, bool Shown);
 
@@ -282,7 +279,7 @@ public sealed class LinuxVideoDecoder : IVideoDecoder
             }
 
             // Only packets decoded again can be many.
-            if (_next < _kept.Count && Stopwatch.GetElapsedTime(start) >= CatchUpSlice)
+            if (_next < _kept.Count && Stopwatch.GetElapsedTime(start) >= _factory.CatchUpSlice)
             {
                 IsCatchingUp = true;
                 return;

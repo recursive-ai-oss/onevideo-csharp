@@ -114,13 +114,14 @@ public class LinuxDecoderTests
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(15)]
-    [InlineData(27)]
-    public void ALostDeviceIsReplacedAndNoPictureIsLostOrRepeated(int failAt)
+    [InlineData(1, false)]
+    [InlineData(15, false)]
+    [InlineData(27, false)]
+    [InlineData(27, true)]
+    public void ALostDeviceIsReplacedAndNoPictureIsLostOrRepeated(int failAt, bool slow)
     {
         var driver = new FakeDriver { Delay = 2, FailOnParse = failAt };
-        using IVideoDecoder decoder = Create(driver);
+        using IVideoDecoder decoder = Create(driver, slow);
         Assert.Equal(Times(0, 30), Play(decoder, 0, 30, drain: true));
         Assert.Equal(2, driver.Opened);
         decoder.Dispose();
@@ -156,13 +157,18 @@ public class LinuxDecoderTests
         Assert.Equal(driver.Opened, driver.Closed);
     }
 
-    [Fact]
-    public void ADriverThatKeepsFailingEndsInADataErrorAndTheNextKeyframeIsTried()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADriverThatKeepsFailingEndsInADataErrorAndTheNextKeyframeIsTried(bool slow)
     {
         var driver = new FakeDriver { FailAlways = true };
-        using IVideoDecoder decoder = Create(driver);
-        Assert.Throws<VideoDataException>(() => decoder.TrySend(Packet(0, true)));
-        Assert.Equal(driver.Opened, driver.Closed);
+        using IVideoDecoder decoder = Create(driver, slow);
+
+        // Where decoding again is slow, the error comes from a later call than the one that sent the packet.
+        Assert.Throws<VideoDataException>(() => Send(decoder, Packet(0, true), []));
+        Assert.Equal(4, driver.Opened); // the first, and three more
+        Assert.Equal(4, driver.Closed);
         driver.FailAlways = false;
         Assert.True(decoder.TrySend(Packet(1, false))); // nothing to start from
         Assert.Equal(Times(30, 40), Play(decoder, 30, 40, drain: true));
@@ -204,9 +210,11 @@ public class LinuxDecoderTests
         Assert.Throws<VideoDataException>(() => Play(decoder, 0, 5, drain: true));
     }
 
-    private static IVideoDecoder Create(FakeDriver driver)
+    // Slow: every call that is decoding packets again returns after one, as it does where one takes long. Otherwise no
+    // machine is slow enough for a call to return early, so that what a test sees does not depend on its speed.
+    private static IVideoDecoder Create(FakeDriver driver, bool slow = false)
     {
-        var factory = new LinuxVideoDecoderFactory(driver) { H264 = true };
+        var factory = new LinuxVideoDecoderFactory(driver) { H264 = true, CatchUpSlice = slow ? TimeSpan.Zero : TimeSpan.FromMinutes(1) };
         SpinWait.SpinUntil(() => factory.Prepare().IsCompleted);
         return factory.Create(Configuration(), VideoDecoderOptions.Default);
     }
