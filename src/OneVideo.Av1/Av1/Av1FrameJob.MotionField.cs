@@ -41,7 +41,7 @@ internal sealed partial class Av1FrameJob
         return true;
     }
 
-    private void EstimateMotionField()
+    private void PrepareMotionField()
     {
         FrameHeader h = Header;
         int count = (h.MiRows >> 1) * (h.MiCols >> 1);
@@ -51,36 +51,46 @@ internal sealed partial class Av1FrameJob
             _fieldOffsets = new byte[count];
         }
 
-        Array.Clear(_fieldOffsets, 0, count);
+    }
+
+    // Of the rows and columns of 8x8 blocks given; the rows start a multiple of 8 down, as a projection stays within its 8.
+    private void EstimateMotionField(int top, int bottom, int left, int right)
+    {
+        FrameHeader h = Header;
+        for (int y8 = top; y8 < bottom; y8++)
+        {
+            _fieldOffsets.AsSpan((y8 * (h.MiCols >> 1)) + left, right - left).Clear();
+        }
+
         RefPicture last = References[0]!;
         if (last.SavedOrderHints[Av1Constants.AltRefFrame] != h.OrderHints[Av1Constants.GoldenFrame])
         {
-            ProjectField(Av1Constants.LastFrame, -1);
+            ProjectField(Av1Constants.LastFrame, -1, top, bottom, left, right);
         }
 
         int stamp = 3 - 2;
-        if (RelativeDistance(h.OrderHints[Av1Constants.BwdRefFrame], h.OrderHint) > 0 && ProjectField(Av1Constants.BwdRefFrame, 1))
+        if (RelativeDistance(h.OrderHints[Av1Constants.BwdRefFrame], h.OrderHint) > 0 && ProjectField(Av1Constants.BwdRefFrame, 1, top, bottom, left, right))
         {
             stamp--;
         }
 
-        if (RelativeDistance(h.OrderHints[Av1Constants.AltRef2Frame], h.OrderHint) > 0 && ProjectField(Av1Constants.AltRef2Frame, 1))
+        if (RelativeDistance(h.OrderHints[Av1Constants.AltRef2Frame], h.OrderHint) > 0 && ProjectField(Av1Constants.AltRef2Frame, 1, top, bottom, left, right))
         {
             stamp--;
         }
 
-        if (RelativeDistance(h.OrderHints[Av1Constants.AltRefFrame], h.OrderHint) > 0 && stamp >= 0 && ProjectField(Av1Constants.AltRefFrame, 1))
+        if (RelativeDistance(h.OrderHints[Av1Constants.AltRefFrame], h.OrderHint) > 0 && stamp >= 0 && ProjectField(Av1Constants.AltRefFrame, 1, top, bottom, left, right))
         {
             stamp--;
         }
 
         if (stamp >= 0)
         {
-            ProjectField(Av1Constants.Last2Frame, -1);
+            ProjectField(Av1Constants.Last2Frame, -1, top, bottom, left, right);
         }
     }
 
-    private bool ProjectField(int source, int dstSign)
+    private bool ProjectField(int source, int dstSign, int top, int bottom, int left, int right)
     {
         FrameHeader h = Header;
         RefPicture picture = Reference(source);
@@ -110,10 +120,14 @@ internal sealed partial class Av1FrameJob
         Mv held = default;
         int heldOffset = 0;
         Mv projected = default;
-        for (int y8 = 0; y8 < h8; y8++)
+
+        // A projection moves a block at most into the 8 columns beside its own 8.
+        int from = Math.Max(0, (left & ~7) - 8);
+        int to8 = Math.Min(w8, ((right + 7) & ~7) + 8);
+        for (int y8 = top; y8 < bottom; y8++)
         {
             int row = (((2 * y8) + 1) * h.MiCols) + 1;
-            for (int x8 = 0; x8 < w8; x8++)
+            for (int x8 = from; x8 < to8; x8++)
             {
                 int at = row + (2 * x8);
                 int srcRef = picture.MfRefFrames[at];
@@ -138,7 +152,7 @@ internal sealed partial class Av1FrameJob
 
                 int posY8 = y8;
                 int posX8 = x8;
-                if (ProjectPosition(ref posY8, projected.Row, dstSign, h8, 0) && ProjectPosition(ref posX8, projected.Col, dstSign, w8, 8))
+                if (ProjectPosition(ref posY8, projected.Row, dstSign, h8, 0) && ProjectPosition(ref posX8, projected.Col, dstSign, w8, 8) && posX8 >= left && posX8 < right)
                 {
                     int to = (posY8 * w8) + posX8;
                     _fieldMvs[to] = mv;
@@ -159,14 +173,14 @@ internal sealed partial class Av1FrameJob
     }
 
     // Of the motion field, ProjectField reads the blocks at odd rows and columns, so only those are stored.
-    private void StoreMotionField(RefPicture picture)
+    private void StoreMotionField(RefPicture picture, int top, int bottom, int left, int right)
     {
         FrameHeader h = Header;
         const int Limit = (1 << 12) - 1;
 
-        for (int row = 1; row < h.MiRows; row += 2)
+        for (int row = top | 1; row < bottom; row += 2)
         {
-            for (int col = 1; col < h.MiCols; col += 2)
+            for (int col = left | 1; col < right; col += 2)
             {
                 int at = (row * h.MiCols) + col;
                 sbyte reference = Av1Constants.None;

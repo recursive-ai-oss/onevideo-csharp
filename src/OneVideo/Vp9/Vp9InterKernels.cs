@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace RecursiveAI.OneVideo.Vp9;
@@ -11,9 +12,11 @@ namespace RecursiveAI.OneVideo.Vp9;
 /// </summary>
 /// <remarks>
 /// The sum of a filter of the specification lies within a range narrower than 65536, so it is computed in wrapping 16-bit
-/// lanes with a bias of <see cref="Bias"/> times 128. Callers have checked that every sample read and written exists.
+/// lanes with a bias of <see cref="Bias"/> times 128. Callers have checked that every sample read and written exists, and no
+/// kernel reads more than those: eight samples, <c>step</c> apart, for each output. There are forms for x86 (byte
+/// multiply-adds), for Arm (16-bit multiply-accumulates) and portable ones for everything else.
 /// </remarks>
-internal static class Vp9InterKernels
+internal static partial class Vp9InterKernels
 {
     private const int Bias = 108;
     private const short Offset = (Bias * 128) + 64;
@@ -24,19 +27,30 @@ internal static class Vp9InterKernels
         : Vector128.IsHardwareAccelerated ? 128
         : 0;
 
-    /// <param name="width">4, or a multiple of 8.</param>
+    /// <param name="step">1, or <paramref name="sourceStride"/>.</param>
+    /// <param name="width">4, or 8 times a power of two up to 64.</param>
     public static void Filter(
         ref byte source, int sourceStride, int step, ref byte destination, int destinationStride, int width, int height, ReadOnlySpan<short> taps, bool average)
     {
-        if (width >= 32 && Vector512.IsHardwareAccelerated)
+        // The whole-position filter has a tap of 128, which the x86 forms cannot hold in a signed byte.
+        if (Ssse3.IsSupported && taps[3] < 128)
         {
-            Filter512(ref source, sourceStride, step, ref destination, destinationStride, width, height, taps, average);
+            FilterX86(ref source, sourceStride, step, ref destination, destinationStride, width, height, taps, average);
         }
-        else if (width >= 16 && Vector256.IsHardwareAccelerated)
+        else if (AdvSimd.IsSupported)
         {
-            Filter256(ref source, sourceStride, step, ref destination, destinationStride, width, height, taps, average);
+            FilterArm(ref source, sourceStride, step, ref destination, destinationStride, width, height, taps, average);
         }
-        else if (width >= 8)
+        else
+        {
+            FilterPortable(ref source, sourceStride, step, ref destination, destinationStride, width, height, taps, average);
+        }
+    }
+
+    public static void FilterPortable(
+        ref byte source, int sourceStride, int step, ref byte destination, int destinationStride, int width, int height, ReadOnlySpan<short> taps, bool average)
+    {
+        if (width >= 8)
         {
             Filter128(ref source, sourceStride, step, ref destination, destinationStride, width, height, taps, average);
         }
@@ -47,7 +61,7 @@ internal static class Vp9InterKernels
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Filter4(
+    private static void Filter4(
         ref byte source, int sourceStride, int step, ref byte destination, int destinationStride, int height, ReadOnlySpan<short> taps, bool average)
     {
         Vector128<short> t0 = Vector128.Create(taps[0]), t1 = Vector128.Create(taps[1]), t2 = Vector128.Create(taps[2]), t3 = Vector128.Create(taps[3]);
@@ -71,7 +85,7 @@ internal static class Vp9InterKernels
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Filter128(
+    private static void Filter128(
         ref byte source, int sourceStride, int step, ref byte destination, int destinationStride, int width, int height, ReadOnlySpan<short> taps, bool average)
     {
         Vector128<short> t0 = Vector128.Create(taps[0]), t1 = Vector128.Create(taps[1]), t2 = Vector128.Create(taps[2]), t3 = Vector128.Create(taps[3]);
@@ -97,64 +111,27 @@ internal static class Vp9InterKernels
         }
     }
 
-    /// <param name="width">A multiple of 16.</param>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Filter256(
-        ref byte source, int sourceStride, int step, ref byte destination, int destinationStride, int width, int height, ReadOnlySpan<short> taps, bool average)
+    /// <summary>Copies a block of 4, 8, or a multiple of 16 samples wide, without a call for each row.</summary>
+    public static void Copy(ref byte source, int sourceStride, ref byte destination, int destinationStride, int width, int height)
     {
-        Vector256<short> t0 = Vector256.Create(taps[0]), t1 = Vector256.Create(taps[1]), t2 = Vector256.Create(taps[2]), t3 = Vector256.Create(taps[3]);
-        Vector256<short> t4 = Vector256.Create(taps[4]), t5 = Vector256.Create(taps[5]), t6 = Vector256.Create(taps[6]), t7 = Vector256.Create(taps[7]);
         for (int y = 0; y < height; y++)
         {
-            for (int x = 0; x < width; x += 16)
+            ref byte from = ref Unsafe.Add(ref source, y * sourceStride);
+            ref byte to = ref Unsafe.Add(ref destination, y * destinationStride);
+            if (width >= 16)
             {
-                ref byte from = ref Unsafe.Add(ref source, (y * sourceStride) + x);
-                Vector256<short> sum = (Load16(ref from) * t0) + (Load16(ref Unsafe.Add(ref from, step)) * t1)
-                    + (Load16(ref Unsafe.Add(ref from, 2 * step)) * t2) + (Load16(ref Unsafe.Add(ref from, 3 * step)) * t3)
-                    + (Load16(ref Unsafe.Add(ref from, 4 * step)) * t4) + (Load16(ref Unsafe.Add(ref from, 5 * step)) * t5)
-                    + (Load16(ref Unsafe.Add(ref from, 6 * step)) * t6) + (Load16(ref Unsafe.Add(ref from, 7 * step)) * t7);
-                Vector256<short> value = sum + Vector256.Create(Offset);
-                value = Vector256.ShiftRightLogical(value, 7) - Vector256.Create((short)Bias);
-                value = Vector256.Min(Vector256.Max(value, Vector256<short>.Zero), Vector256.Create((short)255));
-                Vector128<byte> result = Vector128.Narrow(value.GetLower().AsUInt16(), value.GetUpper().AsUInt16());
-                ref byte to = ref Unsafe.Add(ref destination, (y * destinationStride) + x);
-                if (average)
+                for (int x = 0; x < width; x += 16)
                 {
-                    result = Average(result, Vector128.LoadUnsafe(ref to));
+                    Vector128.LoadUnsafe(ref from, (nuint)x).StoreUnsafe(ref to, (nuint)x);
                 }
-
-                result.StoreUnsafe(ref to);
             }
-        }
-    }
-
-    /// <param name="width">A multiple of 32.</param>
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Filter512(
-        ref byte source, int sourceStride, int step, ref byte destination, int destinationStride, int width, int height, ReadOnlySpan<short> taps, bool average)
-    {
-        Vector512<short> t0 = Vector512.Create(taps[0]), t1 = Vector512.Create(taps[1]), t2 = Vector512.Create(taps[2]), t3 = Vector512.Create(taps[3]);
-        Vector512<short> t4 = Vector512.Create(taps[4]), t5 = Vector512.Create(taps[5]), t6 = Vector512.Create(taps[6]), t7 = Vector512.Create(taps[7]);
-        for (int y = 0; y < height; y++)
-        {
-            for (int x = 0; x < width; x += 32)
+            else if (width == 8)
             {
-                ref byte from = ref Unsafe.Add(ref source, (y * sourceStride) + x);
-                Vector512<short> sum = (Load32(ref from) * t0) + (Load32(ref Unsafe.Add(ref from, step)) * t1)
-                    + (Load32(ref Unsafe.Add(ref from, 2 * step)) * t2) + (Load32(ref Unsafe.Add(ref from, 3 * step)) * t3)
-                    + (Load32(ref Unsafe.Add(ref from, 4 * step)) * t4) + (Load32(ref Unsafe.Add(ref from, 5 * step)) * t5)
-                    + (Load32(ref Unsafe.Add(ref from, 6 * step)) * t6) + (Load32(ref Unsafe.Add(ref from, 7 * step)) * t7);
-                Vector512<short> value = Vector512.ShiftRightLogical(sum + Vector512.Create(Offset), 7) - Vector512.Create((short)Bias);
-                value = Vector512.Min(Vector512.Max(value, Vector512<short>.Zero), Vector512.Create((short)255));
-                Vector256<byte> result = Vector256.Narrow(value.GetLower().AsUInt16(), value.GetUpper().AsUInt16());
-                ref byte to = ref Unsafe.Add(ref destination, (y * destinationStride) + x);
-                if (average)
-                {
-                    Vector256<byte> held = Vector256.LoadUnsafe(ref to);
-                    result = (result | held) - Vector256.ShiftRightLogical(result ^ held, 1);
-                }
-
-                result.StoreUnsafe(ref to);
+                Unsafe.WriteUnaligned(ref to, Unsafe.ReadUnaligned<ulong>(ref from));
+            }
+            else
+            {
+                Unsafe.WriteUnaligned(ref to, Unsafe.ReadUnaligned<uint>(ref from));
             }
         }
     }
@@ -210,22 +187,4 @@ internal static class Vp9InterKernels
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<short> Load8(ref byte source) =>
         Vector128.WidenLower(Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref source)).AsByte()).AsInt16();
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<short> Load16(ref byte source)
-    {
-        Vector128<byte> bytes = Vector128.LoadUnsafe(ref source);
-        return Avx2.IsSupported
-            ? Avx2.ConvertToVector256Int16(bytes)
-            : Vector256.Create(Vector128.WidenLower(bytes), Vector128.WidenUpper(bytes)).AsInt16();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector512<short> Load32(ref byte source)
-    {
-        Vector256<byte> bytes = Vector256.LoadUnsafe(ref source);
-        return Avx512BW.IsSupported
-            ? Avx512BW.ConvertToVector512UInt16(bytes).AsInt16()
-            : Vector512.Create(Vector256.WidenLower(bytes), Vector256.WidenUpper(bytes)).AsInt16();
-    }
 }

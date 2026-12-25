@@ -106,7 +106,12 @@ internal static partial class Vp9LoopFilterKernels
         Vector256<short> outer = ((filter1 + one) >> 1) & ~highVariance & narrow;
         Unsafe.SkipInit(out SixteenPairs resultBuffer);
         Span<Vector256<short>> result = resultBuffer;
-        ((ReadOnlySpan<Vector256<short>>)s).CopyTo(result);
+        // Only the lines the filter reaches, one at a time: a copy of the whole buffer is a call to the runtime.
+        for (int i = 8 - reach; i < 8 + reach; i++)
+        {
+            result[i] = s[i];
+        }
+
         result[8] = Vector256.ConditionalSelect(narrow, Clamp(qs0 - filter1, low, high) + middle, q0);
         result[7] = Vector256.ConditionalSelect(narrow, Clamp(ps0 + filter2, low, high) + middle, p0);
         result[9] = Vector256.ConditionalSelect(narrow, Clamp(qs1 - outer, low, high) + middle, q1);

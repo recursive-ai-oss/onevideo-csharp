@@ -10,8 +10,8 @@ public sealed class Vp9KernelTests
 {
     private const int Stride = 96;
 
-    // 0 is the dispatcher.
-    private static readonly int[] Kernels = [0, 4, 128, 256, 512];
+    // 0 is the dispatcher of the 16-bit kernels.
+    private static readonly int[] Kernels = [0, 128, 256, 512];
     private static readonly int[] Lanes = [4, 8, 16];
 
     [Fact]
@@ -72,32 +72,36 @@ public sealed class Vp9KernelTests
                 }
             }
 
-            // Every kernel that takes this width on this machine.
-            foreach (int kernel in Kernels)
+            // The kernel this machine uses for this width, and the portable one.
+            if (Vector128.IsHardwareAccelerated)
             {
                 byte[] output = [.. actual];
-                switch (kernel)
-                {
-                    case 0 when Vector128.IsHardwareAccelerated:
-                        Vp9InterKernels.Filter(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average);
-                        break;
-                    case 4 when width == 4 && Vector128.IsHardwareAccelerated:
-                        Vp9InterKernels.Filter4(ref source[0], Stride, step, ref output[0], Stride, height, taps, average);
-                        break;
-                    case 128 when width >= 8 && Vector128.IsHardwareAccelerated:
-                        Vp9InterKernels.Filter128(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average);
-                        break;
-                    case 256 when width >= 16 && Vector256.IsHardwareAccelerated:
-                        Vp9InterKernels.Filter256(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average);
-                        break;
-                    case 512 when width >= 32 && Vector512.IsHardwareAccelerated:
-                        Vp9InterKernels.Filter512(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average);
-                        break;
-                    default:
-                        continue;
-                }
+                Vp9InterKernels.Filter(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average);
+                Assert.True(expected.AsSpan().SequenceEqual(output), $"{width}x{height}, filter {filter}/{fraction}, step {step}, average {average}");
+                output = [.. actual];
+                Vp9InterKernels.FilterPortable(ref source[0], Stride, step, ref output[0], Stride, width, height, taps, average);
+                Assert.True(expected.AsSpan().SequenceEqual(output), $"portable, {width}x{height}, filter {filter}/{fraction}, step {step}, average {average}");
+            }
+        }
+    }
 
-                Assert.True(expected.AsSpan().SequenceEqual(output), $"kernel {kernel}, {width}x{height}, filter {filter}/{fraction}, step {step}, average {average}");
+    [Fact]
+    public void NoPairOfTapsCanSaturateAByteMultiplyAdd()
+    {
+        // What the x86 kernels rely on: 255 under the taps of one sign of a pair stays within 16 bits.
+        for (int filter = 0; filter < 4; filter++)
+        {
+            for (int fraction = 1; fraction < 16; fraction++)
+            {
+                ReadOnlySpan<short> taps = Vp9Tables.SubpelFilters.Slice(((filter * 16) + fraction) * 8, 8);
+                for (int t = 0; t < 8; t += 2)
+                {
+                    int first = taps[t], second = taps[t + 1];
+                    Assert.InRange(first, -128, 127);
+                    Assert.InRange(second, -128, 127);
+                    Assert.True(255 * (Math.Max(first, 0) + Math.Max(second, 0)) <= short.MaxValue);
+                    Assert.True(255 * (Math.Min(first, 0) + Math.Min(second, 0)) >= short.MinValue);
+                }
             }
         }
     }

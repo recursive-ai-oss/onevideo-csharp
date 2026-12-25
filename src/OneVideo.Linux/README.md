@@ -40,3 +40,16 @@ Where the driver or card is missing, or the switch is off, `Supports` says no an
   unsupported while the call is still out.
 - **Damaged data.** Sizes and formats are checked before they reach the driver. A fault inside the driver itself cannot be
   caught by the program that uses it.
+
+## Costs
+
+Indicative: one run on an AMD Ryzen 9 7950X3D with a GeForce RTX 4070 (driver 595.99.02), the machine busy with other work.
+
+| | 1280x720 | 1920x1080 |
+|---|---:|---:|
+| Opening a decoder, to its first picture (median of 10) | 110 ms | 117 ms |
+| Seek on an open decoder, to the keyframe's picture (median of 30) | 2 ms | 4 ms |
+| Decoding with the copy to main memory | 1300 frames/s | 660 frames/s |
+
+An exact seek further past a keyframe also decodes the pictures in between, at about the last row's rate. Each open
+1280x720 decoder took about 35 MB of graphics memory; closing it gave the memory back.

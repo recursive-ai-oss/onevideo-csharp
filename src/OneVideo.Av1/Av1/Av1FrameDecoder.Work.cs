@@ -1111,7 +1111,9 @@ internal sealed partial class Av1FrameDecoder
             parser.StartTile(job, tile);
         }
 
+        job.BeginRow(tile, row);
         parser.ParseRow(tile, _chunks);
+        job.EndRow(tile, row);
         if (row == job.RowCount(tile) - 1 && !job.Header.DisableFrameEndUpdateCdf && tile == job.Header.ContextUpdateTileId)
         {
             parser.Cdfs.CopyTo(job.SavedCdfs, 0);
