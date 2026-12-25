@@ -370,8 +370,8 @@ internal sealed partial class Av1FrameJob
     public void Begin()
     {
         FrameHeader h = Header;
-        // Only the frames that parsing waited for, so that what happens here does not depend on the number of threads. A frame
-        // that predicts from another damaged one is decoded, and dropped on its way out: that one's error comes before it.
+        // Only of the frames that parsing waited for, which spares the work. The frame's error is settled for all of its
+        // references once it is parsed.
         for (int sources = MotionSources, i = 0; sources != 0; sources >>= 1, i++)
         {
             if ((sources & 1) != 0 && References[i]!.Error is not null)

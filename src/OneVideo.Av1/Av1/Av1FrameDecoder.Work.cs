@@ -88,7 +88,7 @@ internal sealed partial class Av1FrameDecoder
             RefPicture picture = _freePictures.Count > 0 ? _freePictures.Pop() : new RefPicture();
             picture.Holders = 1;
             picture.Job = job;
-            picture.Parsed = false;
+            picture.Parsed = picture.Checked = false;
             picture.FinalRows = 0;
             picture.Error = null;
             job.Picture = picture;
@@ -1149,7 +1149,9 @@ internal sealed partial class Av1FrameDecoder
             case Av1Stage.End:
                 job.Picture.Error = job.Fault;
                 job.Picture.Parsed = true;
-                break;
+                job.Running--;
+                CheckReferences();
+                return;
             case Av1Stage.Reconstruct:
                 job.ReconstructBusy[tile] = false;
                 job.ReconstructedRows[tile]++;
@@ -1188,8 +1190,56 @@ internal sealed partial class Av1FrameDecoder
         }
 
         job.Running--;
+        if (!TryFinish(job))
+        {
+            Publish(job);
+        }
+    }
+
+    // Parsing does not wait for every reference, so a frame may be parsed before it is known that one of them failed. Each
+    // frame's error is settled here, after those of the frames it predicts from, which come before it in the list. Under the lock.
+    private void CheckReferences()
+    {
+        for (int i = 0; i < _jobs.Count; i++)
+        {
+            Av1FrameJob job = _jobs[i];
+            RefPicture picture = job.Picture;
+            if (!picture.Parsed || picture.Checked)
+            {
+                continue;
+            }
+
+            bool known = job.Primary?.Checked ?? true;
+            bool failed = job.Primary?.Error is not null;
+            foreach (RefPicture? reference in job.References)
+            {
+                known &= reference?.Checked ?? true;
+                failed |= reference?.Error is not null;
+            }
+
+            if (!known)
+            {
+                continue;
+            }
+
+            if (failed)
+            {
+                job.Fault = picture.Error = RefPicture.ReferenceFailed;
+            }
+
+            picture.Checked = true;
+            if (TryFinish(job))
+            {
+                i--;
+            }
+        }
+    }
+
+    // Lets go of a job whose last stage is done and whose error is settled. Under the lock.
+    private bool TryFinish(Av1FrameJob job)
+    {
         RefPicture picture = job.Picture;
-        if (job.Running == 0 && picture.Parsed && job.ReconstructedBands == job.Bands
+        if (job.Running == 0 && picture.Checked && job.ReconstructedBands == job.Bands
             && (!job.UseDeblock || job.DeblockedBands == job.Bands)
             && (!job.UseEnhance || job.EnhancedBands == job.Bands)
             && (!job.UseRestoration || job.RestoredStripes == job.Stripes))
@@ -1199,8 +1249,15 @@ internal sealed partial class Av1FrameDecoder
             picture.Job = null;
             _jobs.Remove(job);
             Release(job);
-            return;
+            return true;
         }
+
+        return false;
+    }
+
+    private static void Publish(Av1FrameJob job)
+    {
+        RefPicture picture = job.Picture;
 
         // The luma rows from the top that the last stage has finished with.
         picture.FinalRows = Math.Max(
