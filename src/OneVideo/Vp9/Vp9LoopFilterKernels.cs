@@ -196,6 +196,7 @@ internal static partial class Vp9LoopFilterKernels
     }
 
     // A low pass over n + 1 samples on each side, as a running sum.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Wide(ReadOnlySpan<Vector128<short>> s, Span<Vector128<short>> result, Vector128<short> lanes, int log2)
     {
         int n = (1 << (log2 - 1)) - 1;

@@ -87,6 +87,7 @@ internal static class Vp9LoopFilter
     // and lines that are apart along an edge do not depend on each other. So the edges at one distance across the superblock
     // are taken together, and two blocks that follow one another along them can be filtered in one go.
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void FilterSuperblock<TPixel>(Vp9FrameJob job, int plane, int row, int column)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
     {

@@ -36,6 +36,7 @@ internal sealed class Vp9InverseTransform
     /// <param name="rows">No row from this one on holds a nonzero coefficient.</param>
     /// <param name="dcOnly">No coefficient but the first is nonzero.</param>
     /// <param name="destination">The plane from the block's first sample.</param>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Reconstruct<TPixel>(
         int[] coefficients, int rows, bool dcOnly, int log2, int transformType, bool lossless, Span<TPixel> destination, int stride, int bitDepth)
         where TPixel : unmanaged, IBinaryInteger<TPixel>
@@ -153,6 +154,7 @@ internal sealed class Vp9InverseTransform
     }
 
     [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void Passes<TLanes>(int[] coefficients, int rows, int log2, int transformType, Span<byte> destination, int stride, int bitDepth)
         where TLanes : struct, ITransformLanes<TLanes>
     {
