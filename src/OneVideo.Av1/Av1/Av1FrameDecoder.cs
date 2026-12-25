@@ -268,7 +268,7 @@ internal sealed partial class Av1FrameDecoder : IVideoDecoder, IDecodeWork<Av1Un
                 if (_threads.Count > 1 && FailedInThisPacket())
                 {
                     // Nor would it have kept a shown frame still waiting for the end of the packet.
-                    AbandonFrame();
+                    DropPending();
                     return;
                 }
 

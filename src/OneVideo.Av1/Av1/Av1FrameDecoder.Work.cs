@@ -1292,13 +1292,17 @@ internal sealed partial class Av1FrameDecoder
             _held = null;
         }
 
+        DropPending();
+        _seenFrameHeader = false;
+    }
+
+    private void DropPending()
+    {
         if (_pending is not null)
         {
             Release(_pending);
             _pending = null;
         }
-
-        _seenFrameHeader = false;
     }
 
     private void ResetReferences()
